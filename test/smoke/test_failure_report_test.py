@@ -1,3 +1,4 @@
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -5,9 +6,10 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "libexec/makevn/common"))
-from test_failure_report import collect
+from test_failure_report import collect, junit_failures, karate_failures
 
 
 class FailureReportTest(unittest.TestCase):
@@ -51,24 +53,26 @@ class FailureReportTest(unittest.TestCase):
 
     def test_report_fields_cannot_reintroduce_values_redacted_from_maven_log(self):
         secret = "fixture-secret-123"
-        self.log.write_text(
-            "example.ExampleTest.fails[1] token=[REDACTED]\nusers.feature:12 Search [REDACTED]\n"
-        )
-        self.report("surefire-reports/TEST-secret.xml", f"""<testsuite>
+        log = "example.ExampleTest.fails[1] token=[REDACTED]\nusers.feature:12 Search [REDACTED]\n"
+        xml = f"""<testsuite>
           <testcase classname="example.ExampleTest" name="fails[1] token={secret}">
             <failure type="{secret}" message="token={secret}">
               at example.ExampleTest.fails({secret}.java:46)
             </failure>
           </testcase>
-        </testsuite>""")
-        self.report("karate-reports/users.karate-json.txt", json.dumps({
+        </testsuite>"""
+        karate = json.dumps({
             "relativePath": "users.feature",
             "scenarioResults": [{"name": f"Search {secret}", "failed": True, "line": 12,
                                  "error": secret}],
-        }))
-        result = collect(self.root, self.started, self.log, True)
-        self.assertNotIn(secret, json.dumps(result))
-        self.assertCountEqual(result["failedTests"], [
+        })
+        xml_report = Mock()
+        xml_report.open.return_value = BytesIO(xml.encode("utf-8"))
+        karate_report = Mock()
+        karate_report.open.return_value = BytesIO(karate.encode("utf-8"))
+        failures = [*junit_failures(xml_report, log), *karate_failures(karate_report, log)]
+        self.assertNotIn(secret, json.dumps(failures))
+        self.assertCountEqual(failures, [
             {"type": "failure", "className": "example.ExampleTest"},
             {"type": "KarateScenarioFailure", "location": "users.feature:12"},
         ])
