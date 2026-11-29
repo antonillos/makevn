@@ -591,11 +591,20 @@ for fqcn, file_path in changed_targets.items():
     else:
         matched_rows.append((fqcn, file_path, row))
 
+if missing_targets:
+    print("│")
+    print("├  Missing JaCoCo evidence")
+    print("│")
+    for _, file_path in sorted(missing_targets, key=lambda target: target[1]):
+        print(f"⚠  {file_path}: class absent from JaCoCo CSV")
+    print("│  Check aggregate report module dependencies and JaCoCo exclusions for absent classes.")
+    print("│  Run makevn jacoco-inspect --base REF with the same comparison base to inspect configured exclusions.")
+
 if not matched_rows:
     print("│")
     print("├  Changed modules")
     print("│")
-    print("⊘ No changed production classes were found in jacoco.csv.")
+    print("⊘ Changed module coverage gate not evaluated: no changed classes matched JaCoCo CSV.")
     sys.exit(0)
 
 module_totals = defaultdict(lambda: {
@@ -682,17 +691,6 @@ for module in sorted(module_totals):
     if verbose:
         print("│")
 
-if missing_targets:
-    print("│")
-    print("├  Ignored")
-    print("│")
-    print(f"⊘  {len(missing_targets)} changed production classes not found in jacoco.csv")
-    if verbose:
-        for fqcn, file_path in missing_targets:
-            print(f"│  {'.'.join(fqcn)} ({file_path})")
-    else:
-        print("│  run with --verbose to list ignored classes")
-
 below_threshold_classes = sorted(
     (class_info for class_info in all_changed_classes if class_info["inst_pct"] < min_threshold),
     key=lambda item: (item["inst_pct"], item["fqcn"]),
@@ -718,10 +716,17 @@ if failing_modules:
     )
     sys.exit(1)
 
-print(
-    "✓  changed module coverage gate met: "
-    f"all changed modules are >= {min_threshold:.2f}% instruction coverage"
-)
+if missing_targets:
+    print(
+        "⚠  Partial changed module coverage: "
+        f"measured classes meet the {min_threshold:.2f}% module threshold; "
+        "classes missing from JaCoCo CSV were not evaluated."
+    )
+else:
+    print(
+        "✓  changed module coverage gate met: "
+        f"all changed modules are >= {min_threshold:.2f}% instruction coverage"
+    )
 PY
   MODULE_EXIT_CODE=$?
   set -e
