@@ -89,6 +89,20 @@ class EffectiveModelTests(unittest.TestCase):
                   '**/config/*Configuration.class')],
             )
             self.assertEqual(module.changed_exclusions(projects, repo, 'HEAD', 'true')['status'], 'no_matches')
+            dependency = projects[1].find('dependencies/dependency')
+            dependency.find('version').text = '[1.0,2.0)'
+            projects[0].find('version').text = '1.5'
+            result = module.changed_exclusions(projects, repo, 'HEAD', 'false')
+            self.assertEqual(result['status'], 'unknown')
+            self.assertEqual([row['goal'] for row in result['findings']], ['prepare-agent'])
+            self.assertEqual([row['goal'] for row in result['unresolvedAggregateExclusions']], ['report-aggregate'])
+            execution = projects[0].find('build/plugins/plugin/executions/execution')
+            module.ET.SubElement(execution, 'phase').text = 'none'
+            unresolved_only = module.changed_exclusions(projects, repo, 'HEAD', 'false')
+            self.assertEqual(unresolved_only['status'], 'unknown')
+            self.assertEqual(unresolved_only['findings'], [])
+            module.ET.SubElement(dependency, 'scope').text = 'test'
+            self.assertEqual(module.changed_exclusions(projects, repo, 'HEAD', 'false')['status'], 'no_matches')
             with self.assertRaises(subprocess.CalledProcessError):
                 module.changed_exclusions(projects, repo, '--untrusted-ref', 'false')
 

@@ -99,8 +99,19 @@ def coordinates(project):
 def reports_owner(reporter, execution, plugin, owner):
     if reporter is owner:
         return setting(execution, plugin, 'includeCurrentProject') == 'true'
-    return any(coordinates(dep) == coordinates(owner) and dep.findtext('scope', 'compile')
-               in ('compile', 'runtime', 'provided') for dep in reporter.findall('dependencies/dependency'))
+    owner_group, owner_artifact, owner_version = coordinates(owner)
+    uncertain = False
+    for dependency in reporter.findall('dependencies/dependency'):
+        group, artifact, version = coordinates(dependency)
+        if (group, artifact) != (owner_group, owner_artifact):
+            continue
+        if dependency.findtext('scope', 'compile') not in ('compile', 'runtime', 'provided'):
+            continue
+        if not version or version.startswith(('[', '(')) or '${' in version:
+            uncertain = True
+        elif version == owner_version:
+            return True
+    return None if uncertain else False
 
 
 def setting(execution, plugin, name):
@@ -129,19 +140,21 @@ def active_exclusions(projects, owner, user_skip):
                 for goal in ('prepare-agent', 'report-aggregate'):
                     if goal not in [g.text for g in execution.findall('goals/goal')]:
                         continue
+                    membership = True
                     if goal == 'prepare-agent':
                         if project is not owner or classify_project(project, user_skip, execution)['status'] != 'configured':
                             continue
-                    elif not phase or not reports_owner(project, execution, plugin, owner):
-                        continue
                     else:
+                        membership = reports_owner(project, execution, plugin, owner)
+                        if not phase or membership is False:
+                            continue
                         skip = setting(execution, plugin, 'skip')
                         if (skip or user_skip or 'false').strip().lower() not in ('false', '${jacoco.skip}'):
                             continue
                         if user_skip is not None and user_skip.lower() != 'false':
                             continue
                     for exclude in configured_excludes(execution, plugin):
-                        yield goal, project, execution, exclude.strip()
+                        yield goal, project, execution, exclude.strip(), membership
 
 
 def exclusion_match(pattern, binary_name, goal):
@@ -164,19 +177,25 @@ def changed_exclusions(projects, repo, base, user_skip):
     if not roots:
         return {'status': 'unknown', 'reason': 'no effective production source directory in the repository'}
     findings = []
+    unresolved = []
     for source in changed_sources(repo, base):
         match = next(((root, owner) for root, owner in roots if source.is_relative_to(root)), None)
         if match is None or not source.is_file():
             continue
         root, owner = match
         binary = source.relative_to(root).with_suffix('').as_posix()
-        for goal, project, execution, pattern in active_exclusions(projects, owner, user_skip):
+        for goal, project, execution, pattern, membership in active_exclusions(projects, owner, user_skip):
             if exclusion_match(pattern, binary, goal):
-                findings.append(dict(source=source.relative_to(repo).as_posix(), className=binary.replace('/', '.'),
-                                     module=owner.findtext('artifactId'), configuredIn=project.findtext('artifactId'),
-                                     goal=goal, execution=execution.findtext('id', 'default'), pattern=pattern))
-    return {'status': 'matches' if findings else 'no_matches', 'findings': findings,
-            'scope': 'recognized exclusions for conventional Java class paths in the effective model'}
+                row = dict(source=source.relative_to(repo).as_posix(), className=binary.replace('/', '.'),
+                           module=owner.findtext('artifactId'), configuredIn=project.findtext('artifactId'),
+                           goal=goal, execution=execution.findtext('id', 'default'), pattern=pattern)
+                (unresolved if membership is None else findings).append(row)
+    result = {'status': 'matches' if findings else 'no_matches', 'findings': findings,
+              'scope': 'recognized exclusions for conventional Java class paths in the effective model'}
+    if unresolved:
+        result.update(status='unknown', reason='aggregate dependency version cannot be resolved by the preflight',
+                      unresolvedAggregateExclusions=unresolved)
+    return result
 
 
 def main():
