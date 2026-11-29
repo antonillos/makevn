@@ -1127,20 +1127,11 @@ fn execute_single_step(
         .find(|spec| spec.name == step_tool)
         .ok_or_else(|| format!("unknown makevn tool in step: {step_tool}"))?;
 
-    let mut cmd_args: Vec<String> = Vec::new();
     let repo = step_args
         .get("repo")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .or(global_repo);
-    if let Some(repo) = repo {
-        cmd_args.push("--repo".into());
-        cmd_args.push(repo.into());
-    }
-    cmd_args.push("--compact".into());
-    cmd_args.extend(spec.command.iter().map(|part| (*part).to_owned()));
-    push_tool_flags(&mut cmd_args, spec, &step_args)?;
-
     if step_tool == "doctor" {
         if let Some(repo) = repo {
             step_args.insert("repo".into(), json!(repo));
@@ -1150,6 +1141,7 @@ fn execute_single_step(
             &json!({"name": "doctor", "arguments": step_args}),
         );
     }
+    let cmd_args = workflow_step_command(spec, repo, &step_args)?;
     let start = Instant::now();
     let test_failures = test_failure_file(step_tool)?;
     let (output, next_suggestion) = execute_tool_process(makevn_bin, &cmd_args, trace_output(&step_args), step_tool, mvnd_repo(&step_args), test_failures.as_ref())?;
@@ -1164,6 +1156,21 @@ fn execute_single_step(
         next_suggestion,
         test_failures: read_test_failures(test_failures.as_ref(), exit_code),
     })
+}
+
+fn workflow_step_command(
+    spec: &ToolSpec,
+    repo: Option<&str>,
+    args: &Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    let mut command = Vec::new();
+    if let Some(repo) = repo {
+        command.extend(["--repo".to_owned(), repo.to_owned()]);
+    }
+    command.push("--compact".into());
+    command.extend(spec.command.iter().map(|part| (*part).to_owned()));
+    push_tool_flags(&mut command, spec, args)?;
+    Ok(command)
 }
 
 fn read_log_suggestion(file: &crate::BackendDetailFile) -> Option<String> {
