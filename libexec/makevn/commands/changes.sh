@@ -848,9 +848,16 @@ cmd_coverage_changes() {
   [[ -n "${coverage_script}" ]] || makevn_die "Internal coverage changes runtime script not found"
 
   coverage_output_file="$(mktemp "${TMPDIR:-/tmp}/makevn-coverage-changes.XXXXXX")"
+  local coverage_java_home=""
+  if [[ -f "${focused_state}/run.json" ]]; then
+    coverage_java_home="$(makevn_effective_java_home "${repo_root}" code "${maven_base_path}" || true)"
+  fi
   set +e
   (
-    cd "${git_root}" && BASE_PATH="${maven_base_rel}" COVERAGE_VERBOSE="${verbose}" MAKEVN_COVERAGE_SCOPED="$(test -f "${focused_state}/run.json" && printf true || printf false)" MAKEVN_COVERAGE_FIRST_PARENT_ONLY=1 bash "${coverage_script}" "${report_dir}" "${parent_spec}" "${threshold}" "${overall_threshold}"
+    cd "${git_root}" && BASE_PATH="${maven_base_rel}" COVERAGE_VERBOSE="${verbose}" \
+      MAKEVN_COVERAGE_SCOPED="$(test -f "${focused_state}/run.json" && printf true || printf false)" \
+      MAKEVN_COVERAGE_STATE="${focused_state}" MAKEVN_COVERAGE_JAVA_HOME="${coverage_java_home}" \
+      MAKEVN_COVERAGE_FIRST_PARENT_ONLY=1 bash "${coverage_script}" "${report_dir}" "${parent_spec}" "${threshold}" "${overall_threshold}"
   ) > "${coverage_output_file}" 2>&1
   rc=$?
   set -e

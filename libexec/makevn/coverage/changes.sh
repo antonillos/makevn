@@ -536,9 +536,11 @@ if [ -f "$JACOCO_BASE/jacoco.csv" ]; then
   CHANGED_CLASSES_FILE=$(mktemp)
   printf '%s\n' "$CHANGED_FILES" > "$CHANGED_CLASSES_FILE"
   set +e
-  python3 - "$CHANGED_CLASSES_FILE" "$JACOCO_BASE/jacoco.csv" "$MIN_COVERAGE_PCT" <<'PY'
+  python3 - "$CHANGED_CLASSES_FILE" "$JACOCO_BASE/jacoco.csv" "$MIN_COVERAGE_PCT" "${BASH_SOURCE[0]}" <<'PY'
 import csv
 import os
+import shutil
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -591,6 +593,24 @@ for fqcn, file_path in changed_targets.items():
     else:
         matched_rows.append((fqcn, file_path, row))
 
+if missing_targets and os.environ.get("MAKEVN_COVERAGE_SCOPED") == "true":
+    sys.path.insert(0, str(Path(sys.argv[4]).resolve().parents[1] / "common"))
+    from java_source_evidence import non_executable_sources
+
+    java_home = os.environ.get("MAKEVN_COVERAGE_JAVA_HOME")
+    javap = str(Path(java_home) / "bin/javap") if java_home else shutil.which("javap")
+    try:
+        ignored_sources = non_executable_sources(
+            {path for _, path in missing_targets}, Path.cwd(),
+            os.environ.get("MAKEVN_COVERAGE_STATE"), javap,
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"⚠  Could not classify absent classes from focused bytecode: {exc}")
+        ignored_sources = set()
+    for path in sorted(ignored_sources):
+        print(f"⊘  {path}: no executable Java methods in focused bytecode")
+    missing_targets = [target for target in missing_targets if target[1] not in ignored_sources]
+
 if missing_targets:
     print("│")
     print("├  Missing JaCoCo evidence")
@@ -604,7 +624,10 @@ if not matched_rows:
     print("│")
     print("├  Changed modules")
     print("│")
-    print("⊘ Changed module coverage gate not evaluated: no changed classes matched JaCoCo CSV.")
+    if missing_targets:
+        print("⊘ Changed module coverage gate not evaluated: no changed classes matched JaCoCo CSV.")
+    else:
+        print("⊘ Changed module coverage gate not applicable: no executable changed sources to measure.")
     sys.exit(0)
 
 module_totals = defaultdict(lambda: {
