@@ -175,7 +175,7 @@ def exclusion_match(pattern, binary_name, goal):
 def changed_exclusions(projects, repo, base, user_skip):
     roots = sorted(source_roots(projects, repo), key=lambda item: len(item[0].parts), reverse=True)
     if not roots:
-        return {'status': 'unknown', 'reason': 'no effective production source directory in the repository'}
+        return {'status': 'not_applicable', 'reason': 'no effective production source directory in the repository', 'findings': []}
     findings = []
     unresolved = []
     for source in changed_sources(repo, base):

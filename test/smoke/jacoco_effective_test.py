@@ -106,6 +106,19 @@ class EffectiveModelTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 module.changed_exclusions(projects, repo, '--untrusted-ref', 'false')
 
+    def test_changed_exclusions_are_not_applicable_without_repository_source_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+            subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Fixture', '-c',
+                            'user.email=fixture@example.test', 'commit', '--allow-empty',
+                            '-qm', 'Fixture'], check=True)
+            model = repo / 'model.xml'
+            model.write_text('<project><artifactId>pom-only</artifactId></project>')
+            result = module.changed_exclusions(module.effective_projects(model), repo, 'HEAD', 'false')
+            self.assertEqual(result['status'], 'not_applicable')
+            self.assertEqual(result['findings'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
