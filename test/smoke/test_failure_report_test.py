@@ -17,7 +17,10 @@ class FailureReportTest(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         (self.root / "pom.xml").touch()
         self.log = self.root / "maven.log"
-        self.log.write_text("example.ExampleTest\nExpected size: 1 but was: 2\nusers.feature:12\n")
+        self.log.write_text(
+            "example.ExampleTest.find(ExampleTest.java:46)\nexample.ExampleTest.other\n"
+            "AssertionError: Expected size: 1 but was: 2\nusers.feature:12 Search\n"
+        )
         self.started = time.time_ns()
 
     def report(self, relative, content):
@@ -40,9 +43,35 @@ class FailureReportTest(unittest.TestCase):
         result = collect(self.root, self.started, self.log, False)
         first, second = result["failedTests"]
         self.assertEqual(first["location"], "ExampleTest.java:46")
+        self.assertEqual(first["methodName"], "find")
+        self.assertEqual(first["type"], "AssertionError")
         self.assertEqual(first["message"], "Expected size: 1 but was: 2")
         self.assertEqual(second["methodName"], "other")
         self.assertNotIn("message", second)
+
+    def test_report_fields_cannot_reintroduce_values_redacted_from_maven_log(self):
+        secret = "fixture-secret-123"
+        self.log.write_text(
+            "example.ExampleTest.fails[1] token=[REDACTED]\nusers.feature:12 Search [REDACTED]\n"
+        )
+        self.report("surefire-reports/TEST-secret.xml", f"""<testsuite>
+          <testcase classname="example.ExampleTest" name="fails[1] token={secret}">
+            <failure type="{secret}" message="token={secret}">
+              at example.ExampleTest.fails({secret}.java:46)
+            </failure>
+          </testcase>
+        </testsuite>""")
+        self.report("karate-reports/users.karate-json.txt", json.dumps({
+            "relativePath": "users.feature",
+            "scenarioResults": [{"name": f"Search {secret}", "failed": True, "line": 12,
+                                 "error": secret}],
+        }))
+        result = collect(self.root, self.started, self.log, True)
+        self.assertNotIn(secret, json.dumps(result))
+        self.assertCountEqual(result["failedTests"], [
+            {"type": "failure", "className": "example.ExampleTest"},
+            {"type": "KarateScenarioFailure", "location": "users.feature:12"},
+        ])
 
     def test_ignores_old_unrelated_and_malformed_reports_and_caps_output(self):
         case = '<testcase classname="example.ExampleTest" name="case"><failure/></testcase>'

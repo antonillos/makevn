@@ -18,12 +18,18 @@ def bounded_text(value, limit):
     return "".join(ch if ch.isprintable() else " " for ch in value[:limit])
 
 
+def confirmed_text(value, log, limit=256):
+    if value and value in log:
+        return bounded_text(value, limit)
+    return None
+
+
 def failure_message(value, log):
     # Only publish text also present in the existing redacted Maven log.
     if isinstance(value, str) and value.strip():
         first = value.strip().splitlines()[0]
-        if len(first) <= 4096 and first in log:
-            return bounded_text(first, 320)
+        if len(first) <= 4096:
+            return confirmed_text(first, log, 320)
     return None
 
 
@@ -37,19 +43,17 @@ def junit_failures(path, log):
         if problem is None:
             continue
         name = case.get("classname", "")
-        if not name or name not in log:
+        class_name = confirmed_text(name, log)
+        if not class_name:
             continue
-        method = case.get("name", "")
         frame = re.search(r"\bat " + re.escape(name) + r"\.[^\s(]+\(([^():]+\.java:\d+)\)",
                           problem.text or "")
-        failure = dict(className=bounded_text(name, 256), methodName=bounded_text(method, 256),
-                       type=bounded_text(problem.get("type", problem.tag), 256))
-        if frame:
-            failure["location"] = bounded_text(frame.group(1), 256)
-        message = failure_message(problem.get("message"), log)
-        if message:
-            failure["message"] = message
-        yield failure
+        fields = dict(className=class_name,
+                      type=confirmed_text(problem.get("type"), log) or problem.tag,
+                      methodName=confirmed_text(case.get("name"), log),
+                      location=confirmed_text(frame.group(1), log) if frame else None,
+                      message=failure_message(problem.get("message"), log))
+        yield {key: value for key, value in fields.items() if value is not None}
 
 
 def karate_failures(path, log):
@@ -84,12 +88,11 @@ def karate_scenarios(report, log):
         name, line = scenario.get("name"), scenario.get("line")
         if not isinstance(name, str) or type(line) is not int or line < 1:
             continue
-        failure = dict(scenario=bounded_text(name, 256), location=f"{bounded_text(feature, 256)}:{line}",
-                       type="KarateScenarioFailure")
-        message = failure_message(scenario.get("error"), log)
-        if message:
-            failure["message"] = message
-        yield failure
+        fields = dict(type="KarateScenarioFailure",
+                      scenario=confirmed_text(name, log),
+                      location=confirmed_text(f"{feature}:{line}", log),
+                      message=failure_message(scenario.get("error"), log))
+        yield {key: value for key, value in fields.items() if value is not None}
 
 
 def report_paths(root, karate):
