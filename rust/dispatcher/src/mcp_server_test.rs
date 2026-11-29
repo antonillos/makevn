@@ -850,7 +850,7 @@ fn preview_completion_is_analysis_not_verification_success() {
         if exit_code == 0 {
             assert!(data["message"].as_str().unwrap().contains("No tests were run"));
             assert!(data["nextSuggestion"].as_str().unwrap().contains("focused: false"));
-            assert!(data["nextSuggestion"].as_str().unwrap().contains("not a failed test or a valid focused plan"));
+            assert!(data["nextSuggestion"].as_str().unwrap().len() <= 160);
         } else {
             assert_eq!(data["status"], "error");
             assert!(data["message"].as_str().unwrap().contains("failed"));
@@ -969,6 +969,7 @@ fn verify_changes_failure_guidance_preserves_diagnostics_and_status() {
             if exit_code == 0 {
                 assert!(suggestion.contains("Report the actual mode"));
                 assert!(suggestion.contains("not full verification"));
+                assert!(suggestion.len() <= 160);
             } else {
                 for expected in [
                     "first root cause",
@@ -1192,47 +1193,22 @@ fn test_impact_capture_flag_is_forwarded_without_changing_focused_mode() {
 
 #[test]
 fn focused_agent_guidance_is_visible_without_loading_the_skill() {
-    let result = super::ToolCallResult {
-        output: String::new(), exit_code: 0, duration_ms: 1, doctor_snapshot: None, next_suggestion: None,
+    let catalog = super::tools_list();
+    let description = |name: &str| {
+        catalog.iter().find(|tool| tool["name"] == name).unwrap()["description"].as_str().unwrap()
     };
-    let preview = super::tool_next_suggestion("verify_changes_preview", &result);
-    for text in ["BOTH", "user need not name the flag", "complete selected module/dependency suites", "required full", "same repository and any explicit base", "same explicit base in verification, coverage and CRAP"] {
+    let preview = description("verify_changes_preview");
+    for text in ["both preview and verify_changes", "required full gates"] {
         assert!(preview.contains(text));
     }
-    let verification = super::tool_next_suggestion("verify_changes", &result);
-    for text in ["actual mode", "focused checks passed", "not full verification", "CRAP gates"] {
+    let verification = description("verify_changes");
+    for text in ["SAME mode as preview", "complete selected module/dependency suites", "retain full gates"] {
         assert!(verification.contains(text));
     }
 }
 
 #[test]
 fn changed_code_preview_requires_docker_readiness_before_execution() {
-    let result = super::ToolCallResult {
-        output: "verify boot: entire module suite; without -am".into(),
-        exit_code: 0,
-        duration_ms: 1,
-        doctor_snapshot: None,
-        next_suggestion: None,
-    };
-    let response = super::standard_tool_result(
-        &result,
-        &json!({"name": "verify_changes_preview"}),
-    );
-    let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
-    for text in [
-        "run doctor",
-        "doctor/config/profile",
-        "first run docker_ps_required without wait-seconds",
-        "Reuse healthy running services",
-        "do not call docker_up when this gate passes",
-        "volume-preserving docker_up",
-        "explicit reset authorization",
-        "successful preview does not establish Docker readiness",
-        "without another routine approval question",
-        "Omit clean for a new worktree",
-    ] {
-        assert!(guidance.contains(text), "missing prerequisite: {text}");
-    }
     for name in ["verify_changes_preview", "verify_changes", "composite_run"] {
         let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
         assert!(spec.description.contains("doctor/config/profile"));
@@ -1245,17 +1221,13 @@ fn changed_code_preview_requires_docker_readiness_before_execution() {
 
 #[test]
 fn changed_verification_guidance_omits_metrics_without_jacoco() {
-    for tool in ["verify_changes_preview", "verify_changes"] {
-        let result = super::ToolCallResult {
-            output: String::new(), exit_code: 0, duration_ms: 1,
-            doctor_snapshot: None, next_suggestion: None,
-        };
-        let response = super::standard_tool_result(&result, &json!({"name": tool}));
-        let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
-        assert!(guidance.contains("JaCoCo is confirmed absent"));
-        assert!(guidance.contains("inherited"));
-        assert!(guidance.contains("missing/stale data"));
-    }
+    let result = super::ToolCallResult {
+        output: String::new(), exit_code: 0, duration_ms: 1,
+        doctor_snapshot: None, next_suggestion: None,
+    };
+    let response = super::standard_tool_result(&result, &json!({"name": "verify_changes"}));
+    let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
+    assert!(guidance.contains("only with effective JaCoCo instrumentation"));
 }
 
 #[test]
@@ -1503,7 +1475,7 @@ fn docker_interface_policy_covers_tools_and_workflow_results() {
                     "rtk run docker",
                     "report it and stop the dependent action",
                 ] {
-                    assert!(text.contains(expected), "{name}: {text}");
+                    assert_eq!(text.contains(expected), exit_code != 0, "{name}: {text}");
                 }
                 assert!(!text.contains("Try an external"));
             }
@@ -1729,4 +1701,8 @@ fn pr_diagram_is_preview_only_and_returns_untrusted_markdown() {
     let response = super::standard_tool_result(&result, &json!({"name":"verify_changes_preview", "arguments":{"diagram":true}}));
     assert_eq!(response["structuredContent"]["untrustedData"]["diagram"]["markdown"], markdown);
     assert_eq!(response["structuredContent"]["untrustedData"]["output"], "Preview scope");
+    let step = super::workflow_step_result(0, "verify_changes_preview", &result,
+        &json!({"tool":"verify_changes_preview", "arguments":{"diagram":true}}));
+    assert_eq!(step["diagram"], payload);
+    assert_eq!(step["output"], "Preview scope");
 }
