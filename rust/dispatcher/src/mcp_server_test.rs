@@ -607,9 +607,28 @@ fn structured_results_preserve_metadata_and_text_fallback() {
 }
 
 #[test]
-fn tools_advertise_shared_output_schema() {
+fn tools_advertise_only_applicable_output_extensions() {
     for spec in TOOL_SPECS {
-        assert_eq!(super::tool(spec)["outputSchema"], super::result_schema());
+        let schema = &super::tool(spec)["outputSchema"];
+        let properties = &schema["properties"];
+        let data = &properties["untrustedData"]["properties"];
+        let name = spec.name;
+        assert_eq!(properties["status"]["enum"], json!(["success", "error"]));
+        assert_eq!(data["output"]["type"], "string");
+        assert_eq!(data.get("dockerLogs").is_some(), name == "docker_logs", "{name}");
+        assert_eq!(data.get("dockerDiagnosis").is_some(),
+            name.starts_with("docker_") || name.starts_with("karate_docker_"), "{name}");
+        assert_eq!(data.get("diagram").is_some(), name == "verify_changes_preview", "{name}");
+        assert_eq!(properties.get("graph").is_some(), name == "test_impact_preview", "{name}");
+        assert_eq!(properties.get("interactive_setup").is_some(),
+            matches!(name, "doctor" | "doctor_configure"), "{name}");
+        if matches!(name, "composite_run" | "parallel_run") {
+            let step = &data["workflow"]["properties"]["steps"]["items"]["properties"];
+            assert_eq!(step["diagram"]["properties"]["markdown"]["type"], "string");
+            assert_eq!(step["interactive_setup"]["type"], "object");
+        } else {
+            assert_eq!(data["workflow"], json!({"type": "null"}), "{name}");
+        }
     }
 }
 
