@@ -1644,6 +1644,7 @@ fn jacoco_inspection_is_an_explicit_maven_operation() {
     assert_eq!(spec.command, &["jacoco-inspect"]);
     assert!(!crate::mcp_execution::inspection("jacoco_inspect"));
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect"})).is_ok());
+    assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"base":"HEAD"}})).is_ok());
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"unknown":true}})).is_err());
 }
 
