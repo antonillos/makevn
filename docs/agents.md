@@ -48,6 +48,28 @@ Codex project configuration is read only for trusted projects.
 
 ## Execution contract
 
+### OpenCode sessions and linked worktrees
+
+Keep OpenCode open in the workspace that provides the project's MCP
+configuration. Pass the linked worktree's absolute path as `repo` to MakeVN
+doctor, preview, and execution. For a composite or parallel workflow, set
+`repo` on the workflow when its steps use the same worktree. Use that same
+path throughout setup and verification.
+
+Before working in the linked checkout, confirm that OpenCode lists the expected
+MCP servers, the file tools can read the worktree, and MakeVN doctor reports the
+intended repository root. The `repo` argument selects the MakeVN checkout.
+File tools use the paths allowed by their own configuration.
+
+If the session cannot read the checkout, use a worktree location already
+covered by the workspace runtime or ask its owner to review access. If you
+start OpenCode from the worktree itself, check configuration discovery and
+MCP availability again. [OpenCode configuration](https://opencode.ai/docs/config)
+and [MCP server setup](https://opencode.ai/docs/mcp-servers/) describe those
+checks.
+
+### Verification setup
+
 For Testcontainers projects, load makevn-docker even without Compose and follow
 the [Testcontainers workflow](testcontainers.md). Tests own container startup;
 MakeVN checks engine access and forwards the local Docker context to Java.

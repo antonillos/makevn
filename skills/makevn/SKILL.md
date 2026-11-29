@@ -16,6 +16,9 @@ profile and manifest files are managed state. A skill is not a runtime dependenc
 
 1. Find the Git worktree root (`.git` can be a file). Run there or pass CLI
    `--repo` / MCP `repo`. Maven subdirectories are resolved internally.
+   In OpenCode, keep the session in the workspace that supplies its MCP
+   configuration and pass the linked worktree's absolute `repo` consistently.
+   Confirm the active MCPs, file-tool access and doctor repository root.
 2. In an MCP session, call MCP `doctor`. For direct CLI use, run
    `makevn doctor --compact`. Unsupported means no Maven project: stop adoption
    and verification without init or refresh.
