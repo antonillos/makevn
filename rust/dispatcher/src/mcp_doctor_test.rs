@@ -27,7 +27,7 @@ fn doctor_snapshot_survives_result_serialization() {
     let snapshot = json!({"interactive_setup": {"required": true, "status": "pending", "questions": [], "setupToken": "current"}, "suggested_next_step": {"next": "makevn init"}});
     let result = crate::mcp_server::ToolCallResult {
         output: "diagnostic".into(), exit_code: 0, duration_ms: 1,
-        doctor_snapshot: Some(snapshot.clone()), next_suggestion: None,
+        doctor_snapshot: Some(snapshot.clone()), next_suggestion: None, test_failures: None,
     };
     let restored = serde_json::from_value(serde_json::to_value(result).unwrap()).unwrap();
     let response = crate::mcp_server::standard_tool_result(&restored, &json!({"name": "doctor"}));
@@ -45,7 +45,7 @@ fn stale_setup_response_requires_a_fresh_doctor_call() {
             "interactive_setup": {"required": true, "status": "pending", "questions": [], "setupToken": "obsolete"},
             "suggested_next_step": {"next": ""}
         })),
-        next_suggestion: Some(super::STALE_SETUP_GUIDANCE.into()),
+        next_suggestion: Some(super::STALE_SETUP_GUIDANCE.into()), test_failures: None,
     };
     let response = crate::mcp_server::standard_tool_result(&result, &json!({"name": "doctor_configure"}));
     assert_eq!(response["isError"], true);

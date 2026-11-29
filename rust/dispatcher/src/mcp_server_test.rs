@@ -79,7 +79,7 @@ fn docker_logs_result_preserves_structured_evidence_and_renders_each_container()
         exit_code: 0,
         duration_ms: 1,
         doctor_snapshot: None,
-        next_suggestion: None,
+        next_suggestion: None, test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "docker_logs"}));
     let structured = &response["structuredContent"];
@@ -445,6 +445,37 @@ fn tool_call_reports_success_and_unknown_tool_errors() {
 }
 
 #[test]
+fn test_failure_evidence_is_returned_for_direct_calls_and_workflow_steps() {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("makevn-failed-tests-{}-{nonce}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    let bin = dir.join("makevn");
+    fs::write(&bin, r#"#!/bin/sh
+printf '%s' '{"failedTests":[{"type":"AssertionError","className":"SampleTest","methodName":"fails"}],"failedTestsTruncated":false}' > "$MAKEVN_MCP_TEST_FAILURES_OUT"
+printf '%s\n' 'maven diagnostic'
+exit 7
+"#).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    for tool in ["test", "composite_run", "parallel_run"] {
+        let params = if tool == "test" {
+            json!({"name": tool})
+        } else {
+            json!({"name": tool, "arguments": {"steps": [{"tool":"test"}]}})
+        };
+        let result = super::handle_tool_call(&bin, &params).unwrap();
+        assert_eq!(result.exit_code, 7);
+        let response = super::standard_tool_result(&result, &params);
+        let data = &response["structuredContent"]["untrustedData"];
+        let evidence = if tool == "test" { data } else { &data["workflow"]["steps"][0] };
+        assert_eq!(evidence["failedTests"][0]["methodName"], "fails");
+        assert_eq!(evidence["failedTestsTruncated"], false);
+        assert!(evidence["output"].as_str().unwrap().contains("maven diagnostic"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn composite_run_rejects_invalid_steps_even_when_fail_fast_is_disabled() {
     for fail_fast in [true, false] {
         let error = super::handle_tool_call(
@@ -590,7 +621,7 @@ fn structured_results_preserve_metadata_and_text_fallback() {
             exit_code,
             duration_ms: 42,
             doctor_snapshot: None,
-            next_suggestion: None,
+            next_suggestion: None, test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": "format"}));
         assert_eq!(response["isError"], exit_code != 0);
@@ -650,7 +681,7 @@ fn workflow_failure_reaches_outer_result_and_collects_logs() {
         exit_code: 0,
         duration_ms: 5,
         doctor_snapshot: None,
-        next_suggestion: None,
+        next_suggestion: None, test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "parallel_run"}));
     assert_eq!(response["structuredContent"]["logPaths"], json!(["a", "b"]));
@@ -777,7 +808,7 @@ fn log_headers_move_into_json_without_removing_diagnostics() {
             exit_code: 1,
             duration_ms: 42,
             doctor_snapshot: None,
-            next_suggestion: None,
+            next_suggestion: None, test_failures: None,
         };
         let content = super::standard_tool_result(
             &result,
@@ -861,7 +892,7 @@ fn preview_completion_is_analysis_not_verification_success() {
     for exit_code in [0, 1] {
         let result = super::ToolCallResult {
             output: "Preview diagnostics".into(), exit_code, duration_ms: 1,
-            doctor_snapshot: None, next_suggestion: None,
+            doctor_snapshot: None, next_suggestion: None, test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": "verify_changes_preview"}));
         assert_eq!(response["isError"], exit_code != 0);
@@ -897,7 +928,7 @@ fn doctor_guidance_is_allowlisted_and_preserves_error_guidance() {
                 exit_code,
                 duration_ms: 1,
                 doctor_snapshot: None,
-                next_suggestion: Some(suggestion.into()),
+                next_suggestion: Some(suggestion.into()), test_failures: None,
             };
             let response = super::standard_tool_result(&result, &json!({"name": "doctor"}));
             let data = &response["structuredContent"];
@@ -938,7 +969,7 @@ fn docker_guidance_depends_on_tool_and_status_not_diagnostic_text() {
             exit_code,
             duration_ms: 665,
             doctor_snapshot: None,
-            next_suggestion: None,
+            next_suggestion: None, test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": tool}));
         let data = &response["structuredContent"];
@@ -980,7 +1011,7 @@ fn verify_changes_failure_guidance_preserves_diagnostics_and_status() {
                 exit_code,
                 duration_ms: 337584,
                 doctor_snapshot: None,
-                next_suggestion: None,
+                next_suggestion: None, test_failures: None,
             };
             let response = super::standard_tool_result(&result, &json!({"name": "verify_changes"}));
             let data = &response["structuredContent"];
@@ -1034,7 +1065,7 @@ fn docker_tool_descriptions_require_readiness_and_authorized_setup() {
         exit_code: 0,
         duration_ms: 1,
         doctor_snapshot: None,
-        next_suggestion: None,
+        next_suggestion: None, test_failures: None,
     };
     let suggestion = super::tool_next_suggestion("docker_up", &result);
     assert!(suggestion.contains("compose: boot"));
@@ -1047,7 +1078,7 @@ fn missing_services_guidance_reuses_startup_authorization_without_reset() {
     for output in ["postgres missing - -", "daemon unavailable", "bind_mount_visibility_mismatch"] {
         let result = super::ToolCallResult {
             output: output.into(), exit_code: 1, duration_ms: 1,
-            doctor_snapshot: None, next_suggestion: None,
+            doctor_snapshot: None, next_suggestion: None, test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": "docker_ps_required"}));
         let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
@@ -1079,7 +1110,7 @@ fn docker_reset_tools_expose_destructive_scope_and_readiness() {
         assert!(super::validate_call(&json!({"name": name, "arguments": {"repo": "/repo"}})).is_ok());
         let result = super::ToolCallResult {
             output: String::new(), exit_code: 0, duration_ms: 1,
-            doctor_snapshot: None, next_suggestion: None,
+            doctor_snapshot: None, next_suggestion: None, test_failures: None,
         };
         let guidance = super::tool_next_suggestion(name, &result);
         assert!(guidance.contains("docker_ps_required"));
@@ -1174,6 +1205,7 @@ fn pending_doctor_message_distinguishes_analysis_from_setup() {
         duration_ms: 1,
         doctor_snapshot: None,
         next_suggestion: super::doctor_next_suggestion(&snapshot).map(str::to_owned),
+        test_failures: None,
     };
     assert!(super::tool_result_message("doctor", &result).contains("configuration is pending"));
     assert_eq!(
@@ -1242,7 +1274,7 @@ fn changed_code_preview_requires_docker_readiness_before_execution() {
 fn changed_verification_guidance_omits_metrics_without_jacoco() {
     let result = super::ToolCallResult {
         output: String::new(), exit_code: 0, duration_ms: 1,
-        doctor_snapshot: None, next_suggestion: None,
+        doctor_snapshot: None, next_suggestion: None, test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "verify_changes"}));
     let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
@@ -1254,7 +1286,7 @@ fn incremental_gate_not_applicable_output_is_success_without_global_claim() {
     for tool in ["coverage_changes", "crap_changes"] {
         let result = super::ToolCallResult {
             output: "Not applicable: no changed production classes; global gate was not evaluated.".to_owned(),
-            exit_code: 0, duration_ms: 1, doctor_snapshot: None, next_suggestion: None,
+            exit_code: 0, duration_ms: 1, doctor_snapshot: None, next_suggestion: None, test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": tool}));
         assert_eq!(response["isError"], false);
@@ -1479,7 +1511,7 @@ fn docker_interface_policy_covers_tools_and_workflow_results() {
                 exit_code,
                 duration_ms: 1,
                 doctor_snapshot: None,
-                next_suggestion: None,
+                next_suggestion: None, test_failures: None,
             };
             let response = super::standard_tool_result(&result, &json!({"name": name}));
             let step = super::step_tool_result(0, name, &result);
@@ -1515,7 +1547,7 @@ fn missing_required_jdk_is_diagnostic_success_with_blocking_guidance() {
     assert!(guidance.contains("before builds or verification"));
     let result = super::ToolCallResult {
         output: "Code JDK error: No usable JDK".into(), exit_code: 0, duration_ms: 1,
-        doctor_snapshot: Some(snapshot), next_suggestion: Some(guidance.into()),
+        doctor_snapshot: Some(snapshot), next_suggestion: Some(guidance.into()), test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "doctor"}));
     assert_eq!(response["isError"], false);
@@ -1587,7 +1619,7 @@ fn generated_source_cleanup_schema_and_dispatch_belong_only_to_clean() {
         exit_code: 1,
         duration_ms: 0,
         doctor_snapshot: None,
-        next_suggestion: None,
+        next_suggestion: None, test_failures: None,
     };
     let failure = super::tool_next_suggestion("clean", &result);
     assert!(failure.contains("logPaths"));
@@ -1666,7 +1698,7 @@ fn test_impact_graph_options_and_structured_result() {
     super::push_tool_option(&mut args, "focus", &json!("example.Foo")).unwrap();
     assert_eq!(args, ["--graph", "--graph-json", "--focus", "example.Foo"]);
     let result = super::ToolCallResult { output: json!({"text":"Graph", "graph":{"nodes":[]}}).to_string(),
-        exit_code: 0, duration_ms: 0, doctor_snapshot: None, next_suggestion: None };
+        exit_code: 0, duration_ms: 0, doctor_snapshot: None, next_suggestion: None, test_failures: None };
     let response = super::standard_tool_result(&result, &json!({"name":"test_impact_preview", "arguments":{"graph":true}}));
     assert_eq!(response["structuredContent"]["graph"]["nodes"], json!([]));
     assert_eq!(response["structuredContent"]["untrustedData"]["output"], "Graph");
@@ -1716,7 +1748,7 @@ fn pr_diagram_is_preview_only_and_returns_untrusted_markdown() {
     let payload = json!({"format":"mermaid", "markdown":markdown, "status":"planned",
         "changedInputs":1, "selectedModules":1, "groupedModules":0});
     let result = super::ToolCallResult { output: format!("Preview scope\nMAKEVN_PR_DIAGRAM_JSON={payload}\n"),
-        exit_code: 0, duration_ms: 0, doctor_snapshot: None, next_suggestion: None };
+        exit_code: 0, duration_ms: 0, doctor_snapshot: None, next_suggestion: None, test_failures: None };
     let response = super::standard_tool_result(&result, &json!({"name":"verify_changes_preview", "arguments":{"diagram":true}}));
     assert_eq!(response["structuredContent"]["untrustedData"]["diagram"]["markdown"], markdown);
     assert_eq!(response["structuredContent"]["untrustedData"]["output"], "Preview scope");
