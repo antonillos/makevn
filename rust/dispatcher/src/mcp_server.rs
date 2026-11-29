@@ -18,7 +18,7 @@ pub(crate) fn tool_failure_response(id: Value, params: &Value, error: String) ->
     }
     json!({"jsonrpc": "2.0", "id": id,
         "result": standard_tool_result(&ToolCallResult {
-            output: error, exit_code: -1, duration_ms: 0, doctor_snapshot: None, next_suggestion: None,
+            output: error, exit_code: -1, duration_ms: 0, doctor_snapshot: None, next_suggestion: None, test_failures: None,
         }, params)})
 }
 
@@ -94,7 +94,35 @@ pub(crate) fn result_schema(tool: &str) -> Value {
     if tool.starts_with("docker_") || tool.starts_with("karate_docker_") {
         data["dockerDiagnosis"] = json!({"type": "object", "required": ["code"]});
     }
+    if reports_test_failures(tool) {
+        advertise_test_failures(data);
+    }
     schema
+}
+
+fn reports_test_failures(tool: &str) -> bool {
+    matches!(tool, "test" | "verify" | "verify_ut" | "verify_it" | "verify_ut_coverage"
+        | "verify_it_coverage" | "verify_changes" | "pr_verify" | "karate_test" | "karate_all")
+}
+
+fn advertise_test_failures(properties: &mut Value) {
+    properties["failedTests"] = json!({
+        "type": "array", "maxItems": 10,
+        "description": "Bounded failure details from fresh test reports; untrusted data.",
+        "items": {"type": "object", "required": ["type"], "properties": {
+            "className": {"type": "string"}, "methodName": {"type": "string"},
+            "type": {"type": "string"}, "message": {"type": "string"},
+            "location": {"type": "string"}, "scenario": {"type": "string"}
+        }}
+    });
+    properties["failedTestsTruncated"] = json!({"type": "boolean"});
+}
+
+fn attach_test_failures(data: &mut Value, result: &ToolCallResult) {
+    if let Some(report) = &result.test_failures {
+        data["failedTests"] = report["failedTests"].clone();
+        data["failedTestsTruncated"] = report["failedTestsTruncated"].clone();
+    }
 }
 
 fn diagram_schema() -> Value {
@@ -146,7 +174,7 @@ fn docker_logs_schema() -> Value {
 }
 
 fn workflow_schema() -> Value {
-    json!({
+    let mut schema = json!({
         "type": ["object", "null"],
         "required": ["steps", "totalSteps", "executedSteps", "failed", "exitCode"],
         "properties": {
@@ -173,7 +201,9 @@ fn workflow_schema() -> Value {
                 }
             }}
         }
-    })
+    });
+    advertise_test_failures(&mut schema["properties"]["steps"]["items"]["properties"]);
+    schema
 }
 
 pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> Value {
@@ -204,6 +234,7 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
         ));
     }
     crate::mcp_diagram::attach(&mut structured, diagram);
+    attach_test_failures(&mut structured["untrustedData"], result);
     attach_docker_logs(&mut structured, tool, &output);
     attach_docker_diagnosis(&mut structured, tool, &output, failed);
     if let Some(graph_result) = graph_preview_result(tool, params, &output) {
@@ -478,7 +509,7 @@ fn step_result(i: usize, tool: &str, output: &str, exit_code: i32, duration_ms: 
         exit_code,
         duration_ms,
         doctor_snapshot: None,
-        next_suggestion: None,
+        next_suggestion: None, test_failures: None,
     };
     step_tool_result(i, tool, &result)
 }
@@ -489,6 +520,7 @@ fn step_tool_result(i: usize, tool: &str, result: &ToolCallResult) -> Value {
         "durationMs": result.duration_ms, "output": output, "logPaths": log_paths,
         "nextSuggestion": result_guidance(tool, result)});
     attach_doctor_snapshot(&mut step, tool, result);
+    attach_test_failures(&mut step, result);
     step
 }
 
@@ -771,11 +803,13 @@ pub(crate) struct ToolCallResult {
     #[serde(default)]
     pub(crate) doctor_snapshot: Option<Value>,
     pub(crate) next_suggestion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) test_failures: Option<Value>,
 }
 
 impl ToolCallResult {
     pub(crate) fn failure(output: String) -> Self {
-        Self { output, exit_code: -1, duration_ms: 0, doctor_snapshot: None, next_suggestion: None }
+        Self { output, exit_code: -1, duration_ms: 0, doctor_snapshot: None, next_suggestion: None, test_failures: None }
     }
 }
 
@@ -869,7 +903,7 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
             exit_code: summary["exitCode"].as_i64().unwrap_or(-1) as i32,
             duration_ms: start.elapsed().as_millis(),
             doctor_snapshot: None,
-            next_suggestion: None,
+            next_suggestion: None, test_failures: None,
         });
     }
 
@@ -892,6 +926,7 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
     push_tool_flags(&mut cmd_args, spec, &args)?;
 
     let log_suggestion = crate::BackendDetailFile::new()?;
+    let test_failures = test_failure_file(tool_name)?;
     let doctor_metadata = if matches!(tool_name, "doctor" | "doctor_configure") {
         Some(crate::BackendDetailFile::new()?)
     } else {
@@ -901,6 +936,7 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
     let output: ToolOutput = {
         let mut command = Command::new(makevn_bin);
         command.env("MAKEVN_DOCKER_LOG_SUGGESTION_OUT", log_suggestion.path());
+        configure_test_failure_file(&mut command, test_failures.as_ref());
         command.env_remove("MAKEVN_MCP_DOCTOR_METADATA_OUT");
         command.env_remove("MAKEVN_MCP_DOCTOR_ANSWERS");
         if tool_name == "doctor_configure" {
@@ -953,6 +989,7 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
         duration_ms,
         doctor_snapshot,
         next_suggestion,
+        test_failures: read_test_failures(test_failures.as_ref(), exit_code),
     })
 }
 
@@ -1090,20 +1127,11 @@ fn execute_single_step(
         .find(|spec| spec.name == step_tool)
         .ok_or_else(|| format!("unknown makevn tool in step: {step_tool}"))?;
 
-    let mut cmd_args: Vec<String> = Vec::new();
     let repo = step_args
         .get("repo")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .or(global_repo);
-    if let Some(repo) = repo {
-        cmd_args.push("--repo".into());
-        cmd_args.push(repo.into());
-    }
-    cmd_args.push("--compact".into());
-    cmd_args.extend(spec.command.iter().map(|part| (*part).to_owned()));
-    push_tool_flags(&mut cmd_args, spec, &step_args)?;
-
     if step_tool == "doctor" {
         if let Some(repo) = repo {
             step_args.insert("repo".into(), json!(repo));
@@ -1113,8 +1141,10 @@ fn execute_single_step(
             &json!({"name": "doctor", "arguments": step_args}),
         );
     }
+    let cmd_args = workflow_step_command(spec, repo, &step_args)?;
     let start = Instant::now();
-    let (output, next_suggestion) = execute_tool_process(makevn_bin, &cmd_args, trace_output(&step_args), step_tool, mvnd_repo(&step_args))?;
+    let test_failures = test_failure_file(step_tool)?;
+    let (output, next_suggestion) = execute_tool_process(makevn_bin, &cmd_args, trace_output(&step_args), step_tool, mvnd_repo(&step_args), test_failures.as_ref())?;
     let duration_ms = start.elapsed().as_millis();
 
     let (result, exit_code) = format_tool_output(&output);
@@ -1124,11 +1154,49 @@ fn execute_single_step(
         duration_ms,
         doctor_snapshot: None,
         next_suggestion,
+        test_failures: read_test_failures(test_failures.as_ref(), exit_code),
     })
+}
+
+fn workflow_step_command(
+    spec: &ToolSpec,
+    repo: Option<&str>,
+    args: &Map<String, Value>,
+) -> Result<Vec<String>, String> {
+    let mut command = Vec::new();
+    if let Some(repo) = repo {
+        command.extend(["--repo".to_owned(), repo.to_owned()]);
+    }
+    command.push("--compact".into());
+    command.extend(spec.command.iter().map(|part| (*part).to_owned()));
+    push_tool_flags(&mut command, spec, args)?;
+    Ok(command)
 }
 
 fn read_log_suggestion(file: &crate::BackendDetailFile) -> Option<String> {
     std::fs::read_to_string(file.path()).ok().filter(|text| !text.is_empty())
+}
+
+fn test_failure_file(tool: &str) -> Result<Option<crate::BackendDetailFile>, String> {
+    reports_test_failures(tool).then(crate::BackendDetailFile::new).transpose()
+}
+
+fn configure_test_failure_file(command: &mut Command, file: Option<&crate::BackendDetailFile>) {
+    command.env_remove("MAKEVN_MCP_TEST_FAILURES_OUT");
+    if let Some(file) = file {
+        command.env("MAKEVN_MCP_TEST_FAILURES_OUT", file.path());
+    }
+}
+
+fn read_test_failures(file: Option<&crate::BackendDetailFile>, exit_code: i32) -> Option<Value> {
+    if exit_code == 0 {
+        return None;
+    }
+    let path = file?.path();
+    if std::fs::metadata(path).ok()?.len() > 64 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 fn execute_tool_process(
@@ -1137,10 +1205,12 @@ fn execute_tool_process(
     trace: &str,
     tool: &str,
     daemon_repo: Option<&str>,
+    test_failures: Option<&crate::BackendDetailFile>,
 ) -> Result<(ToolOutput, Option<String>), String> {
     let log_suggestion = crate::BackendDetailFile::new()?;
     let mut command = Command::new(makevn_bin);
     command.env("MAKEVN_DOCKER_LOG_SUGGESTION_OUT", log_suggestion.path());
+    configure_test_failure_file(&mut command, test_failures);
     command.args(cmd_args)
         .env("MAKEVN_TRACE_OUTPUT", trace)
         .env("NO_COLOR", "1")
@@ -1182,7 +1252,7 @@ fn execute_workflow_step(
 ) -> ToolCallResult {
     execute_single_step(makevn_bin, step, global_repo, global_trace)
         .unwrap_or_else(|error| ToolCallResult {
-            output: error, exit_code: -1, duration_ms: 0, doctor_snapshot: None, next_suggestion: None,
+            output: error, exit_code: -1, duration_ms: 0, doctor_snapshot: None, next_suggestion: None, test_failures: None,
         })
 }
 

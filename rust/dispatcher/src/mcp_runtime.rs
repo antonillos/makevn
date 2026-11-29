@@ -388,7 +388,7 @@ impl McpSession {
                 exit_code: 0,
                 duration_ms: 0,
                 doctor_snapshot: None,
-                next_suggestion: None,
+                next_suggestion: None, test_failures: None,
             },
             params,
         );
@@ -558,7 +558,7 @@ fn cleanup_control(store: &ExecutionStore, params: &Value) -> Result<Value, Stri
             exit_code: 0,
             duration_ms: 0,
             doctor_snapshot: None,
-            next_suggestion: None,
+            next_suggestion: None, test_failures: None,
         },
         params,
     );

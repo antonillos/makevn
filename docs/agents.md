@@ -149,6 +149,15 @@ clean still removes normal build outputs. Do not disable project checks.
 
 ## Changed-code diagnostics
 
+Failed MCP test and verification calls can include up to ten entries in
+`structuredContent.untrustedData.failedTests`. In a workflow, the entries are
+on the failed step. MakeVN uses fresh conventional Surefire/Failsafe XML and
+Karate per-feature JSON or feature exit events when available. Test failures
+can include a source location, and Karate entries can include the scenario
+and feature line.
+`failedTestsTruncated` indicates additional matching entries. Check
+`logPaths` when reports are absent or diagnostics are incomplete.
+
 Focused verification writes `.makevn/reports/verify-changes/summary.json` with
 its exit status and fresh Surefire/Failsafe counts per module. Subsequent
 `coverage-changes` and `crap-changes` update their own status, exit code and report

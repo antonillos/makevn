@@ -35,7 +35,7 @@ fn cancellation_preserves_tool_guidance_and_mirrors_the_final_result() {
             exit_code: -1,
             duration_ms: 1,
             doctor_snapshot: None,
-            next_suggestion: None,
+            next_suggestion: None, test_failures: None,
         };
         let mut response = mcp_server::standard_tool_result(&result, &json!({"name": tool}));
         let original = response["structuredContent"]["nextSuggestion"].as_str().unwrap().to_owned();
