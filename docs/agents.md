@@ -149,6 +149,15 @@ clean still removes normal build outputs. Do not disable project checks.
 
 ## Changed-code diagnostics
 
+Pass the same comparison base as `verify_changes_preview` to
+`makevn jacoco-inspect --base REF` (MCP `jacoco_inspect` with `base`) to check
+changed production Java classes against recognized JaCoCo exclusions. The
+result identifies the source module, execution, and matching pattern. Agent
+patterns match binary names. Aggregate report patterns match class-file paths
+for modules included by the report's dependencies. The check reads the
+effective model and runs no tests. Treat it as a preflight for conventional
+Java source layouts and configured plugin executions.
+
 Failed MCP test and verification calls can include up to ten entries in
 `structuredContent.untrustedData.failedTests`. In a workflow, the entries are
 on the failed step. MakeVN uses fresh conventional Surefire/Failsafe XML and
