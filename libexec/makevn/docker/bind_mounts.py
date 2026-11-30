@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 
+from logs import fixed_port_requests
 from project_scope import project_args
 
 
@@ -81,7 +82,6 @@ def diagnostics(mode, repo, compose, override="", profile=""):
     failed = any(check["status"] == "error" for check in checks)
     report = {"status": "error" if failed else "checked", "checks": checks}
     if mode == "doctor":
-        from logs import fixed_port_requests
         scoped = project_args(repo, compose)
         report["compose"] = {
             "scope": "worktree" if scoped else "compose",
