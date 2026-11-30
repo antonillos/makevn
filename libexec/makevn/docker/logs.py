@@ -1,6 +1,7 @@
 """Read bounded logs and diagnose containers owned by the selected Compose stack."""
 
 import argparse
+import ipaddress
 import json
 import os
 import shlex
@@ -81,6 +82,76 @@ def publish_suggestion(suggestion, *, display=True):
     if metadata:
         with open(metadata, "w", encoding="utf-8") as stream:
             stream.write(suggestion)
+
+
+def fixed_port_requests(config):
+    for service, definition in config.get("services", {}).items():
+        for port in definition.get("ports", []):
+            published = str(port.get("published", ""))
+            if published.isascii() and published.isdecimal() and int(published):
+                yield service, published, port.get("protocol", "tcp"), port.get("host_ip")
+
+
+def addresses_overlap(requested, bound):
+    if not requested:
+        return True
+    try:
+        requested, bound = ipaddress.ip_address(requested), ipaddress.ip_address(bound)
+    except ValueError:
+        return requested == bound
+    return requested.version == bound.version and (
+        requested == bound or requested.is_unspecified or bound.is_unspecified
+    )
+
+
+def published_port_conflicts(requests, records, owned_services):
+    for record in records:
+        labels = record.get("Config", {}).get("Labels") or {}
+        bindings = record.get("NetworkSettings", {}).get("Ports") or {}
+        for container_port, endpoints in bindings.items():
+            _, _, protocol = container_port.partition("/")
+            for endpoint in endpoints or []:
+                for service, port, transport, host in requests:
+                    if owned_services.get(record["Id"]) == service:
+                        continue
+                    if (transport == protocol and port == endpoint["HostPort"]
+                            and addresses_overlap(host, endpoint["HostIp"])):
+                        yield dict(service=service, port=port, protocol=protocol,
+                                   requestedHost=host, boundHost=endpoint["HostIp"],
+                                   container=record["Name"].lstrip("/"),
+                                   project=labels.get("com.docker.compose.project"),
+                                   workingDir=labels.get("com.docker.compose.project.working_dir"))
+
+
+def startup(command, services, owned):
+    try:
+        config = run(command + ["config", "--format", "json"])
+        if config.returncode:
+            return 0  # Older Compose versions may lack JSON config output.
+        requests = [request for request in fixed_port_requests(json.loads(config.stdout))
+                    if request[0] in services]
+        if not requests:
+            return 0
+        ids = checked_run(["docker", "ps", "-q"], None, "container_listing_failed").split()
+        if not ids:
+            return 0
+        running = json.loads(checked_run(["docker", "inspect"] + ids, None, "inspection_failed"))
+        conflicts = list(published_port_conflicts(
+            requests, running, {record["Id"]: service_of(record) for record in owned}))
+    except (DockerQueryError, OSError, ValueError, subprocess.TimeoutExpired, AttributeError, TypeError, KeyError):
+        # The engine still enforces the bind if preflight is unavailable or races a change.
+        return 0
+    if not conflicts:
+        return 0
+    diagnosis("published_port_conflict", conflicts=conflicts)
+    publish_suggestion(
+        "A running container already publishes a requested host port. Configure a different "
+        "published port in this worktree's Compose settings and update host-side clients to match. "
+        "If the port is required, ask the user for explicit authorization before stopping the "
+        "reported container and explain which project will be affected. Manage it through its "
+        "owning worktree. No containers were stopped or started."
+    )
+    return 1
 
 
 def readiness(args, command):
@@ -284,7 +355,7 @@ def show_logs(args, services, records):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["logs", "suggest", "readiness", "ownership", "owned-down"])
+    parser.add_argument("mode", choices=["logs", "suggest", "readiness", "ownership", "owned-down", "startup"])
     parser.add_argument("--wait-seconds", type=int, default=0)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--compose", choices=["boot", "karate"], default="boot")
@@ -302,6 +373,8 @@ def main():
         if args.mode == "readiness":
             return readiness(args, command)
         services, records = containers(command, args.file, owned_only=args.mode == "owned-down")
+        if args.mode == "startup":
+            return startup(command, services, records)
         if args.mode == "owned-down":
             ids = [record["Id"] for record in records]
             if ids:

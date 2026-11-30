@@ -270,7 +270,9 @@ makevn_run_docker_lifecycle() {
       --compose "${compose_kind}" --file "${compose_file}" -- "${docker_compose[@]}" "${compose_args[@]}"
     return $?
   fi
-  makevn_docker_log_query "${repo_root}" "${compose_kind}" ownership || return $?
+  local preflight=ownership
+  [[ "${action}" != up ]] || preflight=startup
+  makevn_docker_log_query "${repo_root}" "${compose_kind}" "${preflight}" || return $?
   local status=0
   makevn_run_logged "${repo_root}" "${title}" "${title}" "${title}" bash -e -c '
     action="$1"
