@@ -172,21 +172,24 @@ def exclusion_match(pattern, binary_name, goal):
     return re.fullmatch(regex, binary_name + '.class') is not None
 
 
-def changed_exclusions(projects, repo, base, user_skip):
+def changed_exclusions(projects, repo, base, user_skip, report=None):
     roots = sorted(source_roots(projects, repo), key=lambda item: len(item[0].parts), reverse=True)
     if not roots:
         return {'status': 'not_applicable', 'reason': 'no effective production source directory in the repository', 'findings': []}
     findings = []
     unresolved = []
+    candidates = []
     for source in changed_sources(repo, base):
         match = next(((root, owner) for root, owner in roots if source.is_relative_to(root)), None)
         if match is None or not source.is_file():
             continue
         root, owner = match
         binary = source.relative_to(root).with_suffix('').as_posix()
+        relative_source = source.relative_to(repo).as_posix()
+        candidates.append((relative_source, binary, owner))
         for goal, project, execution, pattern, membership in active_exclusions(projects, owner, user_skip):
             if exclusion_match(pattern, binary, goal):
-                row = dict(source=source.relative_to(repo).as_posix(), className=binary.replace('/', '.'),
+                row = dict(source=relative_source, className=binary.replace('/', '.'),
                            module=owner.findtext('artifactId'), configuredIn=project.findtext('artifactId'),
                            goal=goal, execution=execution.findtext('id', 'default'), pattern=pattern)
                 (unresolved if membership is None else findings).append(row)
@@ -195,6 +198,11 @@ def changed_exclusions(projects, repo, base, user_skip):
     if unresolved:
         result.update(status='unknown', reason='aggregate dependency version cannot be resolved by the preflight',
                       unresolvedAggregateExclusions=unresolved)
+    if report is not None:
+        from jacoco_report_evidence import source_evidence
+        result['reportEvidence'] = source_evidence(
+            candidates, report, findings, unresolved, {owner for _, owner in roots},
+        )
     return result
 
 
@@ -203,6 +211,7 @@ def main():
     parser.add_argument('model', type=Path)
     parser.add_argument('--repo', type=Path)
     parser.add_argument('--base')
+    parser.add_argument('--jacoco-xml', type=Path)
     args, flags = parser.parse_known_args()
     try:
         overrides = [arg.partition('=')[2] if '=' in arg else 'true' for arg in flags
@@ -213,7 +222,9 @@ def main():
                   'scope': 'effective model; agent execution not verified'}
         if args.base is not None:
             try:
-                result['changedExclusions'] = changed_exclusions(projects, args.repo.resolve(), args.base, user_skip)
+                result['changedExclusions'] = changed_exclusions(
+                    projects, args.repo.resolve(), args.base, user_skip, args.jacoco_xml,
+                )
             except subprocess.CalledProcessError:
                 result['changedExclusions'] = {'status': 'unknown', 'reason': 'could not compare the requested local Git base'}
                 print(json.dumps(result))
