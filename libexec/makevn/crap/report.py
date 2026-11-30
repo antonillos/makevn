@@ -168,7 +168,7 @@ def main():
                 f"Methods not matched in present classes: {unmatched} method(s)",
                 "",
                 "Check aggregate report module dependencies and JaCoCo exclusions for absent classes.",
-                "Run makevn jacoco-inspect --base REF with the same comparison base to inspect configured exclusions.",
+                "Run makevn jacoco-inspect --base REF --jacoco-xml PATH with the same comparison base and report.",
                 "Check crap4java source-to-bytecode matching for methods in present classes.",
                 "",
             ]
