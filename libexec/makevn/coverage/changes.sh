@@ -618,7 +618,8 @@ if missing_targets:
     for _, file_path in sorted(missing_targets, key=lambda target: target[1]):
         print(f"⚠  {file_path}: class absent from JaCoCo CSV")
     print("│  Check aggregate report module dependencies and JaCoCo exclusions for absent classes.")
-    print("│  Run makevn jacoco-inspect --base REF with the same comparison base to inspect configured exclusions.")
+    print("│  Run makevn jacoco-inspect --base REF with the same comparison base.")
+    print("│  If an XML report is available, add --jacoco-xml PATH to compare it with the configured exclusions.")
 
 if not matched_rows:
     print("│")
