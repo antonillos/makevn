@@ -647,7 +647,7 @@ makevn_kafka_preflight() (
   local repo_root="$1" key="$2" goal
   shift 2
   case "${key}" in
-    verify|verify-it|verify-it-coverage|verify-changes|pr-verify) ;;
+    verify|verify-it|verify-it-coverage|verify-changes) ;;
     *) return 0 ;;
   esac
   makevn_load_config "${repo_root}"

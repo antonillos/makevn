@@ -68,10 +68,14 @@ with tempfile.TemporaryDirectory(prefix="makevn-compose-worktrees-") as director
         assert summary["publishedPorts"][0]["port"] == port, summary
         with (repo / ".makevn/config").open("a") as config:
             config.write("MAKEVN_KAFKA_BOOTSTRAP_SERVERS=localhost:99999\n")
-        for goal, status in [("package", 0), ("verify", 2)]:
+        for key, goal, status in [
+            ("verify-changes", "package", 0),
+            ("verify-changes", "verify", 2),
+            ("pr-verify", "verify", 0),
+        ]:
             preflight = subprocess.run(
-                ["bash", "-c", 'source "$1"; makevn_kafka_preflight "$2" verify-changes mvn "$3"',
-                 "bash", str(RUNTIME / "common.sh"), str(repo), goal],
+                ["bash", "-c", 'source "$1"; makevn_kafka_preflight "$2" "$3" mvn "$4"',
+                 "bash", str(RUNTIME / "common.sh"), str(repo), key, goal],
                 env=env, text=True, capture_output=True, timeout=10,
             )
             assert preflight.returncode == status, preflight.stderr
