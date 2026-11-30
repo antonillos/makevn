@@ -279,6 +279,13 @@ installing it.
 
 `verify-changes` owns its repository-aware command construction in the backend and keeps an internal compatibility runtime script packaged at `libexec/makevn/compat/verify_changes.sh` for parity and future consolidation. It must not call or depend on a target repository's `scripts/make/*` files.
 
+Use `--changed-tests` on both preview and execution for early feedback from
+conventionally named changed Java UT and IT classes. MCP exposes the same mode
+as `changed-tests: true`. The stage compiles and tests in a single Maven reactor,
+checks fresh Surefire or Failsafe evidence for each selected class, and skips
+when no supported changed tests are found. Full verification and coverage
+checks remain separate.
+
 These commands may also be chained sequentially in one invocation:
 
 ```bash
