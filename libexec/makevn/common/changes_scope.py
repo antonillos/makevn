@@ -191,6 +191,42 @@ def selection(repo, base, reference, paths):
     return ",".join(sorted(modules))
 
 
+def changed_tests_plan(repo, base, _reference, paths):
+    """Select explicitly changed tests in conventional Java Maven modules."""
+    import re
+    from selected_test_reports import is_integration
+
+    reactor = declared_modules(base, parse((base / "pom.xml").read_text()))
+    tests = {}
+    for path in sorted(set(filter(None, paths))):
+        source = repo / path
+        if not source.is_relative_to(base) or not source.is_file():
+            continue
+        if not source.resolve().is_relative_to(base):
+            raise ValueError(f"test source {path} resolves outside the Maven project")
+        relative = "/" + source.relative_to(base).as_posix()
+        owner, marker, filename = relative.partition("/src/test/java/")
+        if not marker or not filename.endswith(".java"):
+            continue
+        owner = owner.lstrip("/") or "."
+        name = filename[:-5].replace("/", ".")
+        simple = name.rsplit(".", 1)[-1]
+        if not (is_integration(base, name) or simple.startswith("Test") or
+                simple.endswith(("Test", "Tests", "TestCase"))):
+            continue
+        if owner != "." and owner not in reactor:
+            raise ValueError(f"test owner {owner} is not in the statically declared Maven reactor")
+        if not all(re.fullmatch(r"(?:[^\W\d]|\$)[\w$]*", part) for part in name.split(".")):
+            raise ValueError(f"cannot express {path} as a Maven class selector")
+        tests.setdefault(owner, set()).add(name)
+    for name in set().union(*tests.values()):
+        candidate = name.replace(".", "/") + ".java"
+        for owner in reactor | {"."}:
+            if name not in tests.get(owner, ()) and (base / owner / "src/test/java" / candidate).is_file():
+                raise ValueError(f"{name} also exists in unselected module {owner}")
+    return "\n".join(f"{owner}\t{','.join(sorted(names))}" for owner, names in sorted(tests.items()))
+
+
 def focused_plan(repo, base, reference, paths):
     """Full suites for production/POM owners, changed tests in other owners."""
     repo, base = repo.resolve(), base.resolve()
@@ -320,15 +356,17 @@ if __name__ == "__main__":
         planner = verification_plan if focused else selection
         if "--selected-plan" in sys.argv:
             planner = focused_plan
+        if "--changed-tests-plan" in sys.argv:
+            planner = changed_tests_plan
         print(planner(pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve(),
                       sys.argv[3], sys.stdin.read().splitlines()))
     except ExhaustiveScopeRequired as error:
-        if focused:
+        if focused or "--changed-tests-plan" in sys.argv:
             print("Focused scope unavailable: " + str(error), file=sys.stderr)
             sys.exit(3)
         print(".")
     except (OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
-        if focused or "--impact-state" in sys.argv:
+        if focused or "--impact-state" in sys.argv or "--changed-tests-plan" in sys.argv:
             print("Cannot safely focus verification: " + str(error), file=sys.stderr)
             sys.exit(2)
         # Unknown model/deletion must not silently omit verification.

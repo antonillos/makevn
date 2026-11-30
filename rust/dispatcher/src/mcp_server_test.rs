@@ -1660,6 +1660,22 @@ fn test_impact_initialization_tools_share_public_cli_contract() {
 }
 
 #[test]
+fn changed_tests_stage_forwards_scope_and_rejects_competing_modes() {
+    for name in ["verify_changes_preview", "verify_changes"] {
+        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let arguments = json!({"changed-tests":true, "base":"HEAD"});
+        let mut args = Vec::new();
+        super::push_tool_flags(&mut args, spec, arguments.as_object().unwrap()).unwrap();
+        assert_eq!(args, ["--base", "HEAD", "--changed-tests"]);
+        for mode in ["focused", "record-test-impact", "defer-global-coverage"] {
+            let mut conflicting = arguments.clone();
+            conflicting[mode] = json!(true);
+            assert!(super::validate_step_arguments(spec, Some(&conflicting)).is_err());
+        }
+    }
+}
+
+#[test]
 fn deferred_global_coverage_is_explicit_and_limited_to_changed_verification() {
     for name in ["verify_changes", "verify_changes_preview"] {
         let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();

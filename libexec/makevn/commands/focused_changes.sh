@@ -21,6 +21,7 @@ makevn_collect_focused_plan() {
 }
 
 makevn_changes_mode() {
+  local explicit_mode=''
   MAKEVN_CHANGES_BASE=''
   MAKEVN_VERIFY_CHANGES_MODE=focused
   MAKEVN_VERIFY_CHANGES_MODE_ARGS=0
@@ -41,9 +42,14 @@ makevn_changes_mode() {
       --diagram) MAKEVN_CHANGES_DIAGRAM=true ;;
       --record-test-impact) MAKEVN_TEST_IMPACT_CAPTURE=true ;;
       --defer-global-coverage) MAKEVN_DEFER_GLOBAL_COVERAGE=true ;;
-      --focused|--exhaustive)
-      MAKEVN_VERIFY_CHANGES_MODE="${1#--}"
-      ;;
+      --focused|--exhaustive|--changed-tests)
+        if [[ -n "${explicit_mode}" && "${explicit_mode}" != "$1" &&
+              "${explicit_mode} $1" == *--changed-tests* ]]; then
+          makevn_die "--changed-tests cannot be combined with --focused or --exhaustive"
+        fi
+        explicit_mode="$1"
+        MAKEVN_VERIFY_CHANGES_MODE="${1#--}"
+        ;;
       *) break ;;
     esac
     MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((MAKEVN_VERIFY_CHANGES_MODE_ARGS + 1))
@@ -52,6 +58,30 @@ makevn_changes_mode() {
   [[ "${MAKEVN_TEST_IMPACT_CAPTURE}" != true || "${MAKEVN_VERIFY_CHANGES_MODE}" == focused ]] || makevn_die "--record-test-impact requires focused mode"
   makevn_validate_deferred_global_coverage
 }
+
+makevn_run_changed_tests_stage() (
+  local repo_root="$1" owner tests stamp selected='' rc=0
+  local base="${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}"
+  local -a reactor=(-pl "${MAKEVN_VERIFY_CHANGES_MODULE_SELECTION}" -am)
+  makevn_validate_focused_flags ${cli_flags[@]+"${cli_flags[@]}"} ${prop_flags[@]+"${prop_flags[@]}"}
+  if makevn_verify_requires_boot_docker "${repo_root}"; then
+    cmd_docker_ps_required "${repo_root}" || return $?
+  fi
+  while IFS=$'\t' read -r owner tests; do
+    selected="${selected:+${selected},}${tests}"
+  done <<< "${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}"
+  makevn_focused_test_selection "${base}" "${selected}" || return $?
+  stamp="$(mktemp "${TMPDIR:-/tmp}/makevn-changed-tests.XXXXXX")" || return $?
+  trap 'rm -f "${stamp}"' EXIT
+  MAKEVN_COMPACT_OUTPUT=1 makevn_run_logged_in_context "${repo_root}" code "${base}" verify-changes verify-changes changed-tests \
+    "${verify_args[@]}" ${cli_flags[@]+"${cli_flags[@]}"} -f "${base}/pom.xml" "${reactor[@]}" post-integration-test \
+    ${prop_flags[@]+"${prop_flags[@]}"} -DskipTests=false -DskipUTs=false -DskipITs=false -Dmaven.test.failure.ignore=false \
+    -Dmaven.build.cache.enabled=false "${MAKEVN_FOCUSED_SELECTION[@]}" || return $?
+  while IFS=$'\t' read -r owner tests; do
+    python3 "${SCRIPT_DIR}/common/selected_test_reports.py" "${base}/${owner}" "${tests}" "${stamp}" || rc=$?
+  done <<< "${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}"
+  return "${rc}"
+)
 
 makevn_print_focused_changes_plan() {
   local owner tests
