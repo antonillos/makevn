@@ -1645,6 +1645,10 @@ fn jacoco_inspection_is_an_explicit_maven_operation() {
     assert!(!crate::mcp_execution::inspection("jacoco_inspect"));
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect"})).is_ok());
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"base":"HEAD"}})).is_ok());
+    let supplied = json!({"base":"HEAD", "jacoco-xml":"report with spaces.xml"});
+    let mut flags = Vec::new();
+    super::push_tool_flags(&mut flags, spec, supplied.as_object().unwrap()).unwrap();
+    assert_eq!(flags, ["--base", "HEAD", "--jacoco-xml", "report with spaces.xml"]);
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"unknown":true}})).is_err());
 }
 
