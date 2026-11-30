@@ -30,6 +30,13 @@ cmd_karate_test() {
   local -a extra_args=()
 
   shift
+  if [[ "$#" == 1 && "$1" == --list-tags ]]; then
+    karate_base_path="$(makevn_detect_karate_base_path "${repo_root}")" ||
+      makevn_die "No Karate Maven project detected. Expected e2e/karate/pom.xml or karate/pom.xml."
+    python3 "${MAKEVN_LIBEXEC_DIR}/common/karate_tags.py" "${karate_base_path}"
+    return
+  fi
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --tag)
