@@ -28,6 +28,8 @@ output="$(cmd_jacoco_inspect "${fixture}")"
 [[ "${output}" == *'"status": "configured"'* ]]
 [[ "${output}" != *not-for-output* ]]
 [[ ! -e "$(cat "${fixture}/output-path")" ]]
+output="$(cmd_jacoco_inspect "${fixture}" --base HEAD)"
+[[ "${output}" == *'"changedExclusions": {"status": "not_applicable"'* ]]
 output="$(MOCK_COVERAGE='-D jacoco.skip=true' cmd_jacoco_inspect "${fixture}")"
 [[ "${output}" == *'"status": "absent"'* ]]
 output="$(MOCK_COVERAGE='--define=jacoco.skip=true' cmd_jacoco_inspect "${fixture}")"

@@ -2,8 +2,12 @@
 
 cmd_jacoco_inspect() { (
   local repo_root="$1" base executable temporary flags props coverage coverage_cli flag expect_define=false rc=0
-  local -a arguments=() cli_flags=() prop_flags=() coverage_flags=() coverage_cli_flags=() skip_flags=()
-  [[ $# -eq 1 ]] || makevn_die "jacoco-inspect does not accept extra arguments"
+  local -a arguments=() cli_flags=() prop_flags=() coverage_flags=() coverage_cli_flags=() skip_flags=() comparison=()
+  shift
+  if [[ $# -ne 0 ]]; then
+    [[ $# -eq 2 && "$1" == --base && -n "$2" ]] || makevn_die "Usage: jacoco-inspect [--base REF]"
+    comparison=(--repo "${repo_root}" "--base=$2")
+  fi
   base="$(makevn_detect_maven_base_path "${repo_root}")" || return $?
   executable="$(makevn_maven_executable "${repo_root}" "${base}")" || return $?
   flags="$(makevn_maven_cli_flags_for_command "${repo_root}" verify)"
@@ -36,7 +40,8 @@ cmd_jacoco_inspect() { (
     ${prop_flags[@]+"${prop_flags[@]}"} ${coverage_flags[@]+"${coverage_flags[@]}"}
     "-Doutput=${temporary}/effective-pom.xml")
   if MAKEVN_COMPACT_OUTPUT=1 makevn_run_logged_in_context "${repo_root}" code "${base}" jacoco-inspect jacoco-inspect jacoco-inspect "${arguments[@]}"; then
-    python3 "${SCRIPT_DIR}/common/jacoco_effective.py" "${temporary}/effective-pom.xml" ${skip_flags[@]+"${skip_flags[@]}"}
+    python3 "${SCRIPT_DIR}/common/jacoco_effective.py" "${temporary}/effective-pom.xml" \
+      ${comparison[@]+"${comparison[@]}"} ${skip_flags[@]+"${skip_flags[@]}"}
   else
     rc=$?
     printf '%s\n' 'JaCoCo model: unknown (effective model could not be generated)' >&2

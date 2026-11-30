@@ -5104,6 +5104,7 @@ main() {
   python3 -m unittest discover -s "${ROOT_DIR}/libexec/makevn/crap" -p 'test_*.py' >/dev/null
   python3 "${ROOT_DIR}/test/smoke/crap_constructors_test.py" >/dev/null
   python3 "${ROOT_DIR}/test/smoke/changes_summary_test.py" >/dev/null
+  python3 -B "${ROOT_DIR}/test/smoke/test_failure_report_test.py" >/dev/null
   python3 "${ROOT_DIR}/test/smoke/jacoco_signal_test.py" >/dev/null
   python3 "${ROOT_DIR}/test/smoke/jacoco_effective_test.py" >/dev/null
   bash "${ROOT_DIR}/test/smoke/jacoco_inspect_test.sh"

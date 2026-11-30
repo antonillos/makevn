@@ -48,6 +48,28 @@ Codex project configuration is read only for trusted projects.
 
 ## Execution contract
 
+### OpenCode sessions and linked worktrees
+
+Keep OpenCode open in the workspace that provides the project's MCP
+configuration. Pass the linked worktree's absolute path as `repo` to MakeVN
+doctor, preview, and execution. For a composite or parallel workflow, set
+`repo` on the workflow when its steps use the same worktree. Use that same
+path throughout setup and verification.
+
+Before working in the linked checkout, confirm that OpenCode lists the expected
+MCP servers, the file tools can read the worktree, and MakeVN doctor reports the
+intended repository root. The `repo` argument selects the MakeVN checkout.
+File tools use the paths allowed by their own configuration.
+
+If the session cannot read the checkout, use a worktree location already
+covered by the workspace runtime or ask its owner to review access. If you
+start OpenCode from the worktree itself, check configuration discovery and
+MCP availability again. [OpenCode configuration](https://opencode.ai/docs/config)
+and [MCP server setup](https://opencode.ai/docs/mcp-servers/) describe those
+checks.
+
+### Verification setup
+
 For Testcontainers projects, load makevn-docker even without Compose and follow
 the [Testcontainers workflow](testcontainers.md). Tests own container startup;
 MakeVN checks engine access and forwards the local Docker context to Java.
@@ -148,6 +170,24 @@ manifest-owned HTML before Maven clean. It preserves focused evidence; Maven
 clean still removes normal build outputs. Do not disable project checks.
 
 ## Changed-code diagnostics
+
+Pass the same comparison base as `verify_changes_preview` to
+`makevn jacoco-inspect --base REF` (MCP `jacoco_inspect` with `base`) to check
+changed production Java classes against recognized JaCoCo exclusions. The
+result identifies the source module, execution, and matching pattern. Agent
+patterns match binary names. Aggregate report patterns match class-file paths
+for modules included by the report's dependencies. The check reads the
+effective model and runs no tests. Treat it as a preflight for conventional
+Java source layouts and configured plugin executions.
+
+Failed MCP test and verification calls can include up to ten entries in
+`structuredContent.untrustedData.failedTests`. In a workflow, the entries are
+on the failed step. MakeVN uses fresh conventional Surefire/Failsafe XML and
+Karate per-feature JSON or feature exit events when available. Test failures
+can include a source location, and Karate entries can include the scenario
+and feature line.
+`failedTestsTruncated` indicates additional matching entries. Check
+`logPaths` when reports are absent or diagnostics are incomplete.
 
 Focused verification writes `.makevn/reports/verify-changes/summary.json` with
 its exit status and fresh Surefire/Failsafe counts per module. Subsequent
