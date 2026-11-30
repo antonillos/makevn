@@ -13,11 +13,12 @@ makevn_java_enforcer_ranges() {
 }
 
 jdk_satisfies_enforcer() {
-  local home="$1" version="" rule=""
+  local home="$1" version="" rule="" version_line=""
   local ranges=()
   [[ -n "${enforcer_ranges:-}" ]] || return 0
   [[ "${enforcer_ranges}" != '!'* ]] || return 1
-  version="$(java_version_line "${home}" | sed -nE 's/.*version "([^"]+)".*/\1/p')"
+  version_line="${2-$(java_version_line "${home}")}"
+  version="$(printf '%s\n' "${version_line}" | sed -nE 's/.*version "([^"]+)".*/\1/p')"
   while IFS= read -r rule; do
     ranges+=("${rule}")
   done <<< "${enforcer_ranges}"
