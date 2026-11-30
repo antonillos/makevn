@@ -1091,15 +1091,19 @@ fn validate_step_arguments(spec: &ToolSpec, arguments: Option<&Value>) -> Result
             return Err(format!("argument '{key}' for {} must be {ty}", spec.name).into());
         }
     }
+    if let Some(properties) = arguments.get("properties").filter(|_| spec.name == "test") {
+        push_maven_properties(&mut Vec::new(), properties)?;
+    }
+    validate_changed_tests_arguments(arguments)
+}
+
+fn validate_changed_tests_arguments(arguments: &Map<String, Value>) -> Result<(), CallValidationError> {
     if arguments.get("changed-tests").is_some_and(|value| value == true)
         && ["focused", "diagram", "record-test-impact", "defer-global-coverage"]
             .iter()
             .any(|option| arguments.get(*option).is_some_and(|value| *option == "focused" || value == true))
     {
         return Err("changed-tests is exclusive with focused, diagram, record-test-impact and defer-global-coverage".to_owned().into());
-    }
-    if let Some(properties) = arguments.get("properties").filter(|_| spec.name == "test") {
-        push_maven_properties(&mut Vec::new(), properties)?;
     }
     Ok(())
 }
