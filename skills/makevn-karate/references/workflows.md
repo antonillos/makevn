@@ -47,7 +47,11 @@ readiness and cleanup.
 
 `makevn karate-all` requires a configured or detected application health URL
 before starting Docker or packaging. Set `MAKEVN_APP_HEALTH_URL` in
-`.makevn/config` when detection cannot identify the correct endpoint.
+`.makevn/config` by confirming the locally started application's health URL in
+doctor when detection cannot identify the endpoint. In MCP, ask the user for
+the `app_health_url` answer from `doctor` and submit it via `doctor_configure`
+with the current token. Confirm the local port and path with the user before
+using a suggested URL.
 Resolution remains config, then persisted profile, then generic detection.
 
 Only HTTP 2xx verifies readiness; redirects and other statuses are retried.

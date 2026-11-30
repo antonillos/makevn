@@ -103,7 +103,7 @@ test_karate_preflight_and_lifecycle() (
     return "${karate_test_rc}"
   }
   cmd_stop_app() { echo stop >>"${TMP_ROOT}/steps"; }
-  assert_rejected MAKEVN_APP_HEALTH_URL cmd_karate_all /fake/repo
+  assert_rejected 'answer app_health_url with doctor_configure' cmd_karate_all /fake/repo
   [[ ! -f "${TMP_ROOT}/steps" ]]
   url=http://resolved/health
   MAKEVN_APP_HEALTH_TIMEOUT=invalid
