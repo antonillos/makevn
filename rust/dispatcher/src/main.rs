@@ -936,6 +936,7 @@ fn command_option_takes_value(arg: &OsString) -> bool {
             | "--compose-file"
             | "--module"
             | "--service"
+            | "--recreate-service"
             | "--since"
             | "--contains"
     )

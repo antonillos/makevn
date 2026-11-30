@@ -14,9 +14,12 @@ project's volume data and require explicit reset authorization; ordinary startup
 or test authorization is insufficient. No lifecycle command runs global volume
 pruning. External Compose volumes remain managed by their owner.
 
-There is no single-service option. Do not broaden a single-service request into
-a full-stack action without authorization for that scope. Follow the prerequisite
-workflow below and never fall back to raw Docker.
+To reload a mock that reads fixtures at startup, use
+`makevn docker-up --recreate-service mock` or
+`makevn karate-docker-up --recreate-service mock`. In MCP, pass
+`recreate-service: "mock"` to the corresponding up tool. Select the Compose
+service name. Compose recreates that service's replicas, preserves volumes
+and leaves dependencies running. Check the service logs if readiness fails.
 
 Do not guess a root `make` target from a `makevn` subcommand name. This is invalid unless the repository itself defines such a target:
 
@@ -72,7 +75,12 @@ does not establish Testcontainers connectivity.
 
 ### Docker prerequisite
 
-When doctor/configuration or the approved workflow requires boot containers:
+`verify`, `verify_it` and `verify_it_coverage` already check configured boot
+Compose readiness before Maven. Call those tools directly after setup and use
+their readiness result to diagnose any failure.
+
+For workflows that require an explicit boot readiness check, such as
+`verify_changes`, follow these steps:
 
 1. Run `docker_ps_required` separately. Omit `wait-seconds` on the first
    probe unless there is evidence that services are already starting.

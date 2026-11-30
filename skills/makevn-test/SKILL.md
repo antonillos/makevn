@@ -60,6 +60,10 @@ default; `--exhaustive` / `focused: false` selects complete owner/dependency sui
 Exhaustive selected suites still differ from whole-project `verify`. Unknown impact
 requires another exhaustive preview and explanation; never silently broaden.
 A successful preview runs no tests. Preserve existing authorization when broadening.
+If focused planning requires exhaustive scope and changed Java test classes are
+available, use `changed-tests: true` in both MCP preview and execution
+(`--changed-tests` in CLI) for early feedback. Review the selected tests and
+keep the exhaustive verification requirement.
 For a PR-embeddable scope summary, use preview `--diagram` / MCP `diagram: true`
 with the explicit local PR base. CLI writes `.makevn/reports/verify-changes/impact.md`;
 MCP returns the same Markdown in `untrustedData.diagram.markdown` without writing it.

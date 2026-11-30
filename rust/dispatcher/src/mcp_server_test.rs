@@ -1483,6 +1483,19 @@ fn catalog_advertises_skills_before_tool_arguments() {
 }
 
 #[test]
+fn docker_up_forwards_service_recreation_without_allowing_an_empty_target() {
+    for name in ["docker_up", "karate_docker_up"] {
+        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let selected = json!({"recreate-service":"wiremock"});
+        let mut flags = Vec::new();
+        super::push_tool_flags(&mut flags, spec, selected.as_object().unwrap()).unwrap();
+        assert_eq!(flags, ["--recreate-service", "wiremock"]);
+        let empty = json!({"recreate-service":""});
+        assert!(super::push_tool_flags(&mut flags, spec, empty.as_object().unwrap()).is_err());
+    }
+}
+
+#[test]
 fn docker_interface_policy_covers_tools_and_workflow_results() {
     let names = [
         "docker_up",
@@ -1645,6 +1658,10 @@ fn jacoco_inspection_is_an_explicit_maven_operation() {
     assert!(!crate::mcp_execution::inspection("jacoco_inspect"));
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect"})).is_ok());
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"base":"HEAD"}})).is_ok());
+    let supplied = json!({"base":"HEAD", "jacoco-xml":"report with spaces.xml"});
+    let mut flags = Vec::new();
+    super::push_tool_flags(&mut flags, spec, supplied.as_object().unwrap()).unwrap();
+    assert_eq!(flags, ["--base", "HEAD", "--jacoco-xml", "report with spaces.xml"]);
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"unknown":true}})).is_err());
 }
 
@@ -1657,6 +1674,22 @@ fn test_impact_initialization_tools_share_public_cli_contract() {
     }
     assert!(crate::mcp_execution::inspection("test_impact_preview"));
     assert!(!crate::mcp_execution::inspection("test_impact_init"));
+}
+
+#[test]
+fn changed_tests_stage_forwards_scope_and_rejects_competing_modes() {
+    for name in ["verify_changes_preview", "verify_changes"] {
+        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let arguments = json!({"changed-tests":true, "base":"HEAD"});
+        let mut args = Vec::new();
+        super::push_tool_flags(&mut args, spec, arguments.as_object().unwrap()).unwrap();
+        assert_eq!(args, ["--base", "HEAD", "--changed-tests"]);
+        for mode in ["focused", "record-test-impact", "defer-global-coverage"] {
+            let mut conflicting = arguments.clone();
+            conflicting[mode] = json!(true);
+            assert!(super::validate_step_arguments(spec, Some(&conflicting)).is_err());
+        }
+    }
 }
 
 #[test]

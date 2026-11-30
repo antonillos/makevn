@@ -1,10 +1,12 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 path = Path(__file__).resolve().parents[2] / 'libexec/makevn/common/jacoco_effective.py'
+sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location('jacoco_effective', path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -58,6 +60,8 @@ class EffectiveModelTests(unittest.TestCase):
             source = source_root / 'example/config/AppConfiguration.java'
             source.parent.mkdir(parents=True)
             source.touch()
+            (source.parent / 'Missing.java').touch()
+            (source.parent / 'Present.java').touch()
             boot = '<groupId>example</groupId><artifactId>boot</artifactId><version>1</version>'
             plugin = '<groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId>'
             model = repo / 'model.xml'
@@ -79,6 +83,28 @@ class EffectiveModelTests(unittest.TestCase):
                 </executions></plugin></plugins></build></project>
             </projects>''')
             projects = module.effective_projects(model)
+            report = repo / 'jacoco.xml'
+            report.write_text(
+                '<report name="aggregate"><group name="boot"><package name="example/config">'
+                '<class name="example/config/Present"/>'
+                '</package></group><group name="unrelated"><package name="example/config">'
+                '<class name="example/config/AppConfiguration"/>'
+                '</package></group></report>'
+            )
+            evidence = module.changed_exclusions(projects, repo, 'HEAD', 'false', report)
+            self.assertEqual([
+                (row['className'], row['status'], row['configuredExclusionGoals'])
+                for row in evidence['reportEvidence']['sources']
+            ], [
+                ('example.config.AppConfiguration', 'absent_matches_report_exclusion',
+                 ['prepare-agent', 'report-aggregate']),
+                ('example.config.Missing', 'absent_no_known_report_exclusion', []),
+                ('example.config.Present', 'present_in_report', []),
+            ])
+            report.write_text('<report><group name="unrelated"/></report>')
+            evidence = module.changed_exclusions(projects, repo, 'HEAD', 'false', report)
+            self.assertEqual({row['status'] for row in evidence['reportEvidence']['sources']},
+                             {'module_not_identified'})
             result = module.changed_exclusions(projects, repo, 'HEAD', 'false')
             self.assertEqual(result['status'], 'matches')
             self.assertEqual(

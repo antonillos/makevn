@@ -74,10 +74,9 @@ java_version_line() {
   "${cmd}" -version 2>&1 | head -1
 }
 
-major_for_home() {
+major_from_version_line() {
   local legacy_major=""
-  local version_line
-  version_line="$(java_version_line "$1")"
+  local version_line="$1"
   legacy_major="$(printf '%s\n' "${version_line}" | sed -nE 's/.*version "1\.([0-9]+).*/\1/p')"
   if [[ -n "${legacy_major}" ]]; then
     printf '%s\n' "${legacy_major}"
@@ -86,12 +85,20 @@ major_for_home() {
   printf '%s\n' "${version_line}" | sed -nE 's/.*version "([0-9]+).*/\1/p'
 }
 
-is_stable_home() {
+major_for_home() {
+  major_from_version_line "$(java_version_line "$1")"
+}
+
+is_stable_version_line() {
   local version=""
-  version="$(java_version_line "$1" | sed -nE 's/.*version "([^"]+)".*/\1/p')"
+  version="$(printf '%s\n' "$1" | sed -nE 's/.*version "([^"]+)".*/\1/p')"
   # Numeric GA versions (including legacy Java 8) only. EA, internal and
   # project builds such as 25-loom are not interchangeable with a GA JDK.
   [[ "${version}" =~ ^[0-9]+([._][0-9]+)*(\+[0-9]+(-LTS)?)?$ ]]
+}
+
+is_stable_home() {
+  is_stable_version_line "$(java_version_line "$1")"
 }
 
 matches_version() {
@@ -135,18 +142,29 @@ list_from_java_home() {
   done
 }
 
+brew_jdk_home() {
+  local formula="$1" brew_root="$2" prefix=""
+  if [[ -n "${brew_root}" ]]; then
+    prefix="${brew_root}/opt/${formula}"
+  else
+    prefix="$(brew --prefix "${formula}" 2>/dev/null)" || return 1
+  fi
+  printf '%s/libexec/openjdk.jdk/Contents/Home\n' "${prefix}"
+}
+
 list_from_brew() {
-  local formulas
+  local formulas brew_root formula home
   if ! command -v brew >/dev/null 2>&1; then
     return 0
   fi
   formulas="$(brew list --formula 2>/dev/null | grep -E '^(openjdk|temurin|zulu|liberica)(@[0-9]+)?$' || true)"
-  printf '%s\n' "${formulas}" | while IFS= read -r formula; do
+  [[ -n "${formulas}" ]] || return 0
+  brew_root="$(brew --prefix 2>/dev/null || true)"
+  while IFS= read -r formula; do
     [[ -n "${formula}" ]] || continue
-    local prefix
-    prefix="$(brew --prefix "${formula}" 2>/dev/null || true)"
-    add_home_to_list "${prefix}/libexec/openjdk.jdk/Contents/Home" "brew:${formula}"
-  done
+    home="$(brew_jdk_home "${formula}" "${brew_root}")" || continue
+    add_home_to_list "${home}" "brew:${formula}"
+  done <<< "${formulas}"
 }
 
 list_from_common_dirs() {
@@ -181,6 +199,7 @@ list_compatible_homes() {
   # Dynamic scope lets the inventory callback filter without duplicating
   # Homebrew, macOS and directory discovery for compatible selection.
   local compatible_required_major="$1"
+  local compatible_include_major="${2:-false}"
   SEEN_FILE="$(mktemp)"
   export SEEN_FILE
   trap 'rm -f "${SEEN_FILE}"' EXIT
@@ -201,15 +220,14 @@ resolve_compatible_version_home() {
   local compatible_home=""
 
   [[ "${required_major}" =~ ^[0-9]+$ ]] || return 1
-  while IFS= read -r compatible_home; do
+  while IFS=$'\t' read -r actual_major compatible_home; do
     [[ -n "${compatible_home}" ]] || continue
-    actual_major="$(major_for_home "${compatible_home}")"
     [[ "${actual_major}" =~ ^[0-9]+$ ]] || continue
     if [[ -z "${best_major}" ]] || (( actual_major < best_major )); then
       best_major="${actual_major}"
       best_home="${compatible_home}"
     fi
-  done < <(list_compatible_homes "${required_major}")
+  done < <(list_compatible_homes "${required_major}" true)
   [[ -n "${best_home}" ]] || return 1
   printf '%s\n' "${best_home}"
 }
@@ -217,23 +235,27 @@ resolve_compatible_version_home() {
 try_list_compatible_home() {
   local home
   local required_major="$2"
-  local actual_major=""
+  local actual_major="" version_line=""
 
   home="$(normalize_home "$1")"
   if ! has_java "${home}"; then
     return 0
   fi
-  is_stable_home "${home}" || return 0
-  jdk_satisfies_enforcer "${home}" || return 0
   if grep -Fxq "${home}" "${SEEN_FILE}"; then
     return 0
   fi
-  actual_major="$(major_for_home "${home}")"
+  printf '%s\n' "${home}" >> "${SEEN_FILE}"
+  version_line="$(java_version_line "${home}")" || return 0
+  is_stable_version_line "${version_line}" || return 0
+  actual_major="$(major_from_version_line "${version_line}")"
   [[ "${actual_major}" =~ ^[0-9]+$ ]] || return 0
   if (( actual_major < required_major )); then
     return 0
   fi
-  printf '%s\n' "${home}" >> "${SEEN_FILE}"
+  jdk_satisfies_enforcer "${home}" "${version_line}" || return 0
+  if [[ "${compatible_include_major}" == true ]]; then
+    printf '%s\t' "${actual_major}"
+  fi
   printf '%s\n' "${home}"
 }
 
@@ -263,15 +285,16 @@ resolve_from_java_home() {
 }
 
 resolve_from_brew() {
-  local formula
-  local prefix
+  local formula installed brew_root home
   if ! command -v brew >/dev/null 2>&1; then
     return 1
   fi
+  installed="$(brew list --formula 2>/dev/null)" || return 1
+  brew_root="$(brew --prefix 2>/dev/null || true)"
   for formula in "openjdk@${JDK_VERSION}" "temurin@${JDK_VERSION}" "zulu@${JDK_VERSION}" "liberica@${JDK_VERSION}" "openjdk" "temurin" "zulu" "liberica"; do
-    prefix="$(brew --prefix "${formula}" 2>/dev/null || true)"
-    [[ -n "${prefix}" ]] || continue
-    try_resolve_home "${prefix}/libexec/openjdk.jdk/Contents/Home" && return 0
+    [[ $'\n'"${installed}"$'\n' == *$'\n'"${formula}"$'\n'* ]] || continue
+    home="$(brew_jdk_home "${formula}" "${brew_root}")" || continue
+    try_resolve_home "${home}" && return 0
   done
   return 1
 }

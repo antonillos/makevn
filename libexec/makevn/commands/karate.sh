@@ -30,6 +30,13 @@ cmd_karate_test() {
   local -a extra_args=()
 
   shift
+  if [[ "$#" == 1 && "$1" == --list-tags ]]; then
+    karate_base_path="$(makevn_detect_karate_base_path "${repo_root}")" ||
+      makevn_die "No Karate Maven project detected. Expected e2e/karate/pom.xml or karate/pom.xml."
+    python3 "${MAKEVN_LIBEXEC_DIR}/common/karate_tags.py" "${karate_base_path}"
+    return
+  fi
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --tag)
@@ -144,7 +151,7 @@ cmd_karate_all() {
 
   makevn_load_config "${repo_root}"
   health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
-  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Configure MAKEVN_APP_HEALTH_URL in .makevn/config, then retry."
+  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Run doctor in this repository and confirm the local HTTP health URL. In MCP, answer app_health_url with doctor_configure. The confirmed URL is saved as MAKEVN_APP_HEALTH_URL."
   health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
   makevn_validate_app_health_timeout "${health_timeout}"
 
