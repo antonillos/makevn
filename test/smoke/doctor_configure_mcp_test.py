@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
     assert not (repo / ".makevn/config").exists()
     call(repo, "init")
     doctor = call(repo, "doctor")
+    health_question = questions(doctor)["app_health_url"]
+    assert "locally started application" in health_question["prompt"], health_question
     config = repo / ".makevn/config"
     config.write_text(config.read_text() + '# Keep user settings\nCUSTOM_SETTING="preserved"\n')
     doctor = call(repo, "doctor")

@@ -88,9 +88,10 @@ def collect_questions(arguments):
         questions.append(question("local_containers", "Use LOCAL_CONTAINERS=TRUE by default for tests?",
                                   "boolean", [True, False]))
     if health_pending == "true":
-        questions.append(question("app_health_url", "Confirm or edit the application HTTP health URL. "
-                                  "A suggested URL is not verified. You may specify changes to its port or path "
-                                  "instead of retyping the whole URL.", "string", suggested=health))
+        questions.append(question("app_health_url", "What HTTP health URL should MakeVN use to check "
+                                  "the locally started application? Confirm the suggested URL or enter "
+                                  "the correct one. A suggested URL is unverified. You can also specify "
+                                  "only the port or path to change.", "string", suggested=health))
     if profiles_pending == "true":
         ambiguous = arguments[13:14] in ([], ["ambiguous"])
         prompt = ("Which literal comma-separated Spring profiles should the Karate application use? "
