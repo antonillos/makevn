@@ -19,7 +19,7 @@ cat > "${tmp}/tools/brew" <<'BREW'
 #!/bin/sh
 case "$*" in
   'list --formula') printf 'openjdk\nopenjdk@121\nopenjdk@128\n';;
-  '--prefix') [[ "${MAKEVN_TEST_BREW_OPT:-}" == yes ]] && printf '%s\n' "$MAKEVN_TEST_BREW_ROOT";;
+  '--prefix') [ "${MAKEVN_TEST_BREW_OPT:-}" = yes ] && printf '%s\n' "$MAKEVN_TEST_BREW_ROOT";;
   '--prefix openjdk@999') printf 'unexpected lookup\n' > "$MAKEVN_TEST_BREW_ROOT/uninstalled"; exit 1;;
   '--prefix openjdk') printf '%s/openjdk-127\n' "$MAKEVN_TEST_BREW_ROOT";;
   '--prefix openjdk@121') printf '%s/openjdk-121\n' "$MAKEVN_TEST_BREW_ROOT";;
