@@ -37,6 +37,33 @@ project under its original name first. Isolated projects use separate Compose-ma
 volumes and networks. Explicit resource names, external resources and fixed host
 ports still follow the Compose configuration.
 
+### Running two worktrees at the same time
+
+Keep both stacks running by giving them different published host ports. If only
+other Compose services use a dependency, omit its `ports` entry and connect over
+the Compose network using the service name and container port.
+
+For a host-side client, parameterize the binding in the project's Compose file:
+
+```yaml
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+```
+
+Set `POSTGRES_HOST_PORT=15432` in the second worktree's Compose `.env` or in the
+environment used to start MakeVN. Start that worktree with
+`MAKEVN_COMPOSE_PROJECT_SCOPE=worktree` and point its host-side application and
+tests to `localhost:15432`. Within Compose, clients still use `postgres:5432`.
+Use a distinct free port for each other published dependency as well.
+
+If startup reports `published_port_conflict`, use the reported container,
+project and worktree to explain the collision. Offer a different published port
+first. If the user needs the original port and asks to interrupt the other
+stack, name the affected service and obtain explicit approval before stopping
+anything from the owning worktree.
+
 For Testcontainers repositories, distinguish the Docker engine from Compose
 services. With no Compose stack, do not call `docker_up` or invent a Compose file:
 the tests create their own containers. MakeVN checks engine access before test
