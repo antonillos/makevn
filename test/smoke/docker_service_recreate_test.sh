@@ -25,6 +25,12 @@ for kind in boot karate; do
   [[ "${output}" == "$(printf '%s\n' -f "${fixture}/compose.yml" up --detach --no-deps --force-recreate -- wiremock)" ]]
   [[ "$(cat "${fixture}/preflight")" == "$(printf '%s\n' "${fixture}" "${kind}" startup --service wiremock)" ]]
 done
+
+# Stop at Compose selection to verify CLI routing without a Docker engine.
+status=0
+output="$(MAKEVN_EXECUTION_COMPOSE_FILE=none bash "${ROOT}/libexec/makevn/cli.sh" \
+  --repo "${fixture}" docker-up --recreate-service test 2>&1)" || status=$?
+[[ "${status}" != 0 && "${output}" == *'Docker compose selection failed'* ]]
 output="$(makevn_run_docker_lifecycle "${fixture}" boot up)"
 [[ "${output}" == "$(printf '%s\n' -f "${fixture}/compose.yml" up --detach)" ]]
 for invalid in '' --force-recreate 'mock db'; do
