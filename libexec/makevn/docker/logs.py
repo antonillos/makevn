@@ -389,7 +389,9 @@ def main():
             return 0
         return show_logs(args, services, records)
     except OwnershipError as error:
-        diagnosis("ownership_unverified", detail=str(error), conflicts=error.conflicts, mixed=error.mixed)
+        diagnosis("ownership_unverified", detail=str(error), conflicts=error.conflicts, mixed=error.mixed,
+                  expectedWorktree=args.repo,
+                  expectedProject=command[command.index("-p") + 1] if "-p" in command else None)
         tool = "docker_down" if args.compose == "boot" else "karate_docker_down"
         arguments = {"repo": args.repo, "compose-file": args.file, "owned-only": True}
         if error.mixed:

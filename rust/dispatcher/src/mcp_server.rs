@@ -69,6 +69,9 @@ fn result_properties(tool: &str) -> Value {
     match tool {
         "doctor" | "doctor_configure" => {
             properties["interactive_setup"] = crate::mcp_doctor::setup_schema();
+        properties["compose_project_scope"] = json!({"type": "string"});
+        properties["docker_bind_mounts"] = json!({"type": "object"});
+        properties["docker_e2e_compose"] = json!({"type": ["object", "null"]});
             properties["suggested_next_step"] = json!({"type": "object"});
             properties["mvnd"] = json!({"type": "object"});
         }
@@ -285,8 +288,10 @@ fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallR
     if let Some(snapshot) = &result.doctor_snapshot {
         structured["interactive_setup"] = snapshot["interactive_setup"].clone();
         structured["suggested_next_step"] = snapshot["suggested_next_step"].clone();
-        if let Some(mvnd) = snapshot.get("mvnd") {
-            structured["mvnd"] = mvnd.clone();
+        for field in ["mvnd", "compose_project_scope", "docker_bind_mounts", "docker_e2e_compose"] {
+            if let Some(value) = snapshot.get(field) {
+                structured[field] = value.clone();
+            }
         }
         if result.exit_code != 0 && tool == "doctor_configure" && snapshot["errorCode"] == crate::mcp_doctor::STALE_SETUP_TOKEN {
             structured["errorCode"] = json!(crate::mcp_doctor::STALE_SETUP_TOKEN);
@@ -664,7 +669,7 @@ const CLEAN_GENERATED_CONTRACT_TARGETS: ToolOption = ToolOption {
 };
 const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "doctor", description: "Inspect a Java/Maven repository noninteractively. Run this first and follow the initialization recommendation. When interactive_setup.required is true, ask the user the structured questions together, then submit their answers through doctor_configure with setupToken. Suggested values require user confirmation. Continue only after setup is ready; no interactive terminal is required.", command: &["doctor"], options: &[COMMON_REPO, COMPACT] },
-    ToolSpec { name: "doctor_configure", description: "Save user-provided answers to pending doctor questions without a terminal. Follow initialization first. Pass the latest setupToken and answers keyed by question id; never guess answers. Validates all answers before changing config and returns an updated diagnosis. Stale or invalid submissions leave configuration unchanged.", command: &["doctor"], options: &[COMMON_REPO, ToolOption { name: "setupToken", ty: "string", description: "Token from the latest doctor's interactive_setup", required: true }, ToolOption { name: "answers", ty: "object", description: "User-confirmed answers keyed by pending question id", required: true }] },
+    ToolSpec { name: "doctor_configure", description: "Save user-confirmed setup answers and explicit worktree preferences without a terminal. Follow initialization first. Pass the latest setupToken and answers keyed by question or supported preference; never guess values. Validates all answers before changing config and returns an updated diagnosis. Stale or invalid submissions leave configuration unchanged.", command: &["doctor"], options: &[COMMON_REPO, ToolOption { name: "setupToken", ty: "string", description: "Token from the latest doctor's interactive_setup", required: true }, ToolOption { name: "answers", ty: "object", description: "User-confirmed setup answers and worktree preferences", required: true }] },
     ToolSpec { name: "init", description: "Initialize makevn in a repository. Creates .makevn/ configuration directory.", command: &["init"], options: &[COMMON_REPO, DRY_RUN, ToolOption { name: "force", ty: "boolean", description: "Force reinitialization", required: false }, COMPACT] },
     ToolSpec { name: "uninstall", description: "Remove makevn local repository state.", command: &["uninstall"], options: &[COMMON_REPO, DRY_RUN, COMPACT] },
     ToolSpec { name: "profile_refresh", description: "Refresh makevn repository profile detection.", command: &["profile", "refresh"], options: &[COMMON_REPO, COMPACT] },

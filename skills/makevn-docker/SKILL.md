@@ -31,11 +31,29 @@ Preserve the Git worktree during recovery so its Compose scope remains verifiabl
 Do not offer reset as a way to resolve mixed ownership.
 
 For a new stack, opt in to a per-worktree project name by setting
-`MAKEVN_COMPOSE_PROJECT_SCOPE=worktree` in the MakeVN process environment. Use the
+`MAKEVN_COMPOSE_PROJECT_SCOPE=worktree` in the checkout's `.makevn/config` or
+in the MakeVN process environment. Use the
 same setting for startup, readiness, logs and teardown. Recover an existing mixed
 project under its original name first. Isolated projects use separate Compose-managed
 volumes and networks. Explicit resource names, external resources and fixed host
 ports still follow the Compose configuration.
+
+In MCP, take the latest `setupToken` from `doctor` in the same initialized
+checkout and pass the confirmed setting in
+`doctor_configure` with `answers: {"compose_project_scope":"worktree"}`.
+This explicit setting can be saved even when no setup question is pending.
+Use `compose` to restore Compose's normal project naming.
+
+MCP `doctor` reports the scope, effective Compose project and fixed published
+ports when Compose configuration is available. If host-side Maven integration
+tests connect to Kafka managed outside the test JVM, the checkout may set
+`MAKEVN_KAFKA_BOOTSTRAP_SERVERS=localhost:19092` to match their bootstrap setting.
+In MCP, save the confirmed value via the `kafka_bootstrap_servers` answer.
+Use an empty string to disable the check.
+Integration verification then requires a TCP connection to at least one
+declared endpoint before Maven. Configure this only for infrastructure that
+should already be accessible. Authentication and topic provisioning are
+checked by the project's own tests.
 
 ### Running two worktrees at the same time
 

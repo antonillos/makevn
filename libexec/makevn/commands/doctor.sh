@@ -149,6 +149,7 @@ print_doctor() {
   makevn_print_item "Detected Maven prop flags" "${MAKEVN_DOCTOR_DETECTED_MAVEN_PROP_FLAGS}"
   makevn_print_item "Detected workflow files" "${MAKEVN_DOCTOR_DETECTED_WORKFLOW_FILES}"
   makevn_print_item "Docker compose file" "${MAKEVN_DOCTOR_COMPOSE_FILE}"
+  makevn_print_item "Compose project scope" "${MAKEVN_COMPOSE_PROJECT_SCOPE:-compose}"
   makevn_print_item "Docker e2e compose file" "${MAKEVN_DOCTOR_E2E_COMPOSE_FILE}"
   makevn_print_item "JaCoCo report dir" "${MAKEVN_DOCTOR_JACOCO_REPORT_DIR}"
   makevn_print_item "JaCoCo report layout" "${MAKEVN_DOCTOR_JACOCO_REPORT_LAYOUT}"

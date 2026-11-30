@@ -301,6 +301,7 @@ makevn_run_logged_in_context() {
 
   makevn_test_process_preflight "${repo_root}" "${command_key}" || return $?
   shift 6
+  makevn_kafka_preflight "${repo_root}" "${command_key}" "$@" || return $?
   if [[ "${watch_test_jvms}" == true ]]; then
     set -- python3 "${MAKEVN_LIBEXEC_DIR}/common/test_processes.py" watch "${repo_root}" -- "$@"
   fi
@@ -641,6 +642,25 @@ makevn_testcontainers_command() {
   esac
   makevn_detect_testcontainers_from_repo "$1"
 }
+
+makevn_kafka_preflight() (
+  local repo_root="$1" key="$2" goal
+  shift 2
+  case "${key}" in
+    verify|verify-it|verify-it-coverage|verify-changes) ;;
+    *) return 0 ;;
+  esac
+  makevn_load_config "${repo_root}"
+  [[ -n "${MAKEVN_KAFKA_BOOTSTRAP_SERVERS:-}" ]] || return 0
+  for goal in "$@"; do
+    case "${goal}" in
+      verify|integration-test|post-integration-test)
+        python3 "${MAKEVN_LIBEXEC_DIR}/common/kafka_preflight.py" "${MAKEVN_KAFKA_BOOTSTRAP_SERVERS}"
+        return $?
+        ;;
+    esac
+  done
+)
 
 # Only Docker-dependent test execution is guarded; ordinary builds are unaffected.
 makevn_test_process_preflight() {

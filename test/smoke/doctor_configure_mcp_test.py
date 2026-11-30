@@ -131,6 +131,22 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
                              "bash", str(config)], cwd=repo, text=True, capture_output=True, check=True)
     assert result.stdout == special_url
 
+    before = config.read_bytes()
+    configure(repo, completed, {"kafka_bootstrap_servers": "localhost:99999"}, error=True)
+    assert config.read_bytes() == before
+    scoped = configure(repo, completed, {
+        "compose_project_scope": "worktree",
+        "kafka_bootstrap_servers": "localhost:19092",
+    })
+    assert questions(scoped) == {}
+    assert scoped["compose_project_scope"] == "worktree", scoped
+    assert "MAKEVN_KAFKA_BOOTSTRAP_SERVERS=localhost:19092" in config.read_text()
+    assert configure(repo, completed, {"compose_project_scope": "compose"},
+                     error=True)["errorCode"] == "STALE_SETUP_TOKEN"
+    restored = configure(repo, scoped, {"compose_project_scope": "compose",
+                                        "kafka_bootstrap_servers": ""})
+    assert restored["compose_project_scope"] == "compose", restored
+
     config.write_text("\n".join(line for line in config.read_text().splitlines()
                                   if not line.startswith("MAKEVN_KARATE_APP_PROFILES=")) + "\n")
     second_workflow = workflows / "karate-b.yml"
