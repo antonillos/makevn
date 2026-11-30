@@ -221,6 +221,7 @@ run the full suite.
 ```bash
 makevn coverage [--threshold PCT]
 makevn coverage-changes [--base REF] [--threshold PCT] [--overall-threshold PCT] [--verbose]
+makevn jacoco-inspect [--base REF [--jacoco-xml PATH]]
 makevn crap [--jacoco-xml PATH] [--threshold SCORE] [--max-warnings COUNT]
 makevn crap-changes [--base REF]
 makevn crap install-analyzer
@@ -257,6 +258,15 @@ outputs). Unchanged methods without JaCoCo coverage do not block the report;
 changed methods without coverage fail with their source location and whether
 their class is absent from XML or their method could not be matched. A changed
 source absent from analyzer output also fails as stale/uncompiled coverage.
+
+For a coverage or CRAP diagnostic involving a changed class, pass the same
+comparison base and existing XML report to `makevn jacoco-inspect --base REF
+--jacoco-xml PATH`. The result compares classes in identifiable report modules
+with configured agent and aggregate report exclusions. It identifies a present
+class, a missing class that matches a configured report exclusion, an absence
+without a known report exclusion, or inconclusive evidence. A configured agent
+exclusion is listed separately because it can affect instrumentation even when
+the class appears in the report. This diagnostic leaves gate results intact.
 
 The XML analyzer is resolved from the `MAKEVN_CRAP4JAVA_JAR` environment variable,
 then the setting with the same name in `.makevn/config`, then the managed

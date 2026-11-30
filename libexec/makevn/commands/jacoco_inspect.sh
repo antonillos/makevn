@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 
 cmd_jacoco_inspect() { (
-  local repo_root="$1" base executable temporary flags props coverage coverage_cli flag expect_define=false rc=0
+  local repo_root="$1" base executable temporary flags props coverage coverage_cli flag expect_define=false rc=0 report
   local -a arguments=() cli_flags=() prop_flags=() coverage_flags=() coverage_cli_flags=() skip_flags=() comparison=()
   shift
   if [[ $# -ne 0 ]]; then
-    [[ $# -eq 2 && "$1" == --base && -n "$2" ]] || makevn_die "Usage: jacoco-inspect [--base REF]"
+    [[ "$1" == --base && -n "${2:-}" ]] || makevn_die "Usage: jacoco-inspect [--base REF [--jacoco-xml PATH]]"
     comparison=(--repo "${repo_root}" "--base=$2")
+    shift 2
+    if [[ $# -ne 0 ]]; then
+      [[ $# -eq 2 && "$1" == --jacoco-xml && -n "$2" ]] ||
+        makevn_die "Usage: jacoco-inspect [--base REF [--jacoco-xml PATH]]"
+      report="$2"
+      [[ "${report}" == /* ]] || report="${repo_root}/${report}"
+      [[ -f "${report}" ]] || makevn_die "JaCoCo XML report not found: ${report}"
+      comparison+=("--jacoco-xml=${report}")
+    fi
   fi
   base="$(makevn_detect_maven_base_path "${repo_root}")" || return $?
   executable="$(makevn_maven_executable "${repo_root}" "${base}")" || return $?

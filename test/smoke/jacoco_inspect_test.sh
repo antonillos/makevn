@@ -30,6 +30,9 @@ output="$(cmd_jacoco_inspect "${fixture}")"
 [[ ! -e "$(cat "${fixture}/output-path")" ]]
 output="$(cmd_jacoco_inspect "${fixture}" --base HEAD)"
 [[ "${output}" == *'"changedExclusions": {"status": "not_applicable"'* ]]
+printf '%s\n' '<report/>' > "${fixture}/report with spaces.xml"
+output="$(cmd_jacoco_inspect "${fixture}" --base HEAD --jacoco-xml 'report with spaces.xml')"
+[[ "${output}" == *'"changedExclusions": {"status": "not_applicable"'* ]]
 output="$(MOCK_COVERAGE='-D jacoco.skip=true' cmd_jacoco_inspect "${fixture}")"
 [[ "${output}" == *'"status": "absent"'* ]]
 output="$(MOCK_COVERAGE='--define=jacoco.skip=true' cmd_jacoco_inspect "${fixture}")"
