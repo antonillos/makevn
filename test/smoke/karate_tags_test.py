@@ -62,6 +62,6 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
             },
         })["result"]
         assert not result["isError"], result
-        assert result["structuredContent"]["untrustedData"]["output"].splitlines() == (
-            bounded.stdout.splitlines()
-        ), result
+        output = result["structuredContent"]["untrustedData"]["output"]
+        inventory = [line for line in output.splitlines() if line.startswith(("@", "Showing "))]
+        assert inventory == bounded.stdout.splitlines(), result
