@@ -374,7 +374,7 @@ def main():
             return readiness(args, command)
         services, records = containers(command, args.file, owned_only=args.mode == "owned-down")
         if args.mode == "startup":
-            return startup(command, services, records)
+            return startup(command, args.service or services, records)
         if args.mode == "owned-down":
             ids = [record["Id"] for record in records]
             if ids:

@@ -214,6 +214,12 @@ application. MCP exposes the same inventory through `karate_test` with
 `list-tags: true`. Use a matching tag for a targeted run or omit the filter to
 run the full suite.
 
+Use `makevn docker-up --recreate-service mock` for boot Compose or
+`makevn karate-docker-up --recreate-service mock` for Karate Compose to reload a
+mock that reads fixtures at startup. In MCP, set `recreate-service: "mock"` on
+the corresponding up tool. The value is one Compose service name. MakeVN
+recreates its replicas, preserves volumes and leaves dependencies running.
+
 `run-app-bg` starts the built application jar, records its PID under `.makevn/app/`, waits for the configured or detected application health URL, and returns so it can be chained before `karate-test`. `stop-app` validates the recorded jar before stopping the process. `karate-all` composes `karate-docker-up`, `package` unless `SKIP_PACKAGE=true`, `run-app-bg`, `karate-test`, and `stop-app`.
 
 ### Coverage Analysis Commands
