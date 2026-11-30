@@ -70,3 +70,11 @@ rc=0
 skip_reports=true cmd_verify_changes "${repo}" --base HEAD --changed-tests > "${repo}/missing" 2>&1 || rc=$?
 [[ "${rc}" == 1 ]]
 grep -Fq 'No fresh executed-test evidence for: example.AlphaTest,example.BetaIT' "${repo}/missing"
+
+printf '<project><profiles><profile><id>extra</id><modules><module>app</module></modules></profile></profiles></project>\n' > "${repo}/pom.xml"
+for command in cmd_verify_changes_preview cmd_verify_changes; do
+  rc=0
+  "${command}" "${repo}" --base HEAD --changed-tests > "${repo}/unresolved" 2>&1 || rc=$?
+  [[ "${rc}" == 3 ]]
+  grep -Fq 'Changed tests require a statically declared Maven reactor' "${repo}/unresolved"
+done

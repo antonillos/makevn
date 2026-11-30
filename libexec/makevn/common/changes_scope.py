@@ -197,6 +197,8 @@ def changed_tests_plan(repo, base, _reference, paths):
     from selected_test_reports import is_integration
 
     reactor = declared_modules(base, parse((base / "pom.xml").read_text()))
+    if reactor is None:
+        raise ExhaustiveScopeRequired("Changed tests require a statically declared Maven reactor; use --exhaustive")
     tests = {}
     for path in sorted(set(filter(None, paths))):
         source = repo / path
