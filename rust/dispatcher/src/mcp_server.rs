@@ -1508,7 +1508,7 @@ fn push_additional_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &V
             }
         }
         "depth" | "limit" => push_value_option(cmd_args, name, value.as_i64().map(|value| value.to_string())),
-        "all" | "owned-only" => push_boolean_option(cmd_args, name, value),
+        "all" | "owned-only" | "list-tags" => push_boolean_option(cmd_args, name, value),
         _ => {},
     }
 }

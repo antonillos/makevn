@@ -2,7 +2,10 @@
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+from mcp_client import request
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,3 +53,15 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
     assert bounded.returncode == 0, bounded
     assert len(bounded.stdout.splitlines()) == 101, bounded
     assert bounded.stdout.splitlines()[-1] == "Showing 100 of 109 Karate tags.", bounded
+    if len(sys.argv) > 1:
+        result = request(sys.argv[1], {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "karate_test",
+                "arguments": {"repo": str(repo), "list-tags": True},
+            },
+        })["result"]
+        assert not result["isError"], result
+        assert result["structuredContent"]["untrustedData"]["output"].splitlines() == (
+            bounded.stdout.splitlines()
+        ), result
