@@ -626,8 +626,10 @@ makevn_collect_doctor_snapshot() {
     MAKEVN_DOCTOR_SUGGESTED_NOTE="Application HTTP readiness is not configured. Configure MAKEVN_APP_HEALTH_URL by answering app_health_url through MCP doctor_configure or interactive makevn doctor after initialization. karate-all requires this URL."
   fi
   MAKEVN_DOCTOR_BIND_MOUNTS='{"status":"unavailable","checks":[]}'
+  MAKEVN_DOCTOR_E2E_COMPOSE='{"status":"unavailable","checks":[]}'
   if command -v python3 >/dev/null 2>&1; then
     MAKEVN_DOCTOR_BIND_MOUNTS="$(python3 "${MAKEVN_LIBEXEC_DIR}/docker/bind_mounts.py" doctor "${repo_root}" "${compose_file}" "$(makevn_boot_compose_override_file_path "${repo_root}" || true)" || printf '{"status":"unavailable","checks":[]}')"
+    MAKEVN_DOCTOR_E2E_COMPOSE="$(python3 "${MAKEVN_LIBEXEC_DIR}/docker/bind_mounts.py" doctor "${repo_root}" "${e2e_compose_file}" "$(makevn_karate_compose_override_file_path "${repo_root}" || true)" "${PROFILE:-}" || printf '{"status":"unavailable","checks":[]}')"
   fi
   MAKEVN_DOCTOR_TEST_PROCESSES='{"status":"unavailable","processes":[]}'
   if command -v python3 >/dev/null 2>&1; then
@@ -735,6 +737,8 @@ makevn_print_doctor_json() {
     "$(makevn_json_escape "${MAKEVN_MVND_PREFERENCE:-automatic}")" "${MAKEVN_MVND_STATUS:-missing}" "${mvnd_available}" "${mvnd_executor}" "$(makevn_json_escape "${mvnd_warning}")"
   printf '  "version": 1,\n'
   printf '  "docker_bind_mounts": %s,\n' "${MAKEVN_DOCTOR_BIND_MOUNTS}"
+  printf '  "docker_e2e_compose": %s,\n' "${MAKEVN_DOCTOR_E2E_COMPOSE:-null}"
+  printf '  "compose_project_scope": "%s",\n' "$(makevn_json_escape "${MAKEVN_COMPOSE_PROJECT_SCOPE:-compose}")"
   printf '  "command": "doctor",\n'
   printf '  "test_processes": %s,\n' "${MAKEVN_DOCTOR_TEST_PROCESSES}"
   printf '  "analysis_status": "completed",\n'

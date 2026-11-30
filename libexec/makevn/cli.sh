@@ -279,6 +279,9 @@ case "${COMMAND}" in
 esac
 
 REPO_ROOT="$(makevn_resolve_repo_root "${REPO_CANDIDATE}")"
+case "${COMMAND}" in
+  docker-*|karate-*|verify*|pr-verify) makevn_load_config "${REPO_ROOT}" ;;
+esac
 
 # Generated-source recovery is an explicit clean operation.
 _consumed_args=()

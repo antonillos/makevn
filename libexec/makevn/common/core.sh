@@ -92,6 +92,10 @@ makevn_load_config() {
   local config_path
   # Explicit caller selection (including MCP trace=false) wins over repo config.
   local caller_trace_output="${MAKEVN_TRACE_OUTPUT-}"
+  if [[ ! ${MAKEVN_INHERITED_COMPOSE_SCOPE+x} ]]; then
+    MAKEVN_INHERITED_COMPOSE_SCOPE="${MAKEVN_COMPOSE_PROJECT_SCOPE:-}"
+  fi
+  MAKEVN_COMPOSE_PROJECT_SCOPE="${MAKEVN_INHERITED_COMPOSE_SCOPE}"
   config_path="$(makevn_config_path "${repo_root}")"
 
   unset MAKEVN_JAVA_HOME MAKEVN_CODE_JAVA_HOME MAKEVN_KARATE_JAVA_HOME
@@ -100,12 +104,15 @@ makevn_load_config() {
   unset MAKEVN_COVERAGE_PROP_FLAGS MAKEVN_MIN_COVERAGE_THRESHOLD MAKEVN_MIN_COVERAGE_CHANGES_THRESHOLD
   unset MAKEVN_CRAP4JAVA_JAR MAKEVN_CRAP_THRESHOLD MAKEVN_CRAP_MAX_WARNINGS
   unset MAKEVN_COMPOSE_FILE MAKEVN_E2E_COMPOSE_FILE MAKEVN_LOCAL_CONTAINERS MAKEVN_APP_HEALTH_URL
+  unset MAKEVN_KAFKA_BOOTSTRAP_SERVERS
   unset MAKEVN_CLEAN_GENERATED_CONTRACT_TARGETS MAKEVN_GENERATED_CONTRACT_CLEAN_DIRS
 
   if [[ -f "${config_path}" ]]; then
     # shellcheck source=/dev/null
     source "${config_path}"
   fi
+  # Compose's Python diagnostics and subprocesses share the checkout setting.
+  export MAKEVN_COMPOSE_PROJECT_SCOPE
   if [[ -n "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" ]]; then
     MAKEVN_COMPOSE_FILE="${MAKEVN_EXECUTION_COMPOSE_FILE}"
     MAKEVN_E2E_COMPOSE_FILE="${MAKEVN_EXECUTION_COMPOSE_FILE}"
