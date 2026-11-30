@@ -135,7 +135,7 @@ makevn_cli_is_top_level_command() {
 
 makevn_cli_option_takes_value() {
   case "$1" in
-    --name|--threshold|--overall-threshold|--max-warnings|--jacoco-xml|--base|--tag|--compose|--module|--service|--since|--contains)
+    --name|--threshold|--overall-threshold|--max-warnings|--jacoco-xml|--base|--tag|--compose|--module|--service|--recreate-service|--since|--contains)
       return 0
       ;;
   esac

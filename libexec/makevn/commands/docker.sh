@@ -230,6 +230,15 @@ makevn_run_docker_lifecycle() {
   local -a docker_compose=() compose_args=()
 
   shift 3
+  local service=""
+  local -a startup_args=()
+  if [[ "${action}" == up && "${1:-}" == --recreate-service ]]; then
+    [[ $# == 2 && "$2" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] ||
+      makevn_die "--recreate-service requires exactly one Compose service name"
+    service="$2"
+    startup_args=(--service "$2")
+    shift 2
+  fi
   local owned_only=false
   for arg in "$@"; do
     if [[ "${arg}" == --owned-only && "${action}" == down ]]; then
@@ -272,20 +281,27 @@ makevn_run_docker_lifecycle() {
   fi
   local preflight=ownership
   [[ "${action}" != up ]] || preflight=startup
-  makevn_docker_log_query "${repo_root}" "${compose_kind}" "${preflight}" || return $?
+  makevn_docker_log_query "${repo_root}" "${compose_kind}" "${preflight}" ${startup_args[@]+"${startup_args[@]}"} || return $?
   local status=0
   makevn_run_logged "${repo_root}" "${title}" "${title}" "${title}" bash -e -c '
     action="$1"
-    shift
+    service="$2"
+    shift 2
     case "${action}" in
-      up) "$@" up --detach ;;
+      up)
+        if [[ -n "${service}" ]]; then
+          COMPOSE_REMOVE_ORPHANS=false "$@" up --detach --no-deps --force-recreate -- "${service}"
+        else
+          "$@" up --detach
+        fi
+        ;;
       down) "$@" down ;;
       reset)
         "$@" down -v --remove-orphans
         "$@" up --detach
         ;;
     esac
-  ' bash "${action}" "${docker_compose[@]}" "${compose_args[@]}" || status=$?
+  ' bash "${action}" "${service}" "${docker_compose[@]}" "${compose_args[@]}" || status=$?
   if [[ "${status}" != 0 && "${action}" != down ]]; then
     makevn_docker_log_query "${repo_root}" "${compose_kind}" suggest || true
   fi

@@ -1483,6 +1483,19 @@ fn catalog_advertises_skills_before_tool_arguments() {
 }
 
 #[test]
+fn docker_up_forwards_service_recreation_without_allowing_an_empty_target() {
+    for name in ["docker_up", "karate_docker_up"] {
+        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let selected = json!({"recreate-service":"wiremock"});
+        let mut flags = Vec::new();
+        super::push_tool_flags(&mut flags, spec, selected.as_object().unwrap()).unwrap();
+        assert_eq!(flags, ["--recreate-service", "wiremock"]);
+        let empty = json!({"recreate-service":""});
+        assert!(super::push_tool_flags(&mut flags, spec, empty.as_object().unwrap()).is_err());
+    }
+}
+
+#[test]
 fn docker_interface_policy_covers_tools_and_workflow_results() {
     let names = [
         "docker_up",
