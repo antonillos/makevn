@@ -32,6 +32,23 @@ makevn_run_maven_goal() {
 makevn_effective_local_containers() { :; }
 MAKEVN_EXECUTION_COMPOSE_FILE=none cmd_verify "${tmp}"
 [[ "$(makevn_boot_compose_file_path "${tmp}")" == "${tmp}/docker-compose.yml" ]]
+(
+  makevn_verify_requires_boot_docker() { return 0; }
+  cmd_docker_ps_required() { printf 'readiness\n' >> "${tmp}/verify-calls"; return 23; }
+  makevn_run_maven_goal() { printf 'maven\n' >> "${tmp}/verify-calls"; }
+  makevn_run_verify_it_goal() { makevn_run_maven_goal "$@"; }
+  makevn_detect_maven_base_path() { printf '%s\n' "${tmp}"; }
+  makevn_archive_focused_html_if_needed() { :; }
+  makevn_remove_jacoco_xml_reports() { :; }
+  local_command=''
+  for local_command in cmd_verify cmd_verify_it cmd_verify_it_coverage; do
+    : > "${tmp}/verify-calls"
+    rc=0
+    "${local_command}" "${tmp}" || rc=$?
+    [[ "${rc}" == 23 ]]
+    [[ "$(cat "${tmp}/verify-calls")" == readiness ]]
+  done
+)
 mkdir "${tmp}/bin"
 cat > "${tmp}/bin/docker" <<'MOCK'
 #!/usr/bin/env bash
