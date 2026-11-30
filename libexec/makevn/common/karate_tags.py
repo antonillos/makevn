@@ -1,12 +1,10 @@
 """List literal Gherkin tags without starting the Karate runner."""
 
 import os
-import re
 import sys
 from pathlib import Path
 
 
-TAG = re.compile(r"@[\w.-]+(?:=[\w.,:-]+)?")
 OUTPUT_LIMIT = 100
 
 
@@ -24,7 +22,7 @@ def feature_tags(path):
                 for word in line.split():
                     if word.startswith("#"):
                         break
-                    if TAG.fullmatch(word):
+                    if word.startswith("@") and len(word) > 1 and word.isprintable():
                         yield word
 
 

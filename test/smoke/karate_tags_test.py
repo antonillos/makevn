@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
     assert empty.returncode == 0 and "No literal Karate tags found." in empty.stdout, empty
     (features / "login.feature").write_text(
         '# @comment\n@smoke @api.v2\nFeature: Login\n'
-        '@smoke @setup=seed\nScenario: Create a user\n'
+        '@smoke @setup=seed @team:billing @lock=*\nScenario: Create a user\n'
         '  * text body =\n    """\n    @payload\n    """\n'
         '  * match body == "@not-a-tag"\n',
         encoding="utf-8-sig",
@@ -43,7 +43,9 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
     (features / "outside.feature").symlink_to(repo / "unrelated.feature")
     result = discover(repo)
     assert result.returncode == 0, result
-    assert result.stdout.splitlines() == ["@api.v2", "@billing-test", "@setup=seed", "@smoke"], result
+    assert result.stdout.splitlines() == [
+        "@api.v2", "@billing-test", "@lock=*", "@setup=seed", "@smoke", "@team:billing",
+    ], result
     combined = discover(repo, "--tag", "@smoke")
     assert combined.returncode and "Unknown karate-test option: --list-tags" in combined.stderr, combined
     (features / "many.feature").write_text(
@@ -52,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
     bounded = discover(repo)
     assert bounded.returncode == 0, bounded
     assert len(bounded.stdout.splitlines()) == 101, bounded
-    assert bounded.stdout.splitlines()[-1] == "Showing 100 of 109 Karate tags.", bounded
+    assert bounded.stdout.splitlines()[-1] == "Showing 100 of 111 Karate tags.", bounded
     if len(sys.argv) > 1:
         result = request(sys.argv[1], {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
