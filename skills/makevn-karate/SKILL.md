@@ -16,8 +16,10 @@ authorization for the startup invoked by `karate-all`. Its container startup
 preserves volumes; deleting E2E data requires an explicitly authorized
 `karate_docker_reset` operation.
 
-Before running a single feature or scenario, verify its tag selects the requested
-scope and pass it explicitly. Ask before widening the run. See
+Use `karate_test` with `list-tags: true` (CLI `makevn karate-test --list-tags`)
+to inspect tags before an unfiltered run. For a single feature or scenario,
+verify its tag selects the requested scope and pass it explicitly. Omit the tag
+when the user explicitly requests the full suite. Ask before widening the run. See
 [reproducing one failure from CI](references/workflows.md#reproducing-one-failure-from-ci).
 
 | Intent | CLI | MCP | Evidence |
