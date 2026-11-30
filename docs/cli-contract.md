@@ -199,6 +199,7 @@ makevn karate-docker-up [--tail]
 makevn karate-docker-down [--tail]
 makevn karate-docker-reset [--tail]
 makevn karate-test [--tag TAG] [-- EXTRA_MAVEN_ARGS...]
+makevn karate-test --list-tags
 makevn karate-all [--tag TAG] [-- EXTRA_MAVEN_ARGS...]
 makevn run-app
 makevn run-app-bg
@@ -206,6 +207,12 @@ makevn stop-app
 ```
 
 `karate-docker-up` starts the detected E2E services while preserving volumes. Check readiness separately with `docker-ps-required --compose karate`. Karate up/down/reset include a sibling `docker-compose.override.yml` when present and honor `PROFILE`. Only `karate-docker-reset` removes the selected Compose project volumes before restarting; up/down never prune volumes. `karate-test --tag @tag` maps to Karate's tag filtering.
+
+`karate-test --list-tags` lists up to 100 distinct literal tags from feature
+files in the detected Karate project. It runs without Maven, Docker, or an
+application. MCP exposes the same inventory through `karate_test` with
+`list-tags: true`. Use a matching tag for a targeted run or omit the filter to
+run the full suite.
 
 `run-app-bg` starts the built application jar, records its PID under `.makevn/app/`, waits for the configured or detected application health URL, and returns so it can be chained before `karate-test`. `stop-app` validates the recorded jar before stopping the process. `karate-all` composes `karate-docker-up`, `package` unless `SKIP_PACKAGE=true`, `run-app-bg`, `karate-test`, and `stop-app`.
 
