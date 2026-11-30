@@ -72,7 +72,12 @@ does not establish Testcontainers connectivity.
 
 ### Docker prerequisite
 
-When doctor/configuration or the approved workflow requires boot containers:
+`verify`, `verify_it` and `verify_it_coverage` already check configured boot
+Compose readiness before Maven. Call those tools directly after setup and use
+their readiness result to diagnose any failure.
+
+For workflows that require an explicit boot readiness check, such as
+`verify_changes`, follow these steps:
 
 1. Run `docker_ps_required` separately. Omit `wait-seconds` on the first
    probe unless there is evidence that services are already starting.
