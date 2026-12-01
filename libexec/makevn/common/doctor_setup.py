@@ -10,6 +10,8 @@ import shlex
 import sys
 import tempfile
 
+from kafka_preflight import parse_endpoints
+
 
 SETTINGS = {
     "code_java_home": "MAKEVN_CODE_JAVA_HOME",
@@ -19,6 +21,8 @@ SETTINGS = {
     "local_containers": "MAKEVN_LOCAL_CONTAINERS",
     "app_health_url": "MAKEVN_APP_HEALTH_URL",
     "karate_app_profiles": "MAKEVN_KARATE_APP_PROFILES",
+    "compose_project_scope": "MAKEVN_COMPOSE_PROJECT_SCOPE",
+    "kafka_bootstrap_servers": "MAKEVN_KAFKA_BOOTSTRAP_SERVERS",
 }
 
 
@@ -88,9 +92,10 @@ def collect_questions(arguments):
         questions.append(question("local_containers", "Use LOCAL_CONTAINERS=TRUE by default for tests?",
                                   "boolean", [True, False]))
     if health_pending == "true":
-        questions.append(question("app_health_url", "Confirm or edit the application HTTP health URL. "
-                                  "A suggested URL is not verified. You may specify changes to its port or path "
-                                  "instead of retyping the whole URL.", "string", suggested=health))
+        questions.append(question("app_health_url", "What HTTP health URL should MakeVN use to check "
+                                  "the locally started application? Confirm the suggested URL or enter "
+                                  "the correct one. A suggested URL is unverified. You can also specify "
+                                  "only the port or path to change.", "string", suggested=health))
     if profiles_pending == "true":
         ambiguous = arguments[13:14] in ([], ["ambiguous"])
         prompt = ("Which literal comma-separated Spring profiles should the Karate application use? "
@@ -122,6 +127,9 @@ def answer_updates(setup, answers):
     questions = {item["id"]: item for item in setup["questions"]}
     updates = {}
     for identifier, value in answers.items():
+        if identifier in ("compose_project_scope", "kafka_bootstrap_servers"):
+            updates[SETTINGS[identifier]] = explicit_worktree_setting(identifier, value)
+            continue
         if identifier not in questions:
             raise ValueError(f"Question {identifier!r} is unknown or no longer pending; ask the updated questions.")
         item = questions[identifier]
@@ -143,6 +151,17 @@ def answer_updates(setup, answers):
                 raise ValueError("Use a comma-separated list of literal Spring profile names.")
         updates[SETTINGS[identifier]] = value
     return updates
+
+
+def explicit_worktree_setting(identifier, value):
+    if identifier == "compose_project_scope":
+        if value not in ("compose", "worktree"):
+            raise ValueError("compose_project_scope must be compose or worktree.")
+    elif not isinstance(value, str) or any(character in value for character in "\0\r\n"):
+        raise ValueError("kafka_bootstrap_servers requires a single-line string.")
+    elif value:
+        parse_endpoints(value)
+    return value
 
 
 def apply_answers(repo, request, snapshot):

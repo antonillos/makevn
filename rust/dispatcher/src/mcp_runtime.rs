@@ -388,7 +388,7 @@ impl McpSession {
                 exit_code: 0,
                 duration_ms: 0,
                 doctor_snapshot: None,
-                next_suggestion: None,
+                next_suggestion: None, test_failures: None,
             },
             params,
         );
@@ -558,7 +558,7 @@ fn cleanup_control(store: &ExecutionStore, params: &Value) -> Result<Value, Stri
             exit_code: 0,
             duration_ms: 0,
             doctor_snapshot: None,
-            next_suggestion: None,
+            next_suggestion: None, test_failures: None,
         },
         params,
     );
@@ -604,7 +604,7 @@ pub fn control_tools() -> Vec<Value> {
 }
 
 fn control_tool(name: &str, description: &str) -> Value {
-    let mut output = mcp_server::result_schema();
+    let mut output = mcp_server::result_schema(name);
     let input = if name == "execution_logs" {
         output["properties"]["execution"] = crate::mcp_execution::record_schema();
         output["properties"]["untrustedData"]["properties"]["executionLogs"] = crate::execution_logs::schema();

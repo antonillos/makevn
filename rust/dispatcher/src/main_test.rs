@@ -308,6 +308,21 @@ fn maven_passthrough_rejects_bare_commands_before_separator() {
 }
 
 #[test]
+fn docker_recreate_routes_command_named_services_as_option_values() {
+    for command in ["docker-up", "karate-docker-up"] {
+        for service in ["test", "build", "run"] {
+            let args = [command, "--recreate-service", service].map(OsString::from);
+            let Action::DispatchToBackend(invocations) = parse_invocation(args.to_vec()).unwrap() else {
+                panic!("expected backend dispatch");
+            };
+            assert_eq!(invocations.len(), 1);
+            assert_eq!(invocations[0].args[0], command);
+            assert_eq!(&invocations[0].args[3..], &args[1..]);
+        }
+    }
+}
+
+#[test]
 fn native_changed_code_commands_preserve_explicit_base_values() {
     for command in ["verify-changes-preview", "verify-changes", "coverage-changes", "crap-changes"] {
         for reference in ["develop", "origin/develop", "verify"] {

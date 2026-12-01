@@ -135,7 +135,7 @@ makevn_cli_is_top_level_command() {
 
 makevn_cli_option_takes_value() {
   case "$1" in
-    --name|--threshold|--overall-threshold|--max-warnings|--jacoco-xml|--base|--tag|--compose|--module|--service|--since|--contains)
+    --name|--threshold|--overall-threshold|--max-warnings|--jacoco-xml|--base|--tag|--compose|--module|--service|--recreate-service|--since|--contains)
       return 0
       ;;
   esac
@@ -279,6 +279,9 @@ case "${COMMAND}" in
 esac
 
 REPO_ROOT="$(makevn_resolve_repo_root "${REPO_CANDIDATE}")"
+case "${COMMAND}" in
+  docker-*|karate-*|verify*|pr-verify) makevn_load_config "${REPO_ROOT}" ;;
+esac
 
 # Generated-source recovery is an explicit clean operation.
 _consumed_args=()

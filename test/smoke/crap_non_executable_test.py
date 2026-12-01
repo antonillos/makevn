@@ -1,6 +1,7 @@
 """Prove no-code exclusions using real bytecode, not source-name guesses."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -69,6 +70,24 @@ class NonExecutableTests(unittest.TestCase):
             scoped.finish(repo, state)
             ignored = report.non_executable_sources(paths, repo, str(state), shutil.which('javap'))
             self.assertEqual(ignored, {paths[0]})
+            coverage_script = ROOT / 'libexec/makevn/coverage/changes.sh'
+            csv_program = coverage_script.read_text().split("<<'PY'\nimport csv\n", 1)[1].split("\nPY\n", 1)[0]
+            changed_list = repo / 'changed.txt'
+            csv_report = repo / 'jacoco.csv'
+            csv_report.write_text('PACKAGE,CLASS\n')
+            env = dict(os.environ, MAKEVN_COVERAGE_SCOPED='true', COVERAGE_VERBOSE='false',
+                       MAKEVN_COVERAGE_STATE=str(state), MAKEVN_COVERAGE_JAVA_HOME='')
+            csv_command = [sys.executable, '-c', 'import csv\n' + csv_program, str(changed_list),
+                           str(csv_report), '80', str(coverage_script)]
+            changed_list.write_text(paths[0] + '\n')
+            coverage = subprocess.run(csv_command, cwd=repo, env=env, capture_output=True, text=True, check=True)
+            self.assertIn('gate not applicable', coverage.stdout)
+            self.assertNotIn('class absent', coverage.stdout)
+            changed_list.write_text('\n'.join(paths))
+            coverage = subprocess.run(csv_command, cwd=repo, env=env, capture_output=True, text=True, check=True)
+            self.assertIn('gate not evaluated', coverage.stdout)
+            for path in paths[1:]:
+                self.assertIn(f'{path}: class absent', coverage.stdout)
             raw = repo / 'analyzer.json'
             raw.write_text('{"entries": []}')
             changes = repo / 'changes.json'
@@ -97,9 +116,11 @@ class NonExecutableTests(unittest.TestCase):
 
 class AssociationTests(unittest.TestCase):
     def test_conservative_top_level_association(self):
-        self.assertTrue(report.single_top_level_type('/* class Fake {} */ interface Owner { String TEXT = "class Fake {}"; }'))
-        self.assertFalse(report.single_top_level_type('interface Owner {} class Helper {}'))
-        self.assertFalse(report.single_top_level_type(r'interface Owner {} \u0063lass Helper {}'))
+        from java_source_evidence import single_top_level_type
+
+        self.assertTrue(single_top_level_type('/* class Fake {} */ interface Owner { String TEXT = "class Fake {}"; }'))
+        self.assertFalse(single_top_level_type('interface Owner {} class Helper {}'))
+        self.assertFalse(single_top_level_type(r'interface Owner {} \u0063lass Helper {}'))
 
 if __name__ == '__main__':
     unittest.main()

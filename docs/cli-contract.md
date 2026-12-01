@@ -199,6 +199,7 @@ makevn karate-docker-up [--tail]
 makevn karate-docker-down [--tail]
 makevn karate-docker-reset [--tail]
 makevn karate-test [--tag TAG] [-- EXTRA_MAVEN_ARGS...]
+makevn karate-test --list-tags
 makevn karate-all [--tag TAG] [-- EXTRA_MAVEN_ARGS...]
 makevn run-app
 makevn run-app-bg
@@ -207,6 +208,18 @@ makevn stop-app
 
 `karate-docker-up` starts the detected E2E services while preserving volumes. Check readiness separately with `docker-ps-required --compose karate`. Karate up/down/reset include a sibling `docker-compose.override.yml` when present and honor `PROFILE`. Only `karate-docker-reset` removes the selected Compose project volumes before restarting; up/down never prune volumes. `karate-test --tag @tag` maps to Karate's tag filtering.
 
+`karate-test --list-tags` lists up to 100 distinct literal tags from feature
+files in the detected Karate project. It runs without Maven, Docker, or an
+application. MCP exposes the same inventory through `karate_test` with
+`list-tags: true`. Use a matching tag for a targeted run or omit the filter to
+run the full suite.
+
+Use `makevn docker-up --recreate-service mock` for boot Compose or
+`makevn karate-docker-up --recreate-service mock` for Karate Compose to reload a
+mock that reads fixtures at startup. In MCP, set `recreate-service: "mock"` on
+the corresponding up tool. The value is one Compose service name. MakeVN
+recreates its replicas, preserves volumes and leaves dependencies running.
+
 `run-app-bg` starts the built application jar, records its PID under `.makevn/app/`, waits for the configured or detected application health URL, and returns so it can be chained before `karate-test`. `stop-app` validates the recorded jar before stopping the process. `karate-all` composes `karate-docker-up`, `package` unless `SKIP_PACKAGE=true`, `run-app-bg`, `karate-test`, and `stop-app`.
 
 ### Coverage Analysis Commands
@@ -214,6 +227,7 @@ makevn stop-app
 ```bash
 makevn coverage [--threshold PCT]
 makevn coverage-changes [--base REF] [--threshold PCT] [--overall-threshold PCT] [--verbose]
+makevn jacoco-inspect [--base REF [--jacoco-xml PATH]]
 makevn crap [--jacoco-xml PATH] [--threshold SCORE] [--max-warnings COUNT]
 makevn crap-changes [--base REF]
 makevn crap install-analyzer
@@ -251,6 +265,15 @@ changed methods without coverage fail with their source location and whether
 their class is absent from XML or their method could not be matched. A changed
 source absent from analyzer output also fails as stale/uncompiled coverage.
 
+For a coverage or CRAP diagnostic involving a changed class, pass the same
+comparison base and existing XML report to `makevn jacoco-inspect --base REF
+--jacoco-xml PATH`. The result compares classes in identifiable report modules
+with configured agent and aggregate report exclusions. It identifies a present
+class, a missing class that matches a configured report exclusion, an absence
+without a known report exclusion, or inconclusive evidence. A configured agent
+exclusion is listed separately because it can affect instrumentation even when
+the class appears in the report. This diagnostic leaves gate results intact.
+
 The XML analyzer is resolved from the `MAKEVN_CRAP4JAVA_JAR` environment variable,
 then the setting with the same name in `.makevn/config`, then the managed
 user cache. The internal HTML reader does not require crap4java.
@@ -261,6 +284,13 @@ installing it.
 `verify-changes-preview` computes and prints the affected modules, classes, tests, and selected verification strategy without running Maven. It writes a short-lived preflight snapshot under `.makevn/` so an immediate follow-up `verify-changes` call can reuse the same affected-scope calculation.
 
 `verify-changes` owns its repository-aware command construction in the backend and keeps an internal compatibility runtime script packaged at `libexec/makevn/compat/verify_changes.sh` for parity and future consolidation. It must not call or depend on a target repository's `scripts/make/*` files.
+
+Use `--changed-tests` on both preview and execution for early feedback from
+conventionally named changed Java UT and IT classes. MCP exposes the same mode
+as `changed-tests: true`. The stage compiles and tests in a single Maven reactor,
+checks fresh Surefire or Failsafe evidence for each selected class, and skips
+when no supported changed tests are found. Full verification and coverage
+checks remain separate.
 
 These commands may also be chained sequentially in one invocation:
 

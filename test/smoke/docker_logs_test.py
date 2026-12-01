@@ -29,6 +29,45 @@ class DockerLogsTest(unittest.TestCase):
     def args(self, **values):
         return SimpleNamespace(repo="/repo", compose="boot", file="/repo/compose.yml", service=[], tail=100, **values)
 
+    def test_startup_reports_foreign_port_owner(self):
+        postgres = record(name="postgres", state="running")
+        postgres["Config"]["Labels"].update({
+            "com.docker.compose.project": "other-stack",
+            "com.docker.compose.project.working_dir": "/other-worktree",
+        })
+        postgres["NetworkSettings"] = {
+            "Ports": {"5432/tcp": [{"HostPort": "5432", "HostIp": "0.0.0.0"}]},
+        }
+        config = {"services": {"postgres": {"ports": [
+            {"published": "5432", "target": 5432, "host_ip": "127.0.0.1"},
+        ]}}}
+        output = io.StringIO()
+        with patch.object(LOGS, "run", return_value=SimpleNamespace(
+                returncode=0, stdout=json.dumps(config))) as compose, \
+                patch.object(LOGS, "checked_run", side_effect=["postgres1", json.dumps([postgres])]), \
+                patch.object(LOGS, "publish_suggestion") as suggestion, contextlib.redirect_stdout(output):
+            self.assertEqual(LOGS.startup(["compose"], ["postgres"], []), 1)
+            compose.assert_called_once_with(["compose", "config", "--format", "json"])
+            self.assertIn("explicit authorization", suggestion.call_args.args[0])
+        report = json.loads(output.getvalue().split("Docker diagnosis: ", 1)[1])
+        self.assertEqual(report["code"], "published_port_conflict")
+        self.assertEqual(report["conflicts"][0]["project"], "other-stack")
+        self.assertEqual(report["conflicts"][0]["workingDir"], "/other-worktree")
+
+    def test_published_port_matching_preserves_owned_and_disjoint_bindings(self):
+        postgres = record(name="postgres", state="running")
+        postgres["NetworkSettings"] = {
+            "Ports": {"5432/tcp": [{"HostPort": "5432", "HostIp": "127.0.0.1"}]},
+        }
+        requests = [
+            ("postgres", "5432", "tcp", "127.0.0.1"),
+            ("other", "5432", "tcp", "127.0.0.2"),
+            ("other", "5432", "udp", None),
+            ("other", "15432", "tcp", None),
+        ]
+        self.assertEqual(list(LOGS.published_port_conflicts(
+            requests, [postgres], {"postgres1": "postgres"})), [])
+
     def test_isolated_compose_names_are_stable_and_distinct(self):
         import os
         import subprocess

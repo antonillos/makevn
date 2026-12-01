@@ -5104,6 +5104,7 @@ main() {
   python3 -m unittest discover -s "${ROOT_DIR}/libexec/makevn/crap" -p 'test_*.py' >/dev/null
   python3 "${ROOT_DIR}/test/smoke/crap_constructors_test.py" >/dev/null
   python3 "${ROOT_DIR}/test/smoke/changes_summary_test.py" >/dev/null
+  python3 -B "${ROOT_DIR}/test/smoke/test_failure_report_test.py" >/dev/null
   python3 "${ROOT_DIR}/test/smoke/jacoco_signal_test.py" >/dev/null
   python3 "${ROOT_DIR}/test/smoke/jacoco_effective_test.py" >/dev/null
   bash "${ROOT_DIR}/test/smoke/jacoco_inspect_test.sh"
@@ -5127,12 +5128,15 @@ main() {
   python3 "${ROOT_DIR}/test/smoke/tail_metadata_pty_test.py" "${ROOT_DIR}/target/release/makevn"
   python3 "${ROOT_DIR}/test/smoke/docker_resources_pty_test.py" "${ROOT_DIR}/target/release/makevn"
   bash "${ROOT_DIR}/test/smoke/docker_resource_scope_test.sh"
+  bash "${ROOT_DIR}/test/smoke/docker_service_recreate_test.sh"
+  python3 "${ROOT_DIR}/test/smoke/docker_worktree_config_test.py"
   bash "${ROOT_DIR}/test/smoke/docker_runtime_hint_test.sh"
   python3 "${ROOT_DIR}/test/smoke/docker_api_diagnostics_test.py"
   bash "${ROOT_DIR}/test/smoke/docker_api_diagnostics_test.sh"
   bash "${ROOT_DIR}/test/smoke/testcontainers_test.sh"
   python3 "${ROOT_DIR}/test/smoke/testcontainers_test.py"
   bash "${ROOT_DIR}/test/smoke/karate_readiness_test.sh"
+  MAKEVN_INSTALL_ROOT="${ROOT_DIR}" python3 "${ROOT_DIR}/test/smoke/karate_tags_test.py" "${ROOT_DIR}/target/release/makevn-mcp"
   bash "${ROOT_DIR}/test/smoke/karate_phase_records_test.sh"
   python3 "${ROOT_DIR}/test/smoke/karate_profiles_test.py"
   bash "${ROOT_DIR}/test/smoke/karate_profiles_test.sh"
@@ -5189,6 +5193,7 @@ python3 "${ROOT_DIR}/test/smoke/install_build_test.py"
 bash "${ROOT_DIR}/test/smoke/reset_config_test.sh"
 bash "${ROOT_DIR}/test/smoke/log_reuse_test.sh"
 bash "${ROOT_DIR}/test/smoke/focused_changes_test.sh"
+  bash "${ROOT_DIR}/test/smoke/changed_tests_stage_test.sh"
 bash "${ROOT_DIR}/test/smoke/focused_coverage_gate_test.sh"
 python3 "${ROOT_DIR}/test/smoke/selected_test_reports_test.py"
 python3 "${ROOT_DIR}/test/smoke/changes_base_test.py"

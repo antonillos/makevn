@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
     assert not (repo / ".makevn/config").exists()
     call(repo, "init")
     doctor = call(repo, "doctor")
+    health_question = questions(doctor)["app_health_url"]
+    assert "locally started application" in health_question["prompt"], health_question
     config = repo / ".makevn/config"
     config.write_text(config.read_text() + '# Keep user settings\nCUSTOM_SETTING="preserved"\n')
     doctor = call(repo, "doctor")
@@ -128,6 +130,22 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
     result = subprocess.run(["bash", "-c", 'source "$1"; printf "%s" "$MAKEVN_APP_HEALTH_URL"',
                              "bash", str(config)], cwd=repo, text=True, capture_output=True, check=True)
     assert result.stdout == special_url
+
+    before = config.read_bytes()
+    configure(repo, completed, {"kafka_bootstrap_servers": "localhost:99999"}, error=True)
+    assert config.read_bytes() == before
+    scoped = configure(repo, completed, {
+        "compose_project_scope": "worktree",
+        "kafka_bootstrap_servers": "localhost:19092",
+    })
+    assert questions(scoped) == {}
+    assert scoped["compose_project_scope"] == "worktree", scoped
+    assert "MAKEVN_KAFKA_BOOTSTRAP_SERVERS=localhost:19092" in config.read_text()
+    assert configure(repo, completed, {"compose_project_scope": "compose"},
+                     error=True)["errorCode"] == "STALE_SETUP_TOKEN"
+    restored = configure(repo, scoped, {"compose_project_scope": "compose",
+                                        "kafka_bootstrap_servers": ""})
+    assert restored["compose_project_scope"] == "compose", restored
 
     config.write_text("\n".join(line for line in config.read_text().splitlines()
                                   if not line.startswith("MAKEVN_KARATE_APP_PROFILES=")) + "\n")
