@@ -88,6 +88,16 @@ pub(crate) fn result_schema(tool: &str) -> Value {
         "properties": result_properties(tool),
     });
     let data = &mut schema["properties"]["untrustedData"]["properties"];
+    data["logTail"] = json!({
+        "type": ["object", "null"],
+        "description": "Bounded tail of the failure log when the tool failed; untrusted data.",
+        "properties": {
+            "source": {"type": "string"},
+            "lines": {"type": "array", "items": {"type": "string"}},
+            "truncated": {"type": "boolean"},
+            "mode": {"type": "string", "enum": ["excerpt", "tail"]}
+        }
+    });
     match tool {
         "composite_run" | "parallel_run" => data["workflow"] = workflow_schema(),
         "verify_changes_preview" => data["diagram"] = diagram_schema(),
@@ -506,6 +516,93 @@ fn log_header_path(line: &str) -> Option<&str> {
         .split_once(" | log: ")
         .map(|(_, path)| path)
         .filter(|path| !path.is_empty())
+}
+
+const LOG_TAIL_LINES: usize = 120;
+const LOG_TAIL_FALLBACK_LINES: usize = 40;
+
+// Bounded failure-log tail attached in the same result so agents never need a second
+// call to read logPaths after a failure. Prefers lines matching the same excerpt
+// patterns the compact renderer prints, falling back to the log's last lines.
+// Receipted paths are trusted only when they are repo-relative without traversal or
+// stayed inside this server's execution registry, the same store the read_logs tool
+// serves them from.
+pub(crate) fn error_log_tail(params: &Value, log_paths: &[String]) -> Option<Value> {
+    if log_paths.is_empty() {
+        return None;
+    }
+    let registry = execution_registry_root()?;
+    let repo = params["arguments"]["repo"].as_str()?;
+    for path in log_paths {
+        if log_path_is_allowed(&registry, path) {
+            if let Some(tail) = read_log_tail(repo, path) {
+                return Some(tail);
+            }
+        }
+    }
+    None
+}
+
+fn execution_registry_root() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".local/state")))?;
+    Some(state.join("makevn/executions"))
+}
+
+fn log_path_is_allowed(registry: &Path, path: &str) -> bool {
+    if path.contains("..") {
+        return false;
+    }
+    if Path::new(path).is_absolute() {
+        return Path::new(path).starts_with(registry);
+    }
+    true
+}
+
+fn read_log_tail(repo: &str, path: &str) -> Option<Value> {
+    // Repo-relative receipts must resolve inside the repo: try the repo join first so an
+    // unrelated file at the same relative path under the server's working directory
+    // cannot shadow the log. Absolute receipts are registry-validated by the caller.
+    let content = (repo.is_empty() || Path::new(path).is_absolute())
+        .then(|| std::fs::read_to_string(path).ok())
+        .flatten()
+        .or_else(|| std::fs::read_to_string(Path::new(repo).join(path)).ok())?;
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let excerpt: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| is_failure_log_line(line))
+        .collect();
+    if excerpt.is_empty() {
+        let start = lines.len().saturating_sub(LOG_TAIL_FALLBACK_LINES);
+        return Some(json!({
+            "source": path,
+            "lines": &lines[start..],
+            "truncated": lines.len() > LOG_TAIL_FALLBACK_LINES,
+            "mode": "tail"
+        }));
+    }
+    let start = excerpt.len().saturating_sub(LOG_TAIL_LINES);
+    Some(json!({
+        "source": path,
+        "lines": &excerpt[start..],
+        "truncated": excerpt.len() > LOG_TAIL_LINES,
+        "mode": "excerpt"
+    }))
+}
+
+fn is_failure_log_line(line: &str) -> bool {
+    const PATTERNS: [&str; 9] = [
+        "BUILD FAILURE", "COMPILATION ERROR", "There are test failures",
+        "Failed tests:", "Tests run:", "Failures:", "Errors:", "Caused by:", "[ERROR]",
+    ];
+    PATTERNS.iter().any(|pattern| line.contains(pattern))
 }
 
 fn step_result(i: usize, tool: &str, output: &str, exit_code: i32, duration_ms: u128) -> Value {

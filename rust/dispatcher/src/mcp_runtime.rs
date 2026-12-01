@@ -376,6 +376,7 @@ impl McpSession {
         let mut result = mcp_server::standard_tool_result(&result, &params);
         suggest_execution_logs(&mut result, &record);
         add_identity(&mut result, &record);
+        attach_error_log_tail(&mut result, &record, &params);
         write_message(json!({"jsonrpc":"2.0", "id":id, "result":result}))
     }
 
@@ -537,6 +538,26 @@ fn suggest_execution_logs(result: &mut Value, record: &ExecutionRecord) {
     let next = &mut result["structuredContent"]["nextSuggestion"];
     let existing = next.as_str().unwrap_or_default();
     *next = json!(format!("{existing} Inspect captured logs with MCP execution_logs {args} or CLI makevn execution-logs {}.", record.execution_id));
+}
+
+// Failures carry a bounded excerpt of the first receipted log in the same response,
+// before the agent ever considers a second call.
+fn attach_error_log_tail(result: &mut Value, record: &ExecutionRecord, params: &Value) {
+    if record.state != "failed" && record.exit_code.unwrap_or(0) == 0 {
+        return;
+    }
+    let structured = result.get("structuredContent");
+    if structured
+        .and_then(|data| data.get("untrustedData"))
+        .and_then(|data| data.get("logTail"))
+        .is_some_and(|tail| !tail.is_null())
+    {
+        return;
+    }
+    if let Some(tail) = mcp_server::error_log_tail(params, &record.log_paths) {
+        result["structuredContent"]["untrustedData"]["logTail"] = tail;
+        mirror_content(result);
+    }
 }
 
 fn mirror_content(result: &mut Value) {
