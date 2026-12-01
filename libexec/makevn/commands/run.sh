@@ -83,14 +83,12 @@ makevn_app_health_url() {
   local maven_base_path="$2"
 
   makevn_load_config "${repo_root}"
+  if [[ -z "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
+    makevn_load_profile "${repo_root}"
+    MAKEVN_APP_HEALTH_URL="${MAKEVN_PROFILE_APP_HEALTH_URL:-}"
+  fi
   if [[ -n "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
     printf '%s\n' "${MAKEVN_APP_HEALTH_URL}"
-    return 0
-  fi
-
-  makevn_load_profile "${repo_root}"
-  if [[ -n "${MAKEVN_PROFILE_APP_HEALTH_URL:-}" ]]; then
-    printf '%s\n' "${MAKEVN_PROFILE_APP_HEALTH_URL}"
     return 0
   fi
 

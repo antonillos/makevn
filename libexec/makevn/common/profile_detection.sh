@@ -1099,9 +1099,15 @@ makevn_detect_app_context_path() {
   local maven_base_path="$1"
   local value=""
 
+  # Frameworks may put the context path under <framework>.server.*
+  # (their own config namespace); the standard server.servlet.context-path
+  # or server.context-path still wins when both are present.
   while IFS= read -r config_file; do
-    value="$(sed -nE 's/^[[:space:]]*(server\.servlet\.context-path|server\.context-path)[[:space:]]*[:=][[:space:]]*([^[:space:]#]+).*$/\2/p' "${config_file}" | head -n 1)"
+    value="$(sed -nE 's/^[[:space:]]*(server\.servlet\.context-path|server\.context-path|[A-Za-z][A-Za-z0-9_-]*\.server\.context-path)[[:space:]]*[:=][[:space:]]*([^[:space:]#]+).*$/\2/p' "${config_file}" | head -n 1)"
     [[ -n "${value}" ]] && printf '%s\n' "${value}" && return 0
+  done < <(makevn_app_config_files "${maven_base_path}")
+
+  while IFS= read -r config_file; do
     value="$(awk '
       /^[[:space:]]*server:[[:space:]]*$/ {
         in_server = 1

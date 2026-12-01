@@ -29,6 +29,10 @@ makevn_read_editable_default() {
 
   if command -v zsh >/dev/null 2>&1 && [[ -r /dev/tty && -w /dev/tty ]]; then
     if value="$(MAKEVN_READ_PROMPT="${prompt}" MAKEVN_READ_DEFAULT="${default_value}" zsh -fc '
+      # Without rc files zsh starts vared with an empty keymap where editing
+      # keys insert literally; emulate emacs bindings explicitly.
+      autoload -Uz zle 2>/dev/null
+      bindkey -e 2>/dev/null
       value="${MAKEVN_READ_DEFAULT}"
       vared -p "${MAKEVN_READ_PROMPT}" value < /dev/tty > /dev/tty
       print -r -- "${value}"
@@ -678,6 +682,18 @@ makevn_doctor_interactive_setup_status() {
     *ambiguous*) MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true ;;
   esac
   if [[ "${MAKEVN_DOCTOR_APP_HTTP}" == yes && -z "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
+    MAKEVN_DOCTOR_HEALTH_PENDING=true
+    MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
+  fi
+  # An app that karate-all can manage (runnable plus Karate tooling) always
+  # needs an explicit HTTP readiness decision, even when no HTTP server or
+  # probe path is detected declaratively: the prompt then confirms a
+  # suggested URL instead of skipping configuration silently. This mirrors
+  # how karate app profiles stay unresolved without an explicit choice.
+  if [[ "${MAKEVN_MCP_INSPECTION:-}" == 1 && "${MAKEVN_DOCTOR_APP_HTTP}" != yes &&
+        "${MAKEVN_DOCTOR_APP_RUNNABLE}" == yes &&
+        "${MAKEVN_DOCTOR_KARATE_TOOL_VERSIONS:-}" != unresolved &&
+        -z "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
     MAKEVN_DOCTOR_HEALTH_PENDING=true
     MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
   fi
