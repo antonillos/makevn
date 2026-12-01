@@ -101,11 +101,9 @@ makevn_load_config() {
   # shell-global set by an earlier in-process load has no export attribute
   # and must not shadow the config value.
   local caller_app_health_url=""
-  if [[ -n "${MAKEVN_APP_HEALTH_URL+x}" ]]; then
-    case "$(declare -p MAKEVN_APP_HEALTH_URL 2>/dev/null)" in
-      "declare -x"*) caller_app_health_url="${MAKEVN_APP_HEALTH_URL}" ;;
-    esac
-  fi
+  case "$(declare -p MAKEVN_APP_HEALTH_URL 2>/dev/null)" in
+    "declare -x"*) caller_app_health_url="${MAKEVN_APP_HEALTH_URL:-}" ;;
+  esac
   config_path="$(makevn_config_path "${repo_root}")"
 
   unset MAKEVN_JAVA_HOME MAKEVN_CODE_JAVA_HOME MAKEVN_KARATE_JAVA_HOME

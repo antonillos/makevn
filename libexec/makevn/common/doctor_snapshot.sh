@@ -681,19 +681,12 @@ makevn_doctor_interactive_setup_status() {
   case "${MAKEVN_DOCTOR_COMPOSE_FILE} ${MAKEVN_DOCTOR_E2E_COMPOSE_FILE}" in
     *ambiguous*) MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true ;;
   esac
-  if [[ "${MAKEVN_DOCTOR_APP_HTTP}" == yes && -z "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
-    MAKEVN_DOCTOR_HEALTH_PENDING=true
-    MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
-  fi
-  # An app that karate-all can manage (runnable plus Karate tooling) always
-  # needs an explicit HTTP readiness decision, even when no HTTP server or
-  # probe path is detected declaratively: the prompt then confirms a
-  # suggested URL instead of skipping configuration silently. This mirrors
-  # how karate app profiles stay unresolved without an explicit choice.
-  if [[ "${MAKEVN_MCP_INSPECTION:-}" == 1 && "${MAKEVN_DOCTOR_APP_HTTP}" != yes &&
-        "${MAKEVN_DOCTOR_APP_RUNNABLE}" == yes &&
-        "${MAKEVN_DOCTOR_KARATE_TOOL_VERSIONS:-}" != unresolved &&
-        -z "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
+  # MCP also asks when Karate needs a managed app and HTTP detection is silent.
+  if [[ -z "${MAKEVN_APP_HEALTH_URL:-}" &&
+        ( "${MAKEVN_DOCTOR_APP_HTTP}" == yes ||
+          ( "${MAKEVN_MCP_INSPECTION:-}" == 1 &&
+            "${MAKEVN_DOCTOR_APP_RUNNABLE}" == yes &&
+            "${MAKEVN_DOCTOR_KARATE_TOOL_VERSIONS:-}" != unresolved ) ) ]]; then
     MAKEVN_DOCTOR_HEALTH_PENDING=true
     MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
   fi
