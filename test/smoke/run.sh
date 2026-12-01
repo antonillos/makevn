@@ -5129,6 +5129,7 @@ main() {
   python3 "${ROOT_DIR}/test/smoke/docker_resources_pty_test.py" "${ROOT_DIR}/target/release/makevn"
   bash "${ROOT_DIR}/test/smoke/docker_resource_scope_test.sh"
   bash "${ROOT_DIR}/test/smoke/docker_service_recreate_test.sh"
+  python3 "${ROOT_DIR}/test/smoke/docker_worktree_config_test.py"
   bash "${ROOT_DIR}/test/smoke/docker_runtime_hint_test.sh"
   python3 "${ROOT_DIR}/test/smoke/docker_api_diagnostics_test.py"
   bash "${ROOT_DIR}/test/smoke/docker_api_diagnostics_test.sh"

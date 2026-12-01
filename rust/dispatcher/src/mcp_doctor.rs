@@ -34,6 +34,8 @@ pub(crate) fn answers_schema() -> Value {
     json!({"type": "object", "minProperties": 1, "additionalProperties": false,
         "properties": {
             "boot_compose": {"type": "string", "description": "Detected candidate, absolute existing file path, or none"}, "e2e_compose": {"type": "string", "description": "Detected candidate, absolute existing file path, or none"},
+            "compose_project_scope": {"type": "string", "enum": ["compose", "worktree"], "description": "Explicit checkout preference. Confirm with the user and save using the latest setup token, even when no setup question is pending."},
+            "kafka_bootstrap_servers": {"type": "string", "description": "Explicit host-side Kafka TCP preflight endpoints as comma-separated host:port. Empty disables the check. Confirm with the user before saving."},
             "local_containers": {"type": "boolean"}, "app_health_url": {"type": "string"},
             "karate_app_profiles": {"type": "string", "description": "Literal comma-separated Spring profiles, or @auto when offered by doctor"},
 
