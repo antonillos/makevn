@@ -48,13 +48,47 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
     ], result
     combined = discover(repo, "--tag", "@smoke")
     assert combined.returncode and "Unknown karate-test option: --list-tags" in combined.stderr, combined
+
+    # Changed-tag discovery against the comparison base: only the changed feature's
+    # tags come back, without Maven or Docker.
+    def changed_tags(*extra):
+        return subprocess.run(
+            ["bash", str(ROOT / "libexec/makevn/backend.sh"), "karate-test",
+             "--repo", str(repo), "--changed-tags", *extra],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run([*git, "config", "user.name", "Test"], check=True)
+    (repo / ".gitignore").write_text("target/\n")
+    (features / "untouched.feature").write_text(
+        "@untouched-tag\nFeature: Untouched\n", encoding="utf-8-sig")
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "baseline"], check=True)
+    subprocess.run([*git, "checkout", "-qb", "feature"], check=True)
+    (features / "login.feature").write_text(
+        "@changed-tag @smoke\nFeature: Login\n", encoding="utf-8-sig")
+    uncommitted = changed_tags()
+    assert uncommitted.returncode == 0, uncommitted
+    assert "@changed-tag" in uncommitted.stdout.splitlines(), uncommitted
+    assert "@untouched-tag" not in uncommitted.stdout.splitlines(), uncommitted
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "change login"], check=True)
+    committed = changed_tags()
+    assert committed.returncode == 0, committed
+    assert committed.stdout.splitlines() == ["@changed-tag", "@smoke"], committed
+    combined_changed = changed_tags("--tag", "@smoke")
+    assert combined_changed.returncode and "Unknown karate-test option: --changed-tags" in combined_changed.stderr, combined_changed
+
     (features / "many.feature").write_text(
         " ".join(f"@extra{i:03}" for i in range(105)) + "\nFeature: Many tags\n"
     )
     bounded = discover(repo)
     assert bounded.returncode == 0, bounded
     assert len(bounded.stdout.splitlines()) == 101, bounded
-    assert bounded.stdout.splitlines()[-1] == "Showing 100 of 111 Karate tags.", bounded
+    assert bounded.stdout.splitlines()[-1] == "Showing 100 of 109 Karate tags.", bounded
     if len(sys.argv) > 1:
         result = request(sys.argv[1], {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",

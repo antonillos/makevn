@@ -200,6 +200,7 @@ makevn karate-docker-down [--tail]
 makevn karate-docker-reset [--tail]
 makevn karate-test [--tag TAG] [-- EXTRA_MAVEN_ARGS...]
 makevn karate-test --list-tags
+makevn karate-test --changed-tags
 makevn karate-all [--tag TAG] [-- EXTRA_MAVEN_ARGS...]
 makevn run-app
 makevn run-app-bg
@@ -213,6 +214,13 @@ files in the detected Karate project. It runs without Maven, Docker, or an
 application. MCP exposes the same inventory through `karate_test` with
 `list-tags: true`. Use a matching tag for a targeted run or omit the filter to
 run the full suite.
+
+`karate-test --changed-tags` lists the tags defined in Karate features added,
+updated or renamed against the detected comparison base (including uncommitted
+features), the suggested scope for work scoped to a change. It runs without
+Maven, Docker, or an application; MCP exposes it through `karate_test` with
+`changed-tags: true`. When the base resolves to `HEAD` (no commits ahead), only
+uncommitted features count as changed.
 
 Use `makevn docker-up --recreate-service mock` for boot Compose or
 `makevn karate-docker-up --recreate-service mock` for Karate Compose to reload a
