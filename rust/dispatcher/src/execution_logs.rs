@@ -114,6 +114,49 @@ pub fn read(
     Ok(json!({"step":step,"streams":streams}))
 }
 
+pub(crate) fn failure_tail(store: &ExecutionStore, record: &ExecutionRecord) -> Option<Value> {
+    let directory = store.root.join(&record.execution_id);
+    let step = record
+        .log_paths
+        .iter()
+        .filter_map(|path| captured_step(path, &directory))
+        .max()
+        .unwrap_or_default();
+    let snapshot = read(store, record, &json!({"step": step, "tail": 40})).ok()?;
+    let streams = snapshot["streams"].as_array()?;
+    let entry = ["stderr", "maven", "stdout", "supervisor"]
+        .into_iter()
+        .find_map(|stream| {
+            streams.iter().find(|entry| entry["stream"] == stream && entry["readStatus"] == "ok")
+        })?;
+    let stream = entry["stream"].as_str()?;
+    let name = stream_name(u64::from(step), stream);
+    Some(json!({
+        "source": directory.join(name),
+        "lines": entry["lines"],
+        "truncated": entry["truncated"],
+        "mode": "tail"
+    }))
+}
+
+fn captured_step(path: &str, directory: &std::path::Path) -> Option<u32> {
+    std::path::Path::new(path)
+        .strip_prefix(directory)
+        .ok()?
+        .to_str()?
+        .strip_suffix(".stdout.log")?
+        .parse()
+        .ok()
+}
+
+fn stream_name(step: u64, stream: &str) -> String {
+    if stream == "supervisor" {
+        "supervisor.log".into()
+    } else {
+        format!("{step}.{stream}.log")
+    }
+}
+
 fn integer(args: &Value, name: &str, default: u64, min: u64, max: u64) -> Result<u64, String> {
     match args.get(name) {
         None => Ok(default),
@@ -221,11 +264,7 @@ impl PageQuery<'_> {
 
     fn read_stream(&self, directory: &File, index: usize) -> io::Result<StreamSnapshot> {
         let stream = STREAMS[index];
-        let name = if stream == "supervisor" {
-            "supervisor.log".into()
-        } else {
-            format!("{}.{stream}.log", self.step)
-        };
+        let name = stream_name(self.step, stream);
         let mut file = open_stream(directory, &name)?;
         let metadata = file.metadata()?;
         let identity = (metadata.dev(), metadata.ino());

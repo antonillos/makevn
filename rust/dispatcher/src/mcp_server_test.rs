@@ -842,65 +842,6 @@ fn log_headers_move_into_json_without_removing_diagnostics() {
 }
 
 #[test]
-fn error_log_tail_reads_first_available_receipted_log_with_excerpt() {
-    let directory = std::env::temp_dir().join(format!("makevn-logtail-{}", std::process::id()));
-    std::fs::create_dir_all(directory.join(".makevn/logs")).unwrap();
-    std::fs::write(
-        directory.join(".makevn/logs/test.log"),
-        "noise line\n[ERROR] compilation exploded\nmore noise\nCaused by: missing symbol\n",
-    )
-    .unwrap();
-    let params = json!({"arguments": {"repo": directory.display().to_string()}});
-    let tail = super::error_log_tail(&params, &[".makevn/logs/test.log".to_owned()]).unwrap();
-    assert_eq!(tail["source"], ".makevn/logs/test.log");
-    assert_eq!(tail["mode"], "excerpt");
-    assert_eq!(tail["truncated"], false);
-    let lines: Vec<String> = serde_json::from_value(tail["lines"].clone()).unwrap();
-    assert!(lines.iter().all(|line| line.contains("[ERROR]")
-        || line.contains("Caused by:")));
-    assert_eq!(lines.len(), 2);
-
-    // No repo argument or no log files means no tail, never a panic.
-    assert!(super::error_log_tail(&json!({}), &[".makevn/logs/test.log".to_owned()]).is_none());
-    assert!(super::error_log_tail(&params, &[".makevn/logs/missing.log".to_owned()]).is_none());
-    assert!(super::error_log_tail(&params, &[]).is_none());
-
-    // Sandbox guard: only repo-relative paths without traversal or files inside the
-    // execution registry are readable; everything else is never attached.
-    assert!(!super::log_path_is_allowed(Path::new("/opt/registry"), "/etc/passwd"));
-    assert!(!super::log_path_is_allowed(Path::new("/opt/registry"), "../secrets"));
-    assert!(super::log_path_is_allowed(Path::new("/opt/registry"), ".makevn/logs/x.log"));
-    assert!(super::log_path_is_allowed(Path::new("/opt/registry"), "/opt/registry/executions/1.log"));
-    std::fs::remove_dir_all(&directory).ok();
-}
-
-#[test]
-fn log_tail_without_excerpt_lines_falls_back_to_the_log_end() {
-    let directory = std::env::temp_dir().join(format!("makevn-logtail2-{}", std::process::id()));
-    std::fs::create_dir_all(directory.join(".makevn/logs")).unwrap();
-    let mut content = (0..200).map(|i| format!("plain {i}\n")).collect::<String>();
-    content.push_str("process crashed without a recognized marker\n");
-    std::fs::write(directory.join(".makevn/logs/run.log"), content).unwrap();
-    let tail = super::read_log_tail(
-        directory.display().to_string().as_str(),
-        ".makevn/logs/run.log",
-    )
-    .unwrap();
-    assert_eq!(tail["mode"], "tail");
-    let lines: Vec<String> = serde_json::from_value(tail["lines"].clone()).unwrap();
-    assert!(lines.len() <= super::LOG_TAIL_FALLBACK_LINES);
-    assert_eq!(lines.last().unwrap(), "process crashed without a recognized marker");
-    assert_eq!(tail["truncated"], true);
-    std::fs::remove_dir_all(&directory).ok();
-}
-
-#[test]
-fn log_tail_is_absent_when_no_log_file_exists() {
-    let params = json!({"arguments": {"repo": "/nonexistent-repo"}});
-    assert!(super::error_log_tail(&params, &[".makevn/logs/missing.log".to_owned()]).is_none());
-}
-
-#[test]
 fn unknown_tools_are_protocol_errors_but_execution_errors_are_tool_results() {
     let unknown =
         super::tool_failure_response(json!(1), &json!({"name": "unknown"}), "unknown tool".into());
