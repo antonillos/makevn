@@ -30,10 +30,10 @@ cmd_karate_test() {
   local -a extra_args=()
 
   shift
-  if [[ "$#" == 1 && "$1" == --list-tags ]]; then
+  if [[ "$#" == 1 && ( "$1" == --list-tags || "$1" == --changed-tags ) ]]; then
     karate_base_path="$(makevn_detect_karate_base_path "${repo_root}")" ||
       makevn_die "No Karate Maven project detected. Expected e2e/karate/pom.xml or karate/pom.xml."
-    python3 "${MAKEVN_LIBEXEC_DIR}/common/karate_tags.py" "${karate_base_path}"
+    python3 -B "${MAKEVN_LIBEXEC_DIR}/common/karate_tags.py" "${karate_base_path}" "$1" "${repo_root}"
     return
   fi
 
@@ -79,6 +79,24 @@ cmd_karate_test() {
   fi
 
   MAKEVN_COMPACT_OUTPUT=1 makevn_run_logged_in_context "${repo_root}" karate "${karate_base_path}" karate-test karate-test karate-test "${maven_args[@]}"
+}
+
+# Compare conventional reactor and local-repository JARs before starting Karate.
+makevn_report_snapshot_freshness() {
+  local repo_root="$1"
+  local maven_base_path="$2"
+  local karate_base_path=""
+  local report=""
+  local rc=0
+
+  karate_base_path="$(makevn_detect_karate_base_path "${repo_root}" || true)"
+  [[ -n "${karate_base_path}" ]] || return 0
+  report="$(python3 -B "${MAKEVN_LIBEXEC_DIR}/common/snapshot_freshness.py" \
+    "${karate_base_path}/pom.xml" "${maven_base_path}/pom.xml" --repo-root "${repo_root}" 2>/dev/null)" || rc=$?
+  # The helper exits 3 when it found stale snapshots; anything else (indeterminate,
+  # no python) stays silent.
+  [[ "${rc}" == 3 && -n "${report}" ]] || return 0
+  printf '%s\n%s\n' "$(makevn_warn '[warn] Missing or stale local SNAPSHOT JARs for Karate:')" "${report}"
 }
 
 # Record actual completion, not metadata transitions (which may repeat).
@@ -173,6 +191,7 @@ cmd_karate_all() {
 
   if [[ "${SKIP_PACKAGE:-false}" == "false" ]]; then
     makevn_run_karate_phase 3 cmd_package "${repo_root}"
+    makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
   else
     printf '%s\n' "$(makevn_dim "Skipping package step (SKIP_PACKAGE=true)")"
   fi
