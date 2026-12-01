@@ -17,7 +17,11 @@ preserves volumes; deleting E2E data requires an explicitly authorized
 `karate_docker_reset` operation.
 
 Use `karate_test` with `list-tags: true` (CLI `makevn karate-test --list-tags`)
-to inspect tags before an unfiltered run. For a single feature or scenario,
+to inspect tags before an unfiltered run. For change-scoped runs, get the
+affected tags first with `karate_test` and `changed-tags: true` (CLI
+`makevn karate-test --changed-tags`); they come from the Karate features
+changed against the comparison base, including uncommitted edits. For a single
+feature or scenario,
 verify its tag selects the requested scope and pass it explicitly. Omit the tag
 when the user explicitly requests the full suite. Ask before widening the run. See
 [reproducing one failure from CI](references/workflows.md#reproducing-one-failure-from-ci).
