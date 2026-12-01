@@ -48,7 +48,10 @@ MAKEVN_VERIFY_CHANGES_SRC_FILES=src/main/java/example/Owner.java
 MAKEVN_VERIFY_CHANGES_PARENT_SPEC=HEAD
 makevn_effective_java_home() { printf '/fixture/jdk\n'; }
 makevn_die() { printf '%s\n' "$*" >&2; return 1; }
-python3() { printf '%s\n' "${PREPARED_PLAN}"; }
+python3() {
+  cat >/dev/null
+  printf '%s\n' "${PREPARED_PLAN}"
+}
 PREPARED_PLAN="${MAKEVN_VERIFY_CHANGES_FOCUSED_PLAN}"
 makevn_validate_prepared_impact "${tmp}"
 PREPARED_PLAN=$'.\t*'

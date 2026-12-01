@@ -125,7 +125,8 @@ if [[ "${COMMAND}" == "doctor" && "${FORMAT:-text}" == "json" ]]; then
   # Doctor capability reporting uses the same plugin detectors as Maven commands.
   # shellcheck source=/dev/null
   source "${SCRIPT_DIR}/commands/maven.sh"
-  for arg in "${FORWARD_ARGS[@]}"; do
+  # bash 3.2 cannot expand an empty array under set -u.
+  for arg in ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"}; do
     [[ "${arg}" != --reset-config ]] || makevn_die "doctor --reset-config requires interactive CLI doctor, not JSON output."
   done
   makevn_collect_doctor_snapshot "${REPO_ROOT}"
@@ -135,7 +136,7 @@ fi
 
 CLI_ARGS+=("${REPO_ROOT}" "${COMMAND}")
 if [[ ${#FORWARD_ARGS[@]} -gt 0 ]]; then
-  CLI_ARGS+=("${FORWARD_ARGS[@]}")
+  CLI_ARGS+=(${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"})
 fi
 
 exec "${CLI_SCRIPT}" "${CLI_ARGS[@]}"
