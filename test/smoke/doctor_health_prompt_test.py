@@ -39,7 +39,9 @@ try:
                 if found >= 0:
                     # Readline must enter editing mode and install its prefilled
                     # value before Ctrl-U is sent (otherwise canonical input
-                    # consumes Ctrl-U before Readline sees it).
+                    # consumes Ctrl-U before Readline sees it). Ctrl-U clears
+                    # both a GNU readline (bash) line and, with the emacs keymap
+                    # MakeVN installs before vared, a zsh ZLE line.
                     time.sleep(0.15)
                     payload = b"\x15" + response.encode() if response else b""
                     os.write(fd, payload + b"\n")

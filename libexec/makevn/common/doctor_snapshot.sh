@@ -29,6 +29,10 @@ makevn_read_editable_default() {
 
   if command -v zsh >/dev/null 2>&1 && [[ -r /dev/tty && -w /dev/tty ]]; then
     if value="$(MAKEVN_READ_PROMPT="${prompt}" MAKEVN_READ_DEFAULT="${default_value}" zsh -fc '
+      # Without rc files zsh starts vared with an empty keymap where editing
+      # keys insert literally; emulate emacs bindings explicitly.
+      autoload -Uz zle 2>/dev/null
+      bindkey -e 2>/dev/null
       value="${MAKEVN_READ_DEFAULT}"
       vared -p "${MAKEVN_READ_PROMPT}" value < /dev/tty > /dev/tty
       print -r -- "${value}"
@@ -677,7 +681,12 @@ makevn_doctor_interactive_setup_status() {
   case "${MAKEVN_DOCTOR_COMPOSE_FILE} ${MAKEVN_DOCTOR_E2E_COMPOSE_FILE}" in
     *ambiguous*) MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true ;;
   esac
-  if [[ "${MAKEVN_DOCTOR_APP_HTTP}" == yes && -z "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
+  # MCP also asks when Karate needs a managed app and HTTP detection is silent.
+  if [[ -z "${MAKEVN_APP_HEALTH_URL:-}" &&
+        ( "${MAKEVN_DOCTOR_APP_HTTP}" == yes ||
+          ( "${MAKEVN_MCP_INSPECTION:-}" == 1 &&
+            "${MAKEVN_DOCTOR_APP_RUNNABLE}" == yes &&
+            "${MAKEVN_DOCTOR_KARATE_TOOL_VERSIONS:-}" != unresolved ) ) ]]; then
     MAKEVN_DOCTOR_HEALTH_PENDING=true
     MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
   fi

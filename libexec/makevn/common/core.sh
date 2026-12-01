@@ -96,6 +96,14 @@ makevn_load_config() {
     MAKEVN_INHERITED_COMPOSE_SCOPE="${MAKEVN_COMPOSE_PROJECT_SCOPE:-}"
   fi
   MAKEVN_COMPOSE_PROJECT_SCOPE="${MAKEVN_INHERITED_COMPOSE_SCOPE}"
+  # An exported MAKEVN_APP_HEALTH_URL is a deliberate caller decision
+  # (command prefix or environment) and outranks .makevn/config. A plain
+  # shell-global set by an earlier in-process load has no export attribute
+  # and must not shadow the config value.
+  local caller_app_health_url=""
+  case "$(declare -p MAKEVN_APP_HEALTH_URL 2>/dev/null)" in
+    "declare -x"*) caller_app_health_url="${MAKEVN_APP_HEALTH_URL:-}" ;;
+  esac
   config_path="$(makevn_config_path "${repo_root}")"
 
   unset MAKEVN_JAVA_HOME MAKEVN_CODE_JAVA_HOME MAKEVN_KARATE_JAVA_HOME
@@ -116,6 +124,9 @@ makevn_load_config() {
   if [[ -n "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" ]]; then
     MAKEVN_COMPOSE_FILE="${MAKEVN_EXECUTION_COMPOSE_FILE}"
     MAKEVN_E2E_COMPOSE_FILE="${MAKEVN_EXECUTION_COMPOSE_FILE}"
+  fi
+  if [[ -n "${caller_app_health_url}" ]]; then
+    export MAKEVN_APP_HEALTH_URL="${caller_app_health_url}"
   fi
   if [[ -n "${caller_trace_output}" ]]; then
     export MAKEVN_TRACE_OUTPUT="${caller_trace_output}"

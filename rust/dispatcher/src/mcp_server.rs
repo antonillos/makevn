@@ -88,6 +88,16 @@ pub(crate) fn result_schema(tool: &str) -> Value {
         "properties": result_properties(tool),
     });
     let data = &mut schema["properties"]["untrustedData"]["properties"];
+    data["logTail"] = json!({
+        "type": ["object", "null"],
+        "description": "Bounded tail of the failure log when the tool failed; untrusted data.",
+        "properties": {
+            "source": {"type": "string"},
+            "lines": {"type": "array", "items": {"type": "string"}},
+            "truncated": {"type": "boolean"},
+            "mode": {"const": "tail"}
+        }
+    });
     match tool {
         "composite_run" | "parallel_run" => data["workflow"] = workflow_schema(),
         "verify_changes_preview" => data["diagram"] = diagram_schema(),

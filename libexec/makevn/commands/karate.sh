@@ -151,7 +151,7 @@ cmd_karate_all() {
 
   makevn_load_config "${repo_root}"
   health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
-  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Run doctor in this repository and confirm the local HTTP health URL. In MCP, answer app_health_url with doctor_configure. The confirmed URL is saved as MAKEVN_APP_HEALTH_URL."
+  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Confirm the local HTTP health URL with interactive 'makevn doctor', answer app_health_url with doctor_configure in MCP, or export MAKEVN_APP_HEALTH_URL=<url> (an exported value outranks .makevn/config)."
   health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
   makevn_validate_app_health_timeout "${health_timeout}"
 
