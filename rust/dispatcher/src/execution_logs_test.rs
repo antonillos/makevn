@@ -32,6 +32,13 @@ fn failure_tail_prefers_latest_captured_step_and_ignores_external_receipts() {
     assert_eq!(tail["source"], json!(stderr));
     assert_eq!(tail["lines"], json!(["latest failure"]));
     assert_eq!(tail["truncated"], true);
+
+    let succeeded = ExecutionRecord {
+        state: "succeeded".into(),
+        exit_code: Some(0),
+        ..record
+    };
+    assert!(failure_tail(&store, &succeeded).is_none());
     fs::remove_dir_all(&store.root).unwrap();
 }
 

@@ -375,10 +375,8 @@ impl McpSession {
         }
         let mut result = mcp_server::standard_tool_result(&result, &params);
         suggest_execution_logs(&mut result, &record);
-        if record.state == "failed" {
-            if let Some(tail) = crate::execution_logs::failure_tail(&self.store, &record) {
-                result["structuredContent"]["untrustedData"]["logTail"] = tail;
-            }
+        if let Some(tail) = crate::execution_logs::failure_tail(&self.store, &record) {
+            result["structuredContent"]["untrustedData"]["logTail"] = tail;
         }
         add_identity(&mut result, &record);
         write_message(json!({"jsonrpc":"2.0", "id":id, "result":result}))

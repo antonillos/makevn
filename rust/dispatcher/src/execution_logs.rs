@@ -115,6 +115,9 @@ pub fn read(
 }
 
 pub(crate) fn failure_tail(store: &ExecutionStore, record: &ExecutionRecord) -> Option<Value> {
+    if record.state != "failed" {
+        return None;
+    }
     let directory = store.root.join(&record.execution_id);
     let step = record
         .log_paths
