@@ -2,17 +2,19 @@
 
 Compares SNAPSHOT dependencies of a consumer POM (for example an e2e Karate module
 run after the reactor package) against artifacts just produced by the reactor.
-A missing or older resolved snapshot means the consumer will test against
-outdated classes.
+A missing or older local JAR is a diagnostic hint for conventional artifacts.
 
 Reads POM files and build output listings; never executes repository code.
 
 Exit codes: 0 nothing stale, 3 stale snapshots found, 4 analysis incomplete.
 """
-import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from test_impact import maven_flag_tokens
+from test_inventory import local_repository
 
 STALE = 3
 INDETERMINATE = 4
@@ -26,20 +28,23 @@ def parse(path):
 
 
 def root_properties(root):
-    return {node.tag: (node.text or "").strip()
-            for node in (root.find("properties") or [])}
+    return {node.tag: (node.text or "").strip() for node in root.findall("./properties/*")}
 
 
 def resolve_property(value, properties):
     if value is None:
         return None
-    while "${" in value and "}" in value:
+    for _ in range(16):
+        if "${" not in value:
+            return value
+        if "}" not in value or len(value) > 4096:
+            return None
         key = value[value.index("${") + 2:value.index("}")]
         replacement = properties.get(key)
         if replacement is None:
             return None
         value = value.replace("${" + key + "}", replacement)
-    return value
+    return None
 
 
 def coordinates(pom_path):
@@ -50,20 +55,25 @@ def coordinates(pom_path):
     artifact = root.findtext("artifactId")
     version = (root.findtext("version")
                or (parent is not None and parent.findtext("version")))
-    return group, artifact, version
+    properties = root_properties(root)
+    return tuple(resolve_property(value, properties) for value in (group, artifact, version))
 
 
 def dependency_gavs(pom_path):
-    """GA -> resolved literal version for dependencies with an explicit version."""
+    """Declared unclassified JAR dependencies with an explicit version."""
     root = parse(pom_path)
     properties = root_properties(root)
-    gavs = {}
-    for dependency in root.iter("dependency"):
+    gavs = set()
+    for dependency in root.findall("./dependencies/dependency"):
+        if (dependency.findtext("type", "jar").strip() != "jar"
+                or dependency.find("classifier") is not None
+                or dependency.findtext("scope", "").strip() in {"system", "import"}):
+            continue
         group = resolve_property(dependency.findtext("groupId"), properties)
         artifact = resolve_property(dependency.findtext("artifactId"), properties)
         version = resolve_property(dependency.findtext("version"), properties)
         if group and artifact and version:
-            gavs[(group, artifact)] = version
+            gavs.add((group, artifact, version))
     return gavs
 
 
@@ -93,47 +103,21 @@ def module_directories(base):
     return directories
 
 
+def valid_coordinate(value):
+    return value and ".." not in value and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", value)
+
+
 def reactor_snapshot_outputs(reactor_pom):
-    """GA -> newest build-output mtime for every SNAPSHOT module in the reactor."""
+    """Match only conventional main JARs with the same full coordinates."""
     outputs = {}
     for module in module_directories(Path(reactor_pom).parent):
         group, artifact, version = coordinates(module / "pom.xml")
-        if not (group and artifact and version and version.endswith("-SNAPSHOT")):
+        if not all(map(valid_coordinate, (group, artifact, version))) or not version.endswith("-SNAPSHOT"):
             continue
-        mtime = newest_output_mtime(module / "target")
-        if mtime is not None:
-            outputs[(group, artifact)] = (version, mtime)
+        jar = module / "target" / f"{artifact}-{version}.jar"
+        if jar.is_file():
+            outputs[(group, artifact, version)] = jar.stat().st_mtime
     return outputs
-
-
-def newest_output_mtime(target):
-    """Newest modification time across target and its classes directories."""
-    if target.is_file():
-        return target.stat().st_mtime
-    newest = None
-    for name in ("classes",):
-        candidates = [target / name, target / f"{name}.jar"]
-        for candidate in candidates:
-            if candidate.is_file():
-                candidate_mtime = candidate.stat().st_mtime
-            elif candidate.is_dir():
-                candidate_mtime = newest_mtime(candidate)
-            else:
-                continue
-            newest = max(newest or 0, candidate_mtime)
-    if not (target / "classes").exists() and target.is_dir():
-        newest = max(newest or 0, newest_mtime(target))
-    return newest
-
-
-def newest_mtime(directory):
-    newest = 0
-    for path in directory.rglob("*"):
-        try:
-            newest = max(newest, path.stat().st_mtime)
-        except OSError:
-            continue
-    return newest
 
 
 def resolved_snapshot_path(group, artifact, version, local_repo):
@@ -145,13 +129,12 @@ def stale_snapshots(consumer_pom, reactor_pom, local_repo):
     """List stale entries: resolved snapshot missing or older than the reactor output."""
     reactor = reactor_snapshot_outputs(reactor_pom)
     stale = []
-    for (group, artifact), version in dependency_gavs(consumer_pom).items():
+    for group, artifact, version in sorted(dependency_gavs(consumer_pom)):
         if not version.endswith("-SNAPSHOT"):
             continue
-        reactor_entry = reactor.get((group, artifact))
-        if reactor_entry is None:
+        reactor_mtime = reactor.get((group, artifact, version))
+        if reactor_mtime is None:
             continue
-        reactor_version, reactor_mtime = reactor_entry
         resolved = resolved_snapshot_path(group, artifact, version, local_repo)
         resolved_mtime = resolved.stat().st_mtime if resolved.is_file() else None
         if resolved_mtime is None or resolved_mtime < reactor_mtime:
@@ -160,7 +143,7 @@ def stale_snapshots(consumer_pom, reactor_pom, local_repo):
                 "version": version,
                 "resolved": str(resolved),
                 "resolved_mtime": resolved_mtime,
-                "reactor_version": reactor_version,
+
                 "reactor_mtime": reactor_mtime,
             })
     return stale
@@ -168,13 +151,21 @@ def stale_snapshots(consumer_pom, reactor_pom, local_repo):
 
 def main():
     if len(sys.argv) < 3:
-        sys.exit(f"usage: {sys.argv[0]} CONSUMER_POM REACTOR_POM [LOCAL_REPO]")
+        sys.exit(f"usage: {sys.argv[0]} CONSUMER_POM REACTOR_POM [LOCAL_REPO | --repo-root ROOT]")
     consumer_pom = Path(sys.argv[1])
     reactor_pom = Path(sys.argv[2])
-    local_repo = sys.argv[3] if len(sys.argv) > 3 else os.path.expanduser("~/.m2/repository")
     try:
+        args = sys.argv[3:]
+        if len(args) == 2 and args[0] == "--repo-root":
+            for directory in {Path(args[1]), consumer_pom.parent, reactor_pom.parent}:
+                if any("maven.repo.local" in flag or flag.startswith(
+                    ("-s", "-gs", "--settings", "--global-settings")
+                ) for flag in maven_flag_tokens(directory)):
+                    raise ValueError("custom Maven settings or local repository flags")
+            args = []
+        local_repo = args[0] if args else local_repository()
         stale = stale_snapshots(consumer_pom, reactor_pom, local_repo)
-    except (OSError, ET.ParseError) as exc:
+    except (OSError, ValueError, ET.ParseError) as exc:
         print(f"Could not analyze snapshot freshness: {exc}", file=sys.stderr)
         sys.exit(INDETERMINATE)
     for entry in stale:

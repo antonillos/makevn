@@ -17,6 +17,11 @@ def coordinates(root):
 def cached_parent(expected):
     if not all(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', value) and '..' not in value for value in expected):
         raise ValueError('unresolved test-inventory parent coordinates')
+    group, artifact, version = expected
+    return local_repository() / group.replace('.', '/') / artifact / version / (artifact + '-' + version + '.pom')
+
+
+def local_repository():
     repository = Path.home() / '.m2/repository'
     settings = Path(os.environ.get('MAVEN_CONFIG', str(Path.home() / '.m2'))) / 'settings.xml'
     if settings.is_file():
@@ -26,8 +31,7 @@ def cached_parent(expected):
             if '${' in location or not Path(location).is_absolute():
                 raise ValueError('unresolved test-inventory local repository')
             repository = Path(location)
-    group, artifact, version = expected
-    return repository / group.replace('.', '/') / artifact / version / (artifact + '-' + version + '.pom')
+    return repository
 
 
 def model_records(base, owner):

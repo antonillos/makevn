@@ -216,11 +216,17 @@ application. MCP exposes the same inventory through `karate_test` with
 run the full suite.
 
 `karate-test --changed-tags` lists the tags defined in Karate features added,
-updated or renamed against the detected comparison base (including uncommitted
-features), the suggested scope for work scoped to a change. It runs without
-Maven, Docker, or an application; MCP exposes it through `karate_test` with
-`changed-tags: true`. When the base resolves to `HEAD` (no commits ahead), only
-uncommitted features count as changed.
+updated or renamed since the detected merge base, including staged edits,
+unstaged edits and untracked features that Git does not ignore. Use the result
+to find candidate tags and verify their scope before running tests. It runs
+without Maven, Docker or an application. MCP exposes it through `karate_test`
+with `changed-tags: true`. When the comparison base is `HEAD`, only uncommitted
+features count as changed.
+
+After packaging, `karate-all` can warn about a missing or older local Maven
+JAR for a directly declared SNAPSHOT dependency with the same coordinates as a
+conventional reactor output. This timestamp check is advisory. Custom Maven
+settings flags or local repository overrides can make the check unavailable.
 
 Use `makevn docker-up --recreate-service mock` for boot Compose or
 `makevn karate-docker-up --recreate-service mock` for Karate Compose to reload a

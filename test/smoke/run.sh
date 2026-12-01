@@ -5138,6 +5138,7 @@ main() {
   bash "${ROOT_DIR}/test/smoke/karate_readiness_test.sh"
   MAKEVN_INSTALL_ROOT="${ROOT_DIR}" python3 "${ROOT_DIR}/test/smoke/karate_tags_test.py" "${ROOT_DIR}/target/release/makevn-mcp"
   bash "${ROOT_DIR}/test/smoke/karate_phase_records_test.sh"
+  bash "${ROOT_DIR}/test/smoke/snapshot_freshness_test.sh"
   python3 "${ROOT_DIR}/test/smoke/karate_profiles_test.py"
   bash "${ROOT_DIR}/test/smoke/karate_profiles_test.sh"
   bash "${ROOT_DIR}/test/smoke/karate_profiles_doctor_test.sh"

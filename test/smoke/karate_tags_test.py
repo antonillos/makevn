@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
             capture_output=True, text=True, timeout=30,
         )
 
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "develop", str(repo)], check=True)
     git = ["git", "-C", str(repo)]
     subprocess.run([*git, "config", "user.email", "test@example.invalid"], check=True)
     subprocess.run([*git, "config", "user.name", "Test"], check=True)
@@ -74,6 +74,17 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
     assert uncommitted.returncode == 0, uncommitted
     assert "@changed-tag" in uncommitted.stdout.splitlines(), uncommitted
     assert "@untouched-tag" not in uncommitted.stdout.splitlines(), uncommitted
+    staged_file = features / "staged café.feature"
+    staged_file.write_text("@staged\nFeature: Staged\n")
+    subprocess.run([*git, "add", str(staged_file)], check=True)
+    untracked_file = features / "untracked.feature"
+    untracked_file.write_text("@untracked\nFeature: Untracked\n")
+    changed = changed_tags()
+    assert changed.returncode == 0, changed
+    assert changed.stdout.splitlines() == ["@changed-tag", "@smoke", "@staged", "@untracked"], changed
+    subprocess.run([*git, "rm", "--cached", str(staged_file)], check=True)
+    staged_file.unlink()
+    untracked_file.unlink()
     subprocess.run([*git, "add", "-A"], check=True)
     subprocess.run([*git, "commit", "-qm", "change login"], check=True)
     committed = changed_tags()
@@ -101,3 +112,14 @@ with tempfile.TemporaryDirectory(prefix="makevn-karate-tags-") as temporary:
         output = result["structuredContent"]["untrustedData"]["output"]
         inventory = [line for line in output.splitlines() if line.startswith(("@", "Showing "))]
         assert inventory == bounded.stdout.splitlines(), result
+        result = request(sys.argv[1], {
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "karate_test",
+                "arguments": {"repo": str(repo), "changed-tags": True},
+            },
+        })["result"]
+        assert not result["isError"], result
+        output = result["structuredContent"]["untrustedData"]["output"]
+        assert "@changed-tag" in output.splitlines(), result
+        assert "@untouched-tag" not in output.splitlines(), result

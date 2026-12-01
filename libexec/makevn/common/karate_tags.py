@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from changes_base import detect, resolve
+
 
 OUTPUT_LIMIT = 100
 
@@ -42,62 +44,49 @@ def list_tags(root):
     return sorted(tags)
 
 
-def changed_feature_paths(repo_root, karate_root, comparison_base):
-    """Feature files added, updated or renamed against the comparison base."""
-    git = ["git", "-C", str(repo_root)]
+def git_paths(repo, *args):
     result = subprocess.run(
-        [*git, "diff", "--name-only", "--diff-filter=ACMR",
-         f"{comparison_base}..HEAD", "--", "*.feature"],
-        capture_output=True, text=True)
-    if result.returncode != 0:
-        sys.exit(f"Could not diff changed Karate features against {comparison_base}: {result.stderr.strip()}")
-    relative = [line for line in result.stdout.splitlines() if line.endswith(".feature")]
-    # Uncommitted work counts as changed too.
-    result = subprocess.run(
-        [*git, "diff", "--name-only", "--diff-filter=ACMR", "--", "*.feature"],
-        capture_output=True, text=True)
-    if result.returncode != 0:
-        sys.exit(f"Could not diff uncommitted Karate features: {result.stderr.strip()}")
-    relative.extend(line for line in result.stdout.splitlines() if line.endswith(".feature"))
-    karate_prefix = os.path.relpath(karate_root, repo_root).replace(os.sep, "/") + "/"
-    features = set()
-    for path in relative:
-        normalized = path.replace("\\", "/")
-        if normalized.startswith(karate_prefix):
-            features.add(Path(repo_root, normalized))
-    return sorted(features)
+        ["git", "-C", str(repo), "--literal-pathspecs", *args], capture_output=True, check=True
+    )
+    return {Path(os.fsdecode(path)) for path in result.stdout.split(b"\0") if path}
 
 
-def changed_tags(repo_root, karate_root, comparison_base):
+def changed_tags(repo, root):
+    reference = detect(repo).removesuffix("...HEAD")
+    _, base = resolve(repo, reference)
+    scope = root.relative_to(repo)
+    paths = git_paths(repo, "diff", "--name-only", "-z", "--diff-filter=ACMR", base, "--", str(scope))
+    paths |= git_paths(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", str(scope))
     tags = set()
-    for path in changed_feature_paths(repo_root, karate_root, comparison_base):
-        if path.is_file() and not path.is_symlink():
-            tags.update(feature_tags(path))
+    for path in paths:
+        relative = path.relative_to(scope)
+        if path.suffix != ".feature" or any(
+            part == "target" or part.startswith(".") for part in relative.parts[:-1]
+        ):
+            continue
+        feature = repo / path
+        if not feature.is_symlink() and feature.is_file():
+            tags.update(feature_tags(feature))
     return sorted(tags)
 
 
 def main():
-    if len(sys.argv) < 2:
-        sys.exit(f"usage: {sys.argv[0]} KARATE_ROOT [--changed REPO_ROOT BASE]")
     root = Path(sys.argv[1])
-    if len(sys.argv) >= 4 and sys.argv[2] == "--changed":
-        tags = changed_tags(Path(sys.argv[3]), root, sys.argv[4])
-        if not tags:
-            print("No Karate tags in features changed against the comparison base.")
-        for tag in tags[:OUTPUT_LIMIT]:
-            print(tag)
-        if len(tags) > OUTPUT_LIMIT:
-            print(f"Showing {OUTPUT_LIMIT} of {len(tags)} changed Karate tags.")
-        return
-    tags = list_tags(root)
+    changed = len(sys.argv) > 2 and sys.argv[2] == "--changed-tags"
+    tags = changed_tags(Path(sys.argv[3]), root) if changed else list_tags(root)
     if not tags:
-        print("No literal Karate tags found.")
+        print("No Karate tags in features changed against the comparison base."
+              if changed else "No literal Karate tags found.")
     for tag in tags[:OUTPUT_LIMIT]:
         print(tag)
     if len(tags) > OUTPUT_LIMIT:
-        print(f"Showing {OUTPUT_LIMIT} of {len(tags)} Karate tags.")
+        kind = "changed Karate" if changed else "Karate"
+        print(f"Showing {OUTPUT_LIMIT} of {len(tags)} {kind} tags.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Could not read Karate feature tags: {exc}")
 

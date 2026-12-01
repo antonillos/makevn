@@ -12,9 +12,9 @@ fail() {
 work_root="$(mktemp -d "${TMPDIR:-/tmp}/makevn-snapshot-XXXXXX")"
 trap 'rm -rf "${work_root}"' EXIT
 
-# Reactor with one SNAPSHOT module producing a compiled class.
+# Reactor with one SNAPSHOT module producing a main JAR.
 reactor="${work_root}/code"
-mkdir -p "${reactor}/product-events/target/classes"
+mkdir -p "${reactor}/product-events/target"
 cat > "${reactor}/pom.xml" <<'EOF'
 <?xml version="1.0"?>
 <project>
@@ -37,7 +37,7 @@ cat > "${reactor}/product-events/pom.xml" <<'EOF'
   <version>0.54.0-SNAPSHOT</version>
 </project>
 EOF
-printf 'public class V11 {}\n' > "${reactor}/product-events/target/classes/V11.class"
+touch "${reactor}/product-events/target/product-events-0.54.0-SNAPSHOT.jar"
 
 # Local repository cache holding an older snapshot of that module.
 local_repo="${work_root}/m2"
@@ -84,6 +84,20 @@ report="$(python3 -B "${ROOT_DIR}/libexec/makevn/common/snapshot_freshness.py" \
   "${karate}/pom.xml" "${reactor}/pom.xml" "${local_repo}")" && rc=0 || rc=$?
 [[ "${rc}" == 3 ]] || fail "expected missing-snapshot exit 3, got ${rc}"
 [[ "${report}" == *missing* ]] || fail "expected missing marker, got: ${report}"
+
+# Another version and cyclic properties cannot match the built artifact.
+cat > "${karate}/pom.xml" <<'EOF'
+<project>
+  <properties><loop>${loop}</loop></properties>
+  <dependencies>
+    <dependency><groupId>example</groupId><artifactId>product-events</artifactId><version>9.0-SNAPSHOT</version></dependency>
+    <dependency><groupId>example</groupId><artifactId>product-events</artifactId><version>${loop}</version></dependency>
+  </dependencies>
+</project>
+EOF
+python3 -B "${ROOT_DIR}/libexec/makevn/common/snapshot_freshness.py" \
+  "${karate}/pom.xml" "${reactor}/pom.xml" "${local_repo}" >/dev/null \
+  || fail "different versions and cyclic properties must not be reported"
 
 # Non-SNAPSHOT versions and unrelated dependencies are ignored.
 cat > "${karate}/pom.xml" <<'EOF'
@@ -135,14 +149,17 @@ cat > "${karate_all}/e2e/karate/pom.xml" <<'EOF'
   </dependencies>
 </project>
 EOF
-mkdir -p "${karate_all}/code/product-events/target/classes"
-printf 'public class V11 {}\n' > "${karate_all}/code/product-events/target/classes/V11.class"
+mkdir -p "${karate_all}/code/product-events/target"
+touch "${karate_all}/code/product-events/target/product-events-0.54.0-SNAPSHOT.jar"
 mkdir -p "${karate_all}/.makevn"
 printf 'MAKEVN_USE_MVND=false\n' > "${karate_all}/.makevn/config"
 # Emulate the real dispatch context: a fresh bash -e process in which cmd_karate_all
 # is invoked bare exactly like cli.sh's case branch. If the warn path aborts the
 # function, the process exits nonzero and the warning never prints.
-bash -e -c "
+mkdir -p "${work_root}/maven-config"
+printf '<settings><localRepository>%s</localRepository></settings>\n' "${local_repo}" \
+  > "${work_root}/maven-config/settings.xml"
+MAVEN_CONFIG="${work_root}/maven-config" MAVEN_ARGS= MAVEN_OPTS= bash -e -c "
   cd '${ROOT_DIR}'
   source libexec/makevn/common.sh
   source libexec/makevn/commands/run.sh
@@ -160,7 +177,7 @@ bash -e -c "
   cmd_karate_test() { :; }
   cmd_karate_all '${karate_all}'
 " > "${work_root}/out.log" 2>&1 || fail "karate-all aborted under errexit"
-[[ "$(grep -c 'stale local SNAPSHOT' "${work_root}/out.log")" -ge 1 ]] \
+[[ "$(< "${work_root}/out.log")" == *'Missing or stale local SNAPSHOT JARs for Karate'* ]] \
   || fail "karate-all must warn on a stale snapshot"
 
 echo "Snapshot freshness tests passed"
