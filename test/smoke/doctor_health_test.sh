@@ -78,6 +78,11 @@ EOF
 
   [[ "${output}" == *"Detected app health URL: http://localhost:18080/sample/actuator/health"* ]] \
     || fail "doctor should honor a framework-namespaced context path: ${output}"
+
+  printf 'acme.server.context-path=/fallback\nserver.servlet.context-path=/primary\n' >> "${repo}/boot/src/main/resources/application.properties"
+  output="$(${CLI} --repo "${repo}" doctor)"
+  [[ "${output}" == *"Detected app health URL: http://localhost:18080/primary/actuator/health"* ]] \
+    || fail "standard context path must take precedence: ${output}"
 }
 
 test_doctor_managed_and_test_dependencies_do_not_require_http_health() {
@@ -329,8 +334,11 @@ test_doctor_env_health_url_overrides_config() (
   local repo="${TMP_ROOT}/doctor-health-env-override"
   doctor_health_fixture "${repo}"
   makevn_update_config_app_health_url "${repo}" 'http://localhost:18080/from-config/health'
-  MAKEVN_APP_HEALTH_URL='http://localhost:18080/from-env/health' makevn_load_config "${repo}"
+  export MAKEVN_APP_HEALTH_URL='http://localhost:18080/from-env/health'
+  makevn_load_config "${repo}"
+  makevn_load_config "${repo}"
   [[ "${MAKEVN_APP_HEALTH_URL}" == 'http://localhost:18080/from-env/health' ]] || fail 'exported MAKEVN_APP_HEALTH_URL must outrank .makevn/config'
+  unset MAKEVN_APP_HEALTH_URL
   makevn_load_config "${repo}"
   [[ "${MAKEVN_APP_HEALTH_URL}" == 'http://localhost:18080/from-config/health' ]] || fail 'config value must survive without the exported override'
 )

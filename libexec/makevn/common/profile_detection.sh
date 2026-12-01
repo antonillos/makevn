@@ -1097,38 +1097,43 @@ makevn_detect_app_port() {
 
 makevn_detect_app_context_path() {
   local maven_base_path="$1"
-  local value=""
+  local value="" config_file="" namespaced=""
 
   # Frameworks may put the context path under <framework>.server.*
   # (their own config namespace); the standard server.servlet.context-path
   # or server.context-path still wins when both are present.
   while IFS= read -r config_file; do
-    value="$(sed -nE 's/^[[:space:]]*(server\.servlet\.context-path|server\.context-path|[A-Za-z][A-Za-z0-9_-]*\.server\.context-path)[[:space:]]*[:=][[:space:]]*([^[:space:]#]+).*$/\2/p' "${config_file}" | head -n 1)"
+    value="$(sed -nE 's/^[[:space:]]*(server\.servlet\.context-path|server\.context-path)[[:space:]]*[:=][[:space:]]*([^[:space:]#]+).*$/\2/p' "${config_file}" | head -n 1)"
     [[ -n "${value}" ]] && printf '%s\n' "${value}" && return 0
+    if [[ -z "${namespaced}" ]]; then
+      namespaced="$(sed -nE 's/^[[:space:]]*[A-Za-z][A-Za-z0-9_-]*\.server\.context-path[[:space:]]*[:=][[:space:]]*([^[:space:]#]+).*$/\1/p' "${config_file}" | head -n 1)"
+    fi
   done < <(makevn_app_config_files "${maven_base_path}")
 
-  while IFS= read -r config_file; do
-    value="$(awk '
-      /^[[:space:]]*server:[[:space:]]*$/ {
-        in_server = 1
-        server_indent = match($0, /[^ ]/) - 1
-        next
-      }
-      in_server {
-        current_indent = match($0, /[^ ]/) - 1
-        if ($0 !~ /^[[:space:]]*$/ && current_indent <= server_indent) {
-          in_server = 0
+  local nested
+  for nested in 0 1; do
+    while IFS= read -r config_file; do
+      value="$(awk -v nested="${nested}" '
+        /^[[:space:]]*server:[[:space:]]*$/ {
+          in_server = (nested == ($0 ~ /^[[:space:]]/))
+          server_indent = match($0, /[^ ]/) - 1
+          next
         }
-        if ($0 ~ /^[[:space:]]*context-path:[[:space:]]*[^[:space:]#]+/) {
-          print
-          exit
+        in_server {
+          current_indent = match($0, /[^ ]/) - 1
+          if ($0 !~ /^[[:space:]]*$/ && current_indent <= server_indent) {
+            in_server = 0
+          }
+          if (in_server && $0 ~ /^[[:space:]]*context-path:[[:space:]]*[^[:space:]#]+/) {
+            print
+            exit
+          }
         }
-      }
-    ' "${config_file}" | sed -nE 's/^[[:space:]]*context-path:[[:space:]]*([^[:space:]#]+).*$/\1/p')"
-    [[ -n "${value}" ]] && printf '%s\n' "${value}" && return 0
-  done < <(makevn_app_config_files "${maven_base_path}")
-
-  printf '\n'
+      ' "${config_file}" | sed -nE 's/^[[:space:]]*context-path:[[:space:]]*([^[:space:]#]+).*$/\1/p')"
+      [[ -n "${value}" ]] && printf '%s\n' "${value}" && return 0
+    done < <(makevn_app_config_files "${maven_base_path}")
+  done
+  printf '%s\n' "${namespaced}"
 }
 
 makevn_detect_app_health_path() {

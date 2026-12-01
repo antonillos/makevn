@@ -128,7 +128,7 @@ makevn_load_config() {
     MAKEVN_E2E_COMPOSE_FILE="${MAKEVN_EXECUTION_COMPOSE_FILE}"
   fi
   if [[ -n "${caller_app_health_url}" ]]; then
-    MAKEVN_APP_HEALTH_URL="${caller_app_health_url}"
+    export MAKEVN_APP_HEALTH_URL="${caller_app_health_url}"
   fi
   if [[ -n "${caller_trace_output}" ]]; then
     export MAKEVN_TRACE_OUTPUT="${caller_trace_output}"
