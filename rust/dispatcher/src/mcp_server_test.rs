@@ -8,6 +8,36 @@ use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
+fn successful_release_results_advertise_and_attach_preview_evidence() {
+    let name = "release_prepare_dry_run";
+    let schema = super::result_schema(name);
+    let properties = &schema["properties"]["untrustedData"]["properties"];
+    assert_eq!(properties["releasePreview"]["type"], "object");
+    let output = "Preview ready\nRelease preview summary: {\"tag\":\"1.0\"}\n";
+    for (tool, exit_code, output, includes_summary) in [
+        (name, 0, output, true),
+        (name, 1, output, false),
+        (name, 0, "Release preview summary: null\n", false),
+        ("compile", 0, output, false),
+    ] {
+        let result = super::ToolCallResult {
+            output: output.to_owned(), exit_code, duration_ms: 0,
+            doctor_snapshot: None, next_suggestion: None, test_failures: None,
+        };
+        let response = super::standard_tool_result(&result, &json!({"name": tool}));
+        let body = &response["structuredContent"];
+        let data = &body["untrustedData"];
+        if includes_summary {
+            assert_eq!(data["releasePreview"], json!({"tag": "1.0"}));
+            assert_eq!(data["output"], "Preview ready");
+            assert!(body["nextSuggestion"].as_str().unwrap().contains("releasePreview"));
+        } else {
+            assert!(data.get("releasePreview").is_none());
+        }
+    }
+}
+
+#[test]
 fn mixed_compose_approval_requires_a_valid_scoped_down_call() {
     let suggestion = r#"Only after approval, call docker_down with arguments {"repo":"/worktree","owned-only":true}. Next"#;
     let approval = super::docker_down_approval(suggestion).unwrap();

@@ -236,13 +236,18 @@ readiness commands require an actual selected file and cannot use `none`.
 To change a saved selection, use interactive `makevn doctor --reset-config`
 (which resets other preferences too), then answer setup again. Reset is CLI-only.
 
-## Native secrets for Maven settings
+## Local release preview
 
-For trusted projects whose release preparation reads `SCM_TOKEN` directly, use
-`makevn release-prepare-dry-run --use-scm-token` or set `use-scm-token: true` on
-MCP `release_prepare_dry_run`. This resolves `SCM_TOKEN` through the same local
-sources even when Maven settings do not reference it. Maven receives the value
-in its environment and MakeVN redacts it from captured output.
+Use `makevn release-prepare-dry-run` or MCP `release_prepare_dry_run` with a
+Git checkout whose tracked files match HEAD. MakeVN creates a private checkout
+of committed files, uses Maven's standard release strategy with local Git and
+prints the checkout path. Keep that directory to inspect Maven's preview files
+and logs, then remove it when finished. Project preparation and completion
+goals still come from the POM. Custom release-strategy phases are excluded.
+The preview does not require `SCM_TOKEN`. Dependency repositories can still
+require their normal Maven credentials.
+
+## Native secrets for Maven settings
 
 MakeVN resolves `${env.NAME}` references in Maven user and installation settings
 immediately before invoking Maven. It first looks in the native store for service

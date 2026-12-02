@@ -254,7 +254,7 @@ def run_secret_lookup(command):
 
 def run(arguments):
     environment = os.environ.copy()
-    use_scm_token = environment.pop("MAKEVN_RELEASE_USE_SCM_TOKEN", "") == "true"
+    local_release_preview = environment.pop("MAKEVN_LOCAL_RELEASE_DRY_RUN", "") == "1"
     # Existing env assignments belong to the child and take precedence over the store.
     offset = 1 if arguments and arguments[0] == "env" else 0
     while offset and offset < len(arguments) and "=" in arguments[offset]:
@@ -262,11 +262,16 @@ def run(arguments):
         environment[name] = value
         offset += 1
     command = arguments[offset:]
+    if local_release_preview:
+        environment = {name: value for name, value in environment.items()
+                       if name != "SCM_TOKEN" and not name.startswith("GIT_")}
+        environment["GIT_ALLOW_PROTOCOL"] = "file"
     if not command or Path(command[0]).name not in {"mvn", "mvnw"}:
-        os.execvpe(arguments[0], arguments, environment)
+        launch = command if local_release_preview and command else arguments
+        os.execvpe(launch[0], launch, environment)
     names = references(settings_paths(command, Path.cwd(), environment))
-    if use_scm_token and "release:prepare" in command and "SCM_TOKEN" not in names:
-        names.append("SCM_TOKEN")
+    if local_release_preview:
+        names = [name for name in names if name != "SCM_TOKEN" and not name.startswith("GIT_")]
     missing = []
     for name in names:
         value = lookup_user_account(name)

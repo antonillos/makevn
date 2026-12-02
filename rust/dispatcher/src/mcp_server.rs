@@ -76,6 +76,12 @@ fn result_properties(tool: &str) -> Value {
             properties["mvnd"] = json!({"type": "object"});
         }
         "test_impact_preview" => properties["graph"] = json!({"type": "object"}),
+        "release_prepare_dry_run" => {
+            properties["untrustedData"]["properties"]["releasePreview"] = json!({
+                "type": "object",
+                "description": "Successful local release simulation evidence, including planned versions and tag, observed goals, generated preview POMs and tracked POMs without previews."
+            });
+        }
         _ => {}
     }
     properties
@@ -258,8 +264,26 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
         structured["approvalRequest"] = request;
     }
     attach_doctor_snapshot(&mut structured, tool, result);
+    attach_release_preview(&mut structured, tool, failed, &output);
     json!({"content": [{"type": "text", "text": structured.to_string()}],
         "structuredContent": structured, "isError": failed})
+}
+
+fn attach_release_preview(result: &mut Value, tool: &str, failed: bool, output: &str) {
+    if tool != "release_prepare_dry_run" || failed {
+        return;
+    }
+    const PREFIX: &str = "Release preview summary: ";
+    let Some((line, summary)) = output.lines().rev()
+        .filter_map(|line| line.strip_prefix(PREFIX).map(|payload| (line, payload)))
+        .find_map(|(line, payload)| serde_json::from_str::<Map<String, Value>>(payload).ok().map(|value| (line, value)))
+    else {
+        return;
+    };
+    let data = &mut result["untrustedData"];
+    data["releasePreview"] = Value::Object(summary);
+    data["output"] = json!(output.replacen(line, "", 1).trim_end());
+    result["nextSuggestion"] = json!("Report the observed release preview from untrustedData.releasePreview. Consult logs only when a specific detail needs investigation.");
 }
 
 fn attach_docker_diagnosis(structured: &mut Value, tool: &str, output: &str, failed: bool) {
@@ -687,7 +711,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "test_compile", description: "Compile Maven tests.", command: &["test-compile"], options: &[COMMON_REPO] },
     ToolSpec { name: "compile_tests", description: "Compile Maven tests.", command: &["compile-tests"], options: &[COMMON_REPO] },
     ToolSpec { name: "validate", description: "Validate the Maven project model.", command: &["validate"], options: &[COMMON_REPO, COMPACT] },
-    ToolSpec { name: "release_prepare_dry_run", description: "Simulate Maven release preparation in batch mode with default versions and tag. Maven can run preparation goals and write preview files.", command: &["release-prepare-dry-run"], options: &[COMMON_REPO, ToolOption { name: "use-scm-token", ty: "boolean", description: "Resolve SCM_TOKEN locally from the native secret store or environment. Enable only for a trusted project that requires it.", required: false }, COMPACT] },
+    ToolSpec { name: "release_prepare_dry_run", description: "Preview Maven release preparation from committed Git HEAD in an isolated checkout with the standard release strategy and local Git. Returns the checkout path for preview files and logs.", command: &["release-prepare-dry-run"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "package", description: "Compile and package without running tests.", command: &["package"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "build", description: "Full Maven build (compile, test, package).", command: &["build"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "clean", description: "Clean Maven build output; first archive manifest-owned legacy focused JaCoCo HTML while preserving XML, CSV and snapshot evidence. For diagnosed stale generated-source compilation failures, set clean-generated-contract-targets=true, then retry the original test or verification without fast. If cleanup fails, inspect untrustedData and logPaths before retrying; do not move the cleanup flag to test or verification tools.", command: &["clean"], options: &[COMMON_REPO, CLEAN_GENERATED_CONTRACT_TARGETS, COMPACT] },
@@ -1516,7 +1540,7 @@ fn push_maven_properties(cmd_args: &mut Vec<String>, value: &Value) -> Result<()
 
 fn push_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) -> Result<(), String> {
     match name {
-        "diagram" | "explain" | "apply" | "use-scm-token" | "clean-generated-contract-targets" | "dry-run" | "fast" | "mvnd" | "force" | "verbose" | "isolated" | "record-test-impact" | "defer-global-coverage" | "changed-tests" => {
+        "diagram" | "explain" | "apply" | "clean-generated-contract-targets" | "dry-run" | "fast" | "mvnd" | "force" | "verbose" | "isolated" | "record-test-impact" | "defer-global-coverage" | "changed-tests" => {
             push_boolean_option(cmd_args, name, value)
         }
         "focused" => push_focused_option(cmd_args, value)?,

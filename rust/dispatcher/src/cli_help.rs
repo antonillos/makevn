@@ -22,7 +22,7 @@ pub(super) fn command_help(
         "test-compile" => maven_command_help("test-compile", "Compile project tests.", false),
         "compile-tests" => maven_command_help("compile-tests", "Compile project tests.", false),
         "validate" => maven_command_help("validate", "Validate the Maven project model.", false),
-        "release-prepare-dry-run" => Some(("makevn [--repo PATH] [--compact] release-prepare-dry-run [--use-scm-token]", "Simulate Maven release preparation in batch mode.", &[])),
+        "release-prepare-dry-run" => Some(("makevn [--repo PATH] [--compact] release-prepare-dry-run", "Simulate Maven release preparation in an isolated Git checkout.", &[])),
         "package" => maven_command_help("package", "Package the project without running tests.", false),
         "build" => maven_command_help("build", "Run the full Maven build.", false),
         "clean" => maven_command_help("clean", "Archive manifest-owned legacy focused JaCoCo HTML and clean Maven build output.", true),
