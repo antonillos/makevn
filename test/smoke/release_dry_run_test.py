@@ -88,6 +88,40 @@ class ReleaseDryRunTest(unittest.TestCase):
         self.assertEqual(release.git(checkout, "rev-parse", "HEAD"), release.git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual((self.base / "pom.xml").read_text(), POM)
 
+    def test_summary_lists_actual_previews_and_observed_release_goals(self):
+        karate = self.repo / "e2e/karate"
+        karate.mkdir(parents=True)
+        (karate / "pom.xml").write_text("<project><version>1.0-SNAPSHOT</version></project>")
+        release.git(self.repo, "add", "e2e/karate/pom.xml")
+        release.git(self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Add Karate POM")
+        checkout = release.prepare_checkout(self.repo, self.base)
+        self.addCleanup(shutil.rmtree, checkout.parent)
+        base = checkout / "code"
+        (base / "pom.xml.tag").write_text("<project><version>1.0</version></project>")
+        (base / "pom.xml.next").write_text("<project><version>1.1-SNAPSHOT</version></project>")
+        log = checkout / ".makevn/logs/release-prepare-dry-run.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(
+            "[INFO] 10/17 prepare:run-preparation-goals dry-run\n"
+            "[INFO] Executing goals 'validate'...\n"
+            "[INFO] 12/17 prepare:scm-tag dry-run\n"
+            "[INFO]   with label 'project-1.0'\n"
+            "[INFO] 15/17 prepare:run-completion-goals dry-run\n"
+            "[INFO] Executing goals 'versions:set scm:add'...\n"
+        )
+
+        summary = release.summarize_preview(checkout, base)
+
+        self.assertEqual(summary["tag"], "project-1.0")
+        self.assertEqual(summary["releaseVersion"], "1.0")
+        self.assertEqual(summary["developmentVersion"], "1.1-SNAPSHOT")
+        self.assertEqual(summary["preparationGoals"], "validate")
+        self.assertEqual(summary["completionGoals"], "versions:set scm:add")
+        self.assertEqual(summary["previews"][0]["release"]["path"], "code/pom.xml.tag")
+        self.assertEqual(summary["pomsWithoutPreviews"],
+                         [{"pom": "e2e/karate/pom.xml", "version": "1.0-SNAPSHOT"}])
+
     def test_refuses_to_preview_a_different_revision_from_the_working_tree(self):
         (self.base / "pom.xml").write_text(POM + "\n")
         with self.assertRaisesRegex(ValueError, "Commit tracked changes"):

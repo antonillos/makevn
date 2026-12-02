@@ -101,6 +101,10 @@ pub(crate) fn result_schema(tool: &str) -> Value {
     match tool {
         "composite_run" | "parallel_run" => data["workflow"] = workflow_schema(),
         "verify_changes_preview" => data["diagram"] = diagram_schema(),
+        "release_prepare_dry_run" => data["releasePreview"] = json!({
+            "type": "object",
+            "description": "Successful local release simulation evidence, including planned versions and tag, observed goals, generated preview POMs and tracked POMs without previews."
+        }),
         "docker_logs" => data["dockerLogs"] = docker_logs_schema(),
         _ => {}
     }
@@ -258,8 +262,26 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
         structured["approvalRequest"] = request;
     }
     attach_doctor_snapshot(&mut structured, tool, result);
+    if tool == "release_prepare_dry_run" && !failed {
+        attach_release_preview(&mut structured["untrustedData"], &output);
+        if structured["untrustedData"]["releasePreview"].is_object() {
+            structured["nextSuggestion"] = json!("Report the observed release preview from untrustedData.releasePreview. Consult logs only when a specific detail needs investigation.");
+        }
+    }
     json!({"content": [{"type": "text", "text": structured.to_string()}],
         "structuredContent": structured, "isError": failed})
+}
+
+fn attach_release_preview(data: &mut Value, output: &str) {
+    const PREFIX: &str = "Release preview summary: ";
+    let Some((line, summary)) = output.lines().rev()
+        .filter_map(|line| line.strip_prefix(PREFIX).map(|payload| (line, payload)))
+        .find_map(|(line, payload)| serde_json::from_str::<Value>(payload).ok().map(|value| (line, value)))
+    else {
+        return;
+    };
+    data["releasePreview"] = summary;
+    data["output"] = json!(output.replacen(line, "", 1).trim_end());
 }
 
 fn attach_docker_diagnosis(structured: &mut Value, tool: &str, output: &str, failed: bool) {

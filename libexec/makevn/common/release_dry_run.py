@@ -1,6 +1,8 @@
 """Create a private Git checkout for a local Maven release preview."""
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -123,7 +125,77 @@ def prepare_checkout(repo, maven_base):
     return checkout
 
 
+def pom_version(pom):
+    if pom.is_symlink() or not pom.is_file():
+        return None
+    try:
+        project = ET.parse(pom).getroot()
+        return project.findtext("{*}version") or project.findtext("{*}parent/{*}version")
+    except (OSError, ET.ParseError):
+        return None
+
+
+def preview_artifacts(checkout):
+    artifacts, without_previews = [], []
+    for path in git(checkout, "ls-files", "-z", "--", "pom.xml", "*/pom.xml").split("\0"):
+        source = checkout / path
+        if not path or not source.resolve().is_relative_to(checkout):
+            continue
+        entry = {"pom": path}
+        for key, suffix in (("release", ".tag"), ("development", ".next")):
+            preview = source.with_name(source.name + suffix)
+            if preview.is_file() and not preview.is_symlink():
+                entry[key] = {"path": path + suffix, "version": pom_version(preview)}
+        if len(entry) > 1:
+            artifacts.append(entry)
+        else:
+            without_previews.append({"pom": path, "version": pom_version(source)})
+    return artifacts, without_previews
+
+
+def preview_from_log(log):
+    evidence = {"tag": None, "preparationGoals": None, "completionGoals": None}
+    phase = None
+    ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            line = ansi.sub("", raw).strip()
+            if re.match(r"^\[INFO\]\s+\d+/\d+ prepare:", line):
+                phase = line.split("prepare:", 1)[1].split()[0]
+            match = re.fullmatch(r"\[INFO\]\s+Executing goals '(.+)'\.\.\.", line)
+            if match and phase in ("run-preparation-goals", "run-completion-goals"):
+                key = "preparationGoals" if phase == "run-preparation-goals" else "completionGoals"
+                evidence[key] = match[1]
+            match = re.fullmatch(r"\[INFO\]\s+with label '(.+)'", line)
+            if match and phase == "scm-tag":
+                evidence["tag"] = match[1]
+    return evidence
+
+
+def summarize_preview(checkout, maven_base):
+    artifacts, without_previews = preview_artifacts(checkout)
+    root = maven_base / "pom.xml"
+    log = checkout / ".makevn/logs/release-prepare-dry-run.log"
+    return {
+        "checkout": str(checkout),
+        "logPath": str(log),
+        "strategy": "default",
+        "customStrategyPhasesIncluded": False,
+        "releaseVersion": pom_version(root.with_name("pom.xml.tag")),
+        "developmentVersion": pom_version(root.with_name("pom.xml.next")),
+        "previews": artifacts,
+        "pomsWithoutPreviews": without_previews,
+        **preview_from_log(log),
+    }
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "summary":
+        try:
+            print("Release preview summary: " + json.dumps(summarize_preview(Path(sys.argv[2]), Path(sys.argv[3]))))
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"Release preview summary unavailable: {error}", file=sys.stderr)
+        sys.exit(0)
     try:
         print(prepare_checkout(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()))
     except (OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:

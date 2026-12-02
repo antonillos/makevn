@@ -69,7 +69,8 @@ cmd_release_prepare_dry_run() {
   maven_executable="$(makevn_maven_executable "${checkout}" "${preview_base}")" || return $?
   MAKEVN_LOCAL_RELEASE_DRY_RUN=1 makevn_run_logged_in_context "${checkout}" code "${preview_base}" \
     release-prepare-dry-run release-prepare-dry-run release-prepare-dry-run \
-    "${maven_executable}" -f "${preview_base}/pom.xml" release:prepare --batch-mode -Dresume=false -DdryRun=true -DpushChanges=false
+    "${maven_executable}" -f "${preview_base}/pom.xml" release:prepare --batch-mode -Dresume=false -DdryRun=true -DpushChanges=false || return $?
+  python3 "${MAKEVN_LIBEXEC_DIR}/common/release_dry_run.py" summary "${checkout}" "${preview_base}"
 }
 
 cmd_package() {
