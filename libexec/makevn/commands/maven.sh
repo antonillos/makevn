@@ -60,8 +60,13 @@ cmd_validate() {
 cmd_release_prepare_dry_run() {
   local repo_root="$1"
   shift
-  [[ $# -eq 0 ]] || makevn_die "Usage: makevn release-prepare-dry-run"
-  makevn_run_maven_goal "${repo_root}" release:prepare release-prepare-dry-run "" --batch-mode -Dresume=false -DdryRun=true
+  local use_scm_token=false
+  if [[ "${1:-}" == "--use-scm-token" ]]; then
+    use_scm_token=true
+    shift
+  fi
+  [[ $# -eq 0 ]] || makevn_die "Usage: makevn release-prepare-dry-run [--use-scm-token]"
+  MAKEVN_RELEASE_USE_SCM_TOKEN="${use_scm_token}" makevn_run_maven_goal "${repo_root}" release:prepare release-prepare-dry-run "" --batch-mode -Dresume=false -DdryRun=true
 }
 
 cmd_package() {

@@ -687,8 +687,10 @@ fn validate_command(
             validate_maven_passthrough_args(command, trailing_args)?;
             Ok(CommandValidation::Valid)
         }
-        "release-prepare-dry-run" if trailing_args.is_empty() => Ok(CommandValidation::Valid),
-        "release-prepare-dry-run" => Err(format!("Usage: makevn {}", Lossy(command))),
+        "release-prepare-dry-run" if trailing_args.is_empty() || trailing_args == ["--use-scm-token"] => {
+            Ok(CommandValidation::Valid)
+        }
+        "release-prepare-dry-run" => Err(format!("Usage: makevn {} [--use-scm-token]", Lossy(command))),
         "help" | "init" | "refresh" | "uninstall" | "test" | "coverage" | "coverage-changes" | "jacoco-inspect"
         | "crap" | "crap-changes" | "docker-up" | "docker-down" | "docker-reset" | "docker-ps" | "docker-stats" | "docker-logs"
         | "docker-ps-required" | "karate-docker-up" | "karate-docker-down" | "karate-docker-reset" | "run-app"
