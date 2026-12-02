@@ -1,0 +1,28 @@
+libexec/makevn/backend.sh
+  h_b22ae856ec9caf 128-129,139
+libexec/makevn/commands/karate.sh
+  h_b22ae856ec9caf 154
+libexec/makevn/commands/run.sh
+  h_b22ae856ec9caf 86-89
+libexec/makevn/common/core.sh
+  h_b22ae856ec9caf 99-108,130-132
+libexec/makevn/common/doctor_snapshot.sh
+  h_b22ae856ec9caf 32-35,688-699
+libexec/makevn/common/profile_detection.sh
+  h_b22ae856ec9caf 1102-1104,1106,1108-1110
+test/smoke/doctor_health_prompt_test.py
+  h_b22ae856ec9caf 42-44
+test/smoke/doctor_health_test.sh
+  h_b22ae856ec9caf 25,55-82,172-174,327-337,351-352,362
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "68dd4c7d77f1416a9f7ea42bd3eae8bf7f44ac3f",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
