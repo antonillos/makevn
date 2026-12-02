@@ -1,0 +1,30 @@
+docs/cli-contract.md
+  h_b22ae856ec9caf 203,218-224
+libexec/makevn/commands/karate.sh
+  h_b22ae856ec9caf 39-46,92-117,213
+libexec/makevn/common/karate_tags.py
+  h_b22ae856ec9caf 4,45-92,99-103
+libexec/makevn/common/snapshot_freshness.py
+  h_b22ae856ec9caf 1-191
+rust/dispatcher/src/cli_help.rs
+  h_b22ae856ec9caf 56
+rust/dispatcher/src/mcp_server.rs
+  h_b22ae856ec9caf 712,1536
+skills/makevn-karate/SKILL.md
+  h_b22ae856ec9caf 20-24
+test/smoke/karate_tags_test.py
+  h_b22ae856ec9caf 51-84,91
+test/smoke/snapshot_freshness_test.sh
+  h_b22ae856ec9caf 1-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "992c7d3f759c9629fd8fe64684d652a786a21689",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
