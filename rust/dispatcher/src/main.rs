@@ -687,6 +687,8 @@ fn validate_command(
             validate_maven_passthrough_args(command, trailing_args)?;
             Ok(CommandValidation::Valid)
         }
+        "release-prepare-dry-run" if trailing_args.is_empty() => Ok(CommandValidation::Valid),
+        "release-prepare-dry-run" => Err(format!("Usage: makevn {}", Lossy(command))),
         "help" | "init" | "refresh" | "uninstall" | "test" | "coverage" | "coverage-changes" | "jacoco-inspect"
         | "crap" | "crap-changes" | "docker-up" | "docker-down" | "docker-reset" | "docker-ps" | "docker-stats" | "docker-logs"
         | "docker-ps-required" | "karate-docker-up" | "karate-docker-down" | "karate-docker-reset" | "run-app"
@@ -879,6 +881,7 @@ fn is_top_level_command(arg: &OsString) -> bool {
             | "test-compile"
             | "compile-tests"
             | "validate"
+            | "release-prepare-dry-run"
             | "package"
             | "clean"
             | "build"
@@ -1024,6 +1027,7 @@ fn command_supports_frontend_loader(command: &OsString) -> bool {
             | "test-compile"
             | "compile-tests"
             | "validate"
+            | "release-prepare-dry-run"
             | "package"
             | "build"
             | "clean"
