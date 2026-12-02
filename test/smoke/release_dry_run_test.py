@@ -122,6 +122,36 @@ class ReleaseDryRunTest(unittest.TestCase):
         self.assertEqual(summary["pomsWithoutPreviews"],
                          [{"pom": "e2e/karate/pom.xml", "version": "1.0-SNAPSHOT"}])
 
+    def test_release_invocation_passes_profile_flags_before_safety_flags(self):
+        state = self.repo / ".makevn"
+        state.mkdir()
+        (state / "profile.env").write_text(
+            "MAKEVN_PROFILE_MAVEN_CLI_FLAGS='-nsu -Prelease-checks'\n"
+            "MAKEVN_PROFILE_MAVEN_PROP_FLAGS='-Dproject.flag=required -DdryRun=false'\n"
+        )
+        backend = SCRIPT.parent.parent
+        command = r"""
+source "$1/common.sh"
+source "$1/commands/maven.sh"
+makevn_run_logged_in_context() {
+  local preview="$1"
+  printf 'argument:%s\n' "${@:7}"
+  mkdir -p "$preview/.makevn/logs"
+  : > "$preview/.makevn/logs/release-prepare-dry-run.log"
+}
+cmd_release_prepare_dry_run "$2"
+"""
+        result = subprocess.run(["bash", "-c", command, "test", str(backend), str(self.repo)],
+                                capture_output=True, text=True, check=True)
+        preview = next(line.split(": ", 1)[1] for line in result.stdout.splitlines()
+                       if line.startswith("Isolated release preview and logs: "))
+        self.addCleanup(shutil.rmtree, Path(preview).parent)
+        arguments = [line.partition(":")[2] for line in result.stdout.splitlines()
+                     if line.startswith("argument:")]
+        self.assertEqual(arguments[1:5], ["-nsu", "-Prelease-checks", "-Dproject.flag=required", "-DdryRun=false"])
+        self.assertEqual(arguments[5:8], ["-f", str(Path(preview) / "code/pom.xml"), "release:prepare"])
+        self.assertEqual(arguments[-4:], ["--batch-mode", "-Dresume=false", "-DdryRun=true", "-DpushChanges=false"])
+
     def test_refuses_to_preview_a_different_revision_from_the_working_tree(self):
         (self.base / "pom.xml").write_text(POM + "\n")
         with self.assertRaisesRegex(ValueError, "Commit tracked changes"):
