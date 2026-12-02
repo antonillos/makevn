@@ -687,6 +687,8 @@ fn validate_command(
             validate_maven_passthrough_args(command, trailing_args)?;
             Ok(CommandValidation::Valid)
         }
+        "release-prepare-dry-run" if trailing_args.is_empty() => Ok(CommandValidation::Valid),
+        "release-prepare-dry-run" => Err(format!("Usage: makevn {}", Lossy(command))),
         "help" | "init" | "refresh" | "uninstall" | "test" | "coverage" | "coverage-changes" | "jacoco-inspect"
         | "crap" | "crap-changes" | "docker-up" | "docker-down" | "docker-reset" | "docker-ps" | "docker-stats" | "docker-logs"
         | "docker-ps-required" | "karate-docker-up" | "karate-docker-down" | "karate-docker-reset" | "run-app"
@@ -765,6 +767,7 @@ fn command_local_option_takes_value(command: &OsString, arg: &OsString) -> bool 
             arg.to_string_lossy().as_ref()
         ),
         ("karate-test" | "karate-all", "--tag")
+            | ("karate-all", "--app-timezone")
             | ("test-impact-preview", "--focus" | "--depth" | "--limit")
             | ("verify" | "verify-it" | "verify-it-coverage", "--compose-file")
             | ("verify-changes-preview" | "verify-changes", "--base")
@@ -878,6 +881,7 @@ fn is_top_level_command(arg: &OsString) -> bool {
             | "test-compile"
             | "compile-tests"
             | "validate"
+            | "release-prepare-dry-run"
             | "package"
             | "clean"
             | "build"
@@ -935,6 +939,7 @@ fn command_option_takes_value(arg: &OsString) -> bool {
             | "--compose-file"
             | "--module"
             | "--service"
+            | "--recreate-service"
             | "--since"
             | "--contains"
     )
@@ -1022,6 +1027,7 @@ fn command_supports_frontend_loader(command: &OsString) -> bool {
             | "test-compile"
             | "compile-tests"
             | "validate"
+            | "release-prepare-dry-run"
             | "package"
             | "build"
             | "clean"

@@ -29,6 +29,10 @@ makevn_read_editable_default() {
 
   if command -v zsh >/dev/null 2>&1 && [[ -r /dev/tty && -w /dev/tty ]]; then
     if value="$(MAKEVN_READ_PROMPT="${prompt}" MAKEVN_READ_DEFAULT="${default_value}" zsh -fc '
+      # Without rc files zsh starts vared with an empty keymap where editing
+      # keys insert literally; emulate emacs bindings explicitly.
+      autoload -Uz zle 2>/dev/null
+      bindkey -e 2>/dev/null
       value="${MAKEVN_READ_DEFAULT}"
       vared -p "${MAKEVN_READ_PROMPT}" value < /dev/tty > /dev/tty
       print -r -- "${value}"
@@ -626,8 +630,10 @@ makevn_collect_doctor_snapshot() {
     MAKEVN_DOCTOR_SUGGESTED_NOTE="Application HTTP readiness is not configured. Configure MAKEVN_APP_HEALTH_URL by answering app_health_url through MCP doctor_configure or interactive makevn doctor after initialization. karate-all requires this URL."
   fi
   MAKEVN_DOCTOR_BIND_MOUNTS='{"status":"unavailable","checks":[]}'
+  MAKEVN_DOCTOR_E2E_COMPOSE='{"status":"unavailable","checks":[]}'
   if command -v python3 >/dev/null 2>&1; then
     MAKEVN_DOCTOR_BIND_MOUNTS="$(python3 "${MAKEVN_LIBEXEC_DIR}/docker/bind_mounts.py" doctor "${repo_root}" "${compose_file}" "$(makevn_boot_compose_override_file_path "${repo_root}" || true)" || printf '{"status":"unavailable","checks":[]}')"
+    MAKEVN_DOCTOR_E2E_COMPOSE="$(python3 "${MAKEVN_LIBEXEC_DIR}/docker/bind_mounts.py" doctor "${repo_root}" "${e2e_compose_file}" "$(makevn_karate_compose_override_file_path "${repo_root}" || true)" "${PROFILE:-}" || printf '{"status":"unavailable","checks":[]}')"
   fi
   MAKEVN_DOCTOR_TEST_PROCESSES='{"status":"unavailable","processes":[]}'
   if command -v python3 >/dev/null 2>&1; then
@@ -664,14 +670,23 @@ makevn_doctor_interactive_setup_status() {
     MAKEVN_DOCTOR_MVND_PENDING=true
     MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
   fi
-  if [[ "${MAKEVN_DOCTOR_KARATE_APP_PROFILES:-}" == 'unresolved (explicit selection required)' && -z "${SPRING_PROFILES_ACTIVE+x}" && -z "${MAKEVN_KARATE_APP_PROFILES:-}" ]]; then
+  if [[ "${MAKEVN_DOCTOR_KARATE_APP_PROFILES:-}" == 'unresolved (explicit selection required)' &&
+        -z "${SPRING_PROFILES_ACTIVE+x}" &&
+        ( -z "${MAKEVN_KARATE_APP_PROFILES:-}" || "${MAKEVN_KARATE_APP_PROFILES}" == @auto ) ]] ||
+     [[ "${MAKEVN_MCP_INSPECTION:-}" == 1 && "${MAKEVN_DOCTOR_KARATE_PROFILES_OFFERED:-false}" == true &&
+        -z "${MAKEVN_KARATE_APP_PROFILES:-}" ]]; then
     MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
     MAKEVN_DOCTOR_PROFILES_PENDING=true
   fi
   case "${MAKEVN_DOCTOR_COMPOSE_FILE} ${MAKEVN_DOCTOR_E2E_COMPOSE_FILE}" in
     *ambiguous*) MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true ;;
   esac
-  if [[ "${MAKEVN_DOCTOR_APP_HTTP}" == yes && -z "${MAKEVN_APP_HEALTH_URL:-}" ]]; then
+  # MCP also asks when Karate needs a managed app and HTTP detection is silent.
+  if [[ -z "${MAKEVN_APP_HEALTH_URL:-}" &&
+        ( "${MAKEVN_DOCTOR_APP_HTTP}" == yes ||
+          ( "${MAKEVN_MCP_INSPECTION:-}" == 1 &&
+            "${MAKEVN_DOCTOR_APP_RUNNABLE}" == yes &&
+            "${MAKEVN_DOCTOR_KARATE_TOOL_VERSIONS:-}" != unresolved ) ) ]]; then
     MAKEVN_DOCTOR_HEALTH_PENDING=true
     MAKEVN_DOCTOR_INTERACTIVE_REQUIRED=true
   fi
@@ -698,7 +713,7 @@ makevn_doctor_collect_setup() {
   if [[ "${mvnd_pin}" == "Maven Wrapper (mvnw)" ]]; then
     mvnd_pin="${mvnd_pin}: ${MAKEVN_DOCTOR_CODE_MAVEN_DIAGNOSTIC}"
   fi
-  details="$(python3 "${MAKEVN_LIBEXEC_DIR}/common/doctor_setup.py" questions "${repo_root}" "${boot}" "${e2e}" "${health}" "${MAKEVN_DOCTOR_KARATE_APP_PROFILES_CANDIDATES}" "${MAKEVN_DOCTOR_LOCAL_PENDING}" "${MAKEVN_DOCTOR_HEALTH_PENDING}" "${MAKEVN_DOCTOR_PROFILES_PENDING}" "${MAKEVN_DOCTOR_JAVA_CANDIDATES:-}" "${MAKEVN_DOCTOR_JAVA_RECOMMENDED:-}" "${MAKEVN_DOCTOR_JAVA_DETAILS:-}" "${MAKEVN_DOCTOR_MVND_PENDING:-false}" "${mvnd_pin}")"
+  details="$(python3 "${MAKEVN_LIBEXEC_DIR}/common/doctor_setup.py" questions "${repo_root}" "${boot}" "${e2e}" "${health}" "${MAKEVN_DOCTOR_KARATE_APP_PROFILES_CANDIDATES}" "${MAKEVN_DOCTOR_LOCAL_PENDING}" "${MAKEVN_DOCTOR_HEALTH_PENDING}" "${MAKEVN_DOCTOR_PROFILES_PENDING}" "${MAKEVN_DOCTOR_JAVA_CANDIDATES:-}" "${MAKEVN_DOCTOR_JAVA_RECOMMENDED:-}" "${MAKEVN_DOCTOR_JAVA_DETAILS:-}" "${MAKEVN_DOCTOR_MVND_PENDING:-false}" "${mvnd_pin}" "${MAKEVN_DETECTED_KARATE_APP_PROFILES_STATUS:-ambiguous}" "${MAKEVN_DETECTED_KARATE_APP_PROFILES:-}")"
   details="${details#\{}"
   MAKEVN_DOCTOR_SETUP_DETAILS="${details%\}}"
 }
@@ -731,6 +746,8 @@ makevn_print_doctor_json() {
     "$(makevn_json_escape "${MAKEVN_MVND_PREFERENCE:-automatic}")" "${MAKEVN_MVND_STATUS:-missing}" "${mvnd_available}" "${mvnd_executor}" "$(makevn_json_escape "${mvnd_warning}")"
   printf '  "version": 1,\n'
   printf '  "docker_bind_mounts": %s,\n' "${MAKEVN_DOCTOR_BIND_MOUNTS}"
+  printf '  "docker_e2e_compose": %s,\n' "${MAKEVN_DOCTOR_E2E_COMPOSE:-null}"
+  printf '  "compose_project_scope": "%s",\n' "$(makevn_json_escape "${MAKEVN_COMPOSE_PROJECT_SCOPE:-compose}")"
   printf '  "command": "doctor",\n'
   printf '  "test_processes": %s,\n' "${MAKEVN_DOCTOR_TEST_PROCESSES}"
   printf '  "analysis_status": "completed",\n'

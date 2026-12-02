@@ -8,17 +8,33 @@ description: >-
 
 Load [makevn](../makevn/SKILL.md) first if not already read; finish doctor/setup.
 Read [application and E2E details](references/workflows.md) before execution.
-Confirm Karate and E2E capabilities in doctor; do not assume every repository has them.
+Confirm Karate capabilities and the application JDK in `doctor` before managed
+startup. If the JDK is unresolved, follow the [JDK recovery steps](references/workflows.md#application-jdk-recovery)
+before retrying or checking HTTP readiness.
 Load [makevn-docker](../makevn-docker/SKILL.md) when containers are required, including
 authorization for the startup invoked by `karate-all`. Its container startup
 preserves volumes; deleting E2E data requires an explicitly authorized
 `karate_docker_reset` operation.
+
+Use `karate_test` with `list-tags: true` (CLI `makevn karate-test --list-tags`)
+to inspect tags before an unfiltered run. For change-scoped runs, get the
+affected tags first with `karate_test` and `changed-tags: true` (CLI
+`makevn karate-test --changed-tags`); they come from the Karate features
+changed against the comparison base, including uncommitted edits. For a single
+feature or scenario,
+verify its tag selects the requested scope and pass it explicitly. Omit the tag
+when the user explicitly requests the full suite. Ask before widening the run. See
+[reproducing one failure from CI](references/workflows.md#reproducing-one-failure-from-ci).
 
 | Intent | CLI | MCP | Evidence |
 | --- | --- | --- | --- |
 | Managed application + E2E | `makevn karate-all --tag @smoke` | `karate_all` with `tag` | Required services ready, HTTP health ready, Karate results, application cleanup |
 | Existing external application | `makevn karate-test --tag @smoke` | `karate_test` with `tag` | Target application confirmed and requested Karate tests ran |
 | Manual managed application | `makevn run-app-bg`, then `makevn karate-test`, finally `makevn stop-app` | `run_app_bg`, `karate_test`, `stop_app` | Stop after any prerequisite failure; perform application cleanup even on test failure |
+
+For UTC snapshots, pass `"app-timezone": "UTC"` to MCP `karate_all` or
+`run_app_bg`. Keep startup and cleanup in MakeVN and use `stop_app` for an
+application started manually with `run_app_bg`.
 
 `karate-all` owns application cleanup; do not assume it tears down containers.
 Container teardown is a separate authorized operation. Do not stop an externally

@@ -6,6 +6,9 @@ import shutil
 import subprocess
 import sys
 
+from logs import fixed_port_requests
+from project_scope import project_args
+
 
 def query(argv, cwd):
     try:
@@ -23,6 +26,7 @@ def compose_command(repo, compose, override):
         if version is None or version.returncode:
             return None
         command = ["docker", "compose"]
+    command += project_args(repo, compose)
     command += ["-f", str(Path(compose).resolve())]
     if override and Path(override).is_file():
         command += ["-f", str(Path(override).resolve())]
@@ -42,17 +46,20 @@ def source_samples(source):
         return None
 
 
-def diagnostics(mode, repo, compose, override=""):
+def diagnostics(mode, repo, compose, override="", profile=""):
     if not compose or not Path(compose).is_file():
         return {"status": "unavailable", "checks": []}
     command = compose_command(repo, compose, override)
     if command is None:
         return {"status": "unavailable", "checks": [], "note": "No usable Docker Compose command found."}
+    if profile:
+        command += ["--profile", profile]
     result = query(command + ["config", "--format", "json"], repo)
     if result is None or result.returncode:
         return {"status": "unavailable", "checks": [], "note": "Resolved compose JSON unavailable; bind mounts were not verified."}
     try:
-        services = json.loads(result.stdout)["services"]
+        model = json.loads(result.stdout)
+        services = model["services"]
     except (ValueError, KeyError, TypeError):
         return {"status": "unavailable", "checks": []}
     checks = []
@@ -73,7 +80,18 @@ def diagnostics(mode, repo, compose, override=""):
                 verify_visible(command, repo, service, target, samples, check)
             checks.append(check)
     failed = any(check["status"] == "error" for check in checks)
-    return {"status": "error" if failed else "checked", "checks": checks}
+    report = {"status": "error" if failed else "checked", "checks": checks}
+    if mode == "doctor":
+        scoped = project_args(repo, compose)
+        report["compose"] = {
+            "scope": "worktree" if scoped else "compose",
+            "project": scoped[-1] if scoped else model.get("name"),
+            "publishedPorts": [
+                {"service": service, "port": int(port), "protocol": protocol, "host": host}
+                for service, port, protocol, host in fixed_port_requests(model)
+            ],
+        }
+    return report
 
 
 def verify_visible(command, repo, service, target, samples, check):
@@ -88,14 +106,18 @@ def verify_visible(command, repo, service, target, samples, check):
                 check.update(status="unverified", reason="Container visibility probe unavailable (test executable/permissions/runtime).")
                 return
             if visible.returncode == 1:
-                check.update(status="error", reason="bind_mount_visibility_mismatch: host entry is absent or inaccessible inside the container; mount sharing or permissions require investigation.")
+                check.update(
+                    status="error",
+                    reason=f"bind_mount_visibility_mismatch: sampled entry {sample or '.'!r} "
+                    "is absent or inaccessible inside the container; check mount sharing and permissions.",
+                )
                 return
     check["status"] = "visible"
 
 
 def main():
     mode, repo, compose = sys.argv[1:4]
-    result = diagnostics(mode, repo, compose, sys.argv[4] if len(sys.argv) > 4 else "")
+    result = diagnostics(mode, repo, compose, *sys.argv[4:])
     if mode == "doctor":
         print(json.dumps(result))
     else:

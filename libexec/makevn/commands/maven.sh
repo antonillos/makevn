@@ -57,6 +57,25 @@ cmd_validate() {
   makevn_run_maven_goal "${repo_root}" validate validate "" "$@"
 }
 
+cmd_release_prepare_dry_run() {
+  local repo_root="$1" maven_base checkout preview_base maven_executable
+  local -a maven_flags=()
+  shift
+  [[ $# -eq 0 ]] || makevn_die "Usage: makevn release-prepare-dry-run"
+  maven_base="$(makevn_detect_maven_base_path_fresh "${repo_root}")" || makevn_die "No Maven project detected in ${repo_root}"
+  checkout="$(python3 "${MAKEVN_LIBEXEC_DIR}/common/release_dry_run.py" "${repo_root}" "${maven_base}")" || return $?
+  printf 'Isolated release preview and logs: %s\n' "${checkout}"
+  printf '%s\n' 'Using the standard Maven release strategy and local Git. Custom strategy phases are excluded.'
+  preview_base="$(makevn_detect_maven_base_path_fresh "${checkout}")" || return $?
+  maven_executable="$(makevn_maven_executable "${checkout}" "${preview_base}")" || return $?
+  read -r -a maven_flags <<< "$(makevn_maven_cli_flags_for_command "${checkout}" "") $(makevn_maven_prop_flags_for_command "${checkout}" "")"
+  MAKEVN_LOCAL_RELEASE_DRY_RUN=1 makevn_run_logged_in_context "${checkout}" code "${preview_base}" \
+    release-prepare-dry-run release-prepare-dry-run release-prepare-dry-run \
+    "${maven_executable}" ${maven_flags[@]+"${maven_flags[@]}"} -f "${preview_base}/pom.xml" release:prepare \
+    --batch-mode -Dresume=false -DdryRun=true -DpushChanges=false || return $?
+  python3 "${MAKEVN_LIBEXEC_DIR}/common/release_dry_run.py" summary "${checkout}" "${preview_base}"
+}
+
 cmd_package() {
   local repo_root="$1"
   shift
@@ -308,7 +327,7 @@ cmd_verify_it() {
   [[ "${1:-}" == "--" ]] && shift
   makevn_reject_verify_skip_flags verify-it "$@"
   if makevn_verify_requires_boot_docker "${repo_root}"; then
-    cmd_docker_ps_required "${repo_root}"
+    cmd_docker_ps_required "${repo_root}" || return $?
   fi
   makevn_run_verify_it_goal "${repo_root}" verify-it "$@"
 }
@@ -341,7 +360,7 @@ cmd_verify() {
   [[ "${1:-}" == "--" ]] && shift
   makevn_reject_verify_skip_flags verify "$@"
   if makevn_verify_requires_boot_docker "${repo_root}"; then
-    cmd_docker_ps_required "${repo_root}"
+    cmd_docker_ps_required "${repo_root}" || return $?
   fi
   makevn_load_profile "${repo_root}"
   local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"

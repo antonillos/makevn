@@ -22,6 +22,7 @@ pub(super) fn command_help(
         "test-compile" => maven_command_help("test-compile", "Compile project tests.", false),
         "compile-tests" => maven_command_help("compile-tests", "Compile project tests.", false),
         "validate" => maven_command_help("validate", "Validate the Maven project model.", false),
+        "release-prepare-dry-run" => Some(("makevn [--repo PATH] [--compact] release-prepare-dry-run", "Simulate Maven release preparation in an isolated Git checkout.", &[])),
         "package" => maven_command_help("package", "Package the project without running tests.", false),
         "build" => maven_command_help("build", "Run the full Maven build.", false),
         "clean" => maven_command_help("clean", "Archive manifest-owned legacy focused JaCoCo HTML and clean Maven build output.", true),
@@ -33,30 +34,30 @@ pub(super) fn command_help(
         "verify" => maven_command_help("verify", "Run full combined verification.", false),
         "test-impact-preview" => Some(("makevn [--repo PATH] test-impact-preview [--graph [--focus CLASS [--depth N] [--limit N] [--all]]]", "Preview static dependencies without writes, Maven or tests.", &["--graph  Show the impact graph", "--focus CLASS  Explore a class in the graph"])),
         "test-impact-init" => Some(("makevn [--repo PATH] test-impact-init [--isolated]", "Create a static map without Maven/tests; normal executions add runtime observations. Use --isolated explicitly for complete-suite verification and isolated replays.", &["--isolated  Explicit expensive full-suite and isolated-class capture"])),
-        "verify-changes-preview" => Some(("makevn [--repo PATH] verify-changes-preview [--diagram] [--explain] [--base REF] [--focused|--exhaustive] [--record-test-impact] [--defer-global-coverage]", "Preview changed-code scope without Maven; focused by default. For user-requested faster local feedback, explain --focused limitations and use the same mode in preview and execution. A large preparation reactor does not mean its test suites run.", &["--diagram  Write a compact Markdown/Mermaid scope summary for a PR", "--explain  Include selection reasons", "--base REF  Explicit local comparison reference; no fetch or PR lookup", "--focused  Preview focused owner suites and selected tests (default)", "--exhaustive  Preview exhaustive changed-code verification", "--defer-global-coverage  Explicitly defer property-based JaCoCo failures; changed-code metrics and full CI gates remain separate", "--record-test-impact  Preview full-suite and isolated per-test capture (expensive, JDK 17+, single module)"])),
+        "verify-changes-preview" => Some(("makevn [--repo PATH] verify-changes-preview [--diagram] [--explain] [--base REF] [--focused|--exhaustive|--changed-tests] [--record-test-impact] [--defer-global-coverage]", "Preview changed-code scope without Maven; focused by default. For user-requested faster local feedback, explain --focused limitations and use the same mode in preview and execution. A large preparation reactor does not mean its test suites run.", &["--diagram  Write a compact Markdown/Mermaid scope summary for a PR", "--explain  Include selection reasons", "--base REF  Explicit local comparison reference; no fetch or PR lookup", "--focused  Preview focused owner suites and selected tests (default)", "--exhaustive  Preview exhaustive changed-code verification", "--changed-tests  Preview only changed Java test classes", "--defer-global-coverage  Explicitly defer property-based JaCoCo failures; changed-code metrics and full CI gates remain separate", "--record-test-impact  Preview full-suite and isolated per-test capture (expensive, JDK 17+, single module)"])),
         "verify-changes" => maven_command_help("verify-changes", "Verify changed-code scope; focused by default, --exhaustive is explicit. --focused packages without UT/IT then verifies complete selected module/dependency suites together with -am in multimodule reactors; single-module projects retain selected tests or full owner suites; not a full integration/coverage gate. Use the same mode as preview and report its scope.", false),
         "coverage" => Some(("makevn [--repo PATH] coverage [--threshold PCT]", "Check the latest aggregate coverage report.", &["--threshold  Required coverage percentage"])),
-        "jacoco-inspect" => Some(("makevn [--repo PATH] jacoco-inspect", "Inspect the effective JaCoCo model using Maven; no tests run.", &[])),
+        "jacoco-inspect" => Some(("makevn [--repo PATH] jacoco-inspect [--base REF [--jacoco-xml PATH]]", "Inspect the effective JaCoCo model using Maven; no tests run.", &[])),
         "coverage-changes" => Some(("makevn [--repo PATH] coverage-changes [--base REF] [--threshold PCT] [--overall-threshold PCT] [--verbose]", "Check incremental and per-module coverage.", &["--base REF           Explicit local comparison reference; reuse the verification base", "--threshold          Per-module coverage percentage", "--overall-threshold  Overall coverage percentage", "--verbose            Print detailed coverage output"])),
         "crap" => Some(("makevn [--repo PATH] crap [install-analyzer] [--jacoco-xml PATH] [--threshold SCORE] [--max-warnings COUNT]", "Calculate Java CRAP metrics from existing JaCoCo XML coverage.", &["install-analyzer  Download and verify the pinned crap4java release", "--jacoco-xml      Use a specific existing JaCoCo XML report", "--threshold       CRAP score warning threshold (default: 8)", "--max-warnings    Fail when the warning count exceeds this ratchet"])),
         "crap-changes" => Some(("makevn [--repo PATH] crap-changes [--base REF]", "Show CRAP for changed production Java methods using existing JaCoCo coverage.", &["--base  Override the detected base branch/ref"])),
         "pr-verify" => maven_command_help("pr-verify", "Run a local PR-style verification flow.", false),
         "format" => Some(("makevn [--repo PATH] [--compact] format [--tail] [--apply] [--mvnd] [-- EXTRA_MAVEN_ARGS...]", "Check or apply code formatting.", &["--tail     Start in interactive log tail mode", "--compact  Use compact non-interactive output", "--apply    Apply formatting changes", "--mvnd  Use Maven Daemon"])),
         "checkstyle" => Some(("makevn [--repo PATH] [--compact] checkstyle [--tail] [--module MODULE] [--verbose] [-- EXTRA_MAVEN_ARGS...]", "Run Checkstyle code style checks.", &["--tail     Start in interactive log tail mode", "--compact  Use compact non-interactive output", "--module   Maven module to check", "--verbose  Print detailed output"])),
-        "docker-up" => tail_command_help("docker-up", "Start boot Docker services while preserving volumes."),
+        "docker-up" => Some(("makevn [--repo PATH] docker-up [--tail] [--recreate-service NAME]", "Start boot services or recreate a single Compose service while preserving volumes.", &["--recreate-service NAME  Recreate the selected service without its dependencies"])),
         "docker-down" => tail_command_help("docker-down", "Stop boot Docker services while preserving volumes."),
         "docker-reset" => Some(("makevn [--repo PATH] docker-reset [--tail]", "Delete the selected boot Compose volumes and restart its services. Requires explicit reset authorization; never prunes global volumes.", &["--tail  Start in interactive log tail mode"])),
         "docker-ps" => tail_command_help("docker-ps", "List Docker containers; --compose-file none selects engine-wide diagnostics without Compose, not readiness or repository ownership."),
         "docker-logs" => Some(("makevn [--repo PATH] docker-logs [--compose boot|karate] [--service NAME]... [--tail N] [--since TIME] [--contains TEXT] [--json]", "Read logs from selected Compose services, including stopped replicas. Defaults to boot and 100 lines per container (1..1000).", &["--compose boot|karate  Select stack", "--service NAME  Repeat to select services", "--tail N  Lines per container, 1..1000", "--json  Emit a structured log snapshot"])),
         "docker-stats" => tail_command_help("docker-stats", "Show Docker CPU and memory stats."),
         "docker-ps-required" => Some(("makevn [--repo PATH] docker-ps-required [--tail] [--compose boot|karate] [--wait-seconds N]", "Validate required Docker services are running and healthy.", &["--tail          Start in interactive log tail mode", "--compose       Compose profile: boot or karate", "--compose-file PATH|none  Override Compose for this execution only", "--wait-seconds  Seconds to wait for services"])),
-        "karate-docker-up" => tail_command_help("karate-docker-up", "Start Karate E2E Docker services while preserving volumes."),
+        "karate-docker-up" => Some(("makevn [--repo PATH] karate-docker-up [--tail] [--recreate-service NAME]", "Start Karate services or recreate a single Compose service while preserving volumes.", &["--recreate-service NAME  Recreate the selected service without its dependencies"])),
         "karate-docker-down" => tail_command_help("karate-docker-down", "Stop Karate E2E Docker services while preserving volumes."),
         "karate-docker-reset" => Some(("makevn [--repo PATH] karate-docker-reset [--tail]", "Delete the selected Karate E2E Compose volumes and restart its services. Requires explicit reset authorization; never prunes global volumes.", &["--tail  Start in interactive log tail mode"])),
-        "karate-test" => Some(("makevn [--repo PATH] karate-test [--tail] [--tag TAG] [-- EXTRA_MAVEN_ARGS...]", "Run Karate tests.", &["--tail  Start in interactive log tail mode", "--tag   Karate tag filter"])),
-        "karate-all" => Some(("makevn [--repo PATH] karate-all [--tail] [--tag TAG] [-- EXTRA_MAVEN_ARGS...]", "Run the Karate app and test lifecycle.", &["--tail  Start in interactive log tail mode", "--tag   Karate tag filter"])),
+        "karate-test" => Some(("makevn [--repo PATH] karate-test [--tail] [--tag TAG] [-- EXTRA_MAVEN_ARGS...] | karate-test --list-tags | karate-test --changed-tags", "Run Karate tests or list feature tags.", &["--tail  Start in interactive log tail mode", "--tag   Karate tag filter", "--list-tags  List literal tags without running tests", "--changed-tags  List tags of features changed against the comparison base"])),
+        "karate-all" => Some(("makevn [--repo PATH] karate-all [--tail] [--tag TAG] [--app-timezone ZONE] [-- EXTRA_MAVEN_ARGS...]", "Run the Karate app and test lifecycle.", &["--tail  Start in interactive log tail mode", "--tag   Karate tag filter", "--app-timezone ZONE  Managed application JVM time zone"])),
         "run-app" => Some(("makevn [--repo PATH] run-app [--tail]", "Run the detected application in the foreground.", &["--tail  Start in interactive application log tail mode"])),
-        "run-app-bg" => Some(("makevn [--repo PATH] run-app-bg", "Run the detected application in the background.", &[])),
+        "run-app-bg" => Some(("makevn [--repo PATH] run-app-bg [--app-timezone ZONE]", "Run the detected application in the background.", &["--app-timezone ZONE  Managed application JVM time zone"])),
         "stop-app" => Some(("makevn [--repo PATH] stop-app", "Stop the background application started by makevn.", &[])),
         "run" => Some(("makevn [--repo PATH] run", "Run the repository-configured command.", &[])),
         "jdk" => Some(("makevn [--repo PATH] jdk current|list", "Show or list discovered JDK installations.", &[])),
@@ -83,7 +84,7 @@ pub(super) fn maven_command_help(
         ("verify-it", "makevn [--repo PATH] [--compact] verify-it [--tail] [-- EXTRA_MAVEN_ARGS...]"),
         ("verify-it-coverage", "makevn [--repo PATH] [--compact] verify-it-coverage [--tail] [-- EXTRA_MAVEN_ARGS...]"),
         ("verify", "makevn [--repo PATH] [--compact] verify [--tail] [-- EXTRA_MAVEN_ARGS...]"),
-        ("verify-changes", "makevn [--repo PATH] [--compact] verify-changes [--tail] [--base REF] [--focused|--exhaustive] [--record-test-impact] [--defer-global-coverage] [-- EXTRA_MAVEN_ARGS...]"),
+        ("verify-changes", "makevn [--repo PATH] [--compact] verify-changes [--tail] [--base REF] [--focused|--exhaustive|--changed-tests] [--record-test-impact] [--defer-global-coverage] [-- EXTRA_MAVEN_ARGS...]"),
         ("pr-verify", "makevn [--repo PATH] [--compact] pr-verify [--tail] [-- EXTRA_MAVEN_ARGS...]"),
     ];
     let usage = usages.iter().find(|(name, _)| *name == command)?.1;
@@ -117,20 +118,23 @@ pub(super) fn tail_command_help(
     command: &'static str,
     description: &'static str,
 ) -> Option<(&'static str, &'static str, &'static [&'static str])> {
-    let usage = match command {
-        "docker-up" => "makevn [--repo PATH] docker-up [--tail]",
-        "docker-down" => "makevn [--repo PATH] docker-down [--tail]",
-        "docker-ps" => "makevn [--repo PATH] docker-ps [--tail]",
-        "docker-stats" => "makevn [--repo PATH] docker-stats [--tail]",
-        "karate-docker-up" => "makevn [--repo PATH] karate-docker-up [--tail]",
-        "karate-docker-down" => "makevn [--repo PATH] karate-docker-down [--tail]",
-        _ => return None,
+    let usage = [
+        ("docker-up", "makevn [--repo PATH] docker-up [--tail]"),
+        ("docker-down", "makevn [--repo PATH] docker-down [--tail] [--owned-only]"),
+        ("docker-ps", "makevn [--repo PATH] docker-ps [--tail]"),
+        ("docker-stats", "makevn [--repo PATH] docker-stats [--tail]"),
+        ("karate-docker-up", "makevn [--repo PATH] karate-docker-up [--tail]"),
+        ("karate-docker-down", "makevn [--repo PATH] karate-docker-down [--tail] [--owned-only]"),
+    ].iter().find(|(name, _)| *name == command)?.1;
+    let options: &[&str] = match command {
+        "docker-down" | "karate-docker-down" => &[
+            "--tail  Start in interactive log tail mode",
+            "--compose-file PATH|none  Override Compose for this execution only",
+            "--owned-only  Remove only verified checkout containers, preserving volumes and networks",
+        ],
+        _ => &["--tail  Start in interactive log tail mode", "--compose-file PATH|none  Override Compose for this execution only"],
     };
-    Some((
-        usage,
-        description,
-        &["--tail  Start in interactive log tail mode", "--compose-file PATH|none  Override Compose for this execution only"],
-    ))
+    Some((usage, description, options))
 }
 
 use std::io::{self, IsTerminal};
@@ -146,6 +150,7 @@ const COMMANDS: &[&str] = &[
     "test-compile",
     "compile-tests",
     "validate",
+    "release-prepare-dry-run",
     "package",
     "build",
     "clean",

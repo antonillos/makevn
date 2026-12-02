@@ -259,6 +259,21 @@ makevn_command_working_directory() {
   fi
 }
 
+makevn_test_report_started() {
+  [[ -n "${MAKEVN_MCP_TEST_FAILURES_OUT:-}" && -n "${MAKEVN_MCP_MAVEN_LOG:-}" ]] || return 0
+  case "$1" in
+    test|verify|verify-ut|verify-it|verify-ut-coverage|verify-it-coverage|verify-changes|pr-verify|karate-test)
+      python3 -c 'import time; print(time.time_ns())'
+      ;;
+  esac
+}
+
+makevn_collect_test_failures() {
+  [[ -n "$2" ]] || return 0
+  python3 -B "${MAKEVN_LIBEXEC_DIR}/common/test_failure_report.py" \
+    "$1" "$2" "${MAKEVN_MCP_MAVEN_LOG}" "$3" "${MAKEVN_MCP_TEST_FAILURES_OUT}" 2>/dev/null || true
+}
+
 makevn_run_logged_in_context() {
   local repo_root="$1"
   local context="$2"
@@ -282,9 +297,11 @@ makevn_run_logged_in_context() {
   local metadata_out="${MAKEVN_BACKEND_METADATA_OUT:-}"
   local interrupted_by_shell=false
   local command_cwd=""
+  local test_report_started=""
 
   makevn_test_process_preflight "${repo_root}" "${command_key}" || return $?
   shift 6
+  makevn_kafka_preflight "${repo_root}" "${command_key}" "$@" || return $?
   if [[ "${watch_test_jvms}" == true ]]; then
     set -- python3 "${MAKEVN_LIBEXEC_DIR}/common/test_processes.py" watch "${repo_root}" -- "$@"
   fi
@@ -329,6 +346,7 @@ makevn_run_logged_in_context() {
   if ! [[ -t 1 ]]; then
     makevn_print_command_header "${title}" "" "${relative_log_path}"
     makevn_trace_command exec env JAVA_HOME="${java_home}" "$@"
+    test_report_started="$(makevn_test_report_started "${command_key}")" || test_report_started=""
     set +e
     if makevn_compact_output_enabled; then
       (
@@ -350,6 +368,7 @@ makevn_run_logged_in_context() {
     if [[ ${exit_code} -eq 0 ]]; then
       printf '%s %s\n' "$(makevn_accent '[ok]')" "$(makevn_accent "${duration_display}")"
     else
+      makevn_collect_test_failures "${maven_base_path}" "${test_report_started}" "${command_key}"
       makevn_report_docker_api_failure "${logfile}"
       if makevn_compact_output_enabled; then
         makevn_print_failure_excerpt "${logfile}"
@@ -623,6 +642,25 @@ makevn_testcontainers_command() {
   esac
   makevn_detect_testcontainers_from_repo "$1"
 }
+
+makevn_kafka_preflight() (
+  local repo_root="$1" key="$2" goal
+  shift 2
+  case "${key}" in
+    verify|verify-it|verify-it-coverage|verify-changes) ;;
+    *) return 0 ;;
+  esac
+  makevn_load_config "${repo_root}"
+  [[ -n "${MAKEVN_KAFKA_BOOTSTRAP_SERVERS:-}" ]] || return 0
+  for goal in "$@"; do
+    case "${goal}" in
+      verify|integration-test|post-integration-test)
+        python3 "${MAKEVN_LIBEXEC_DIR}/common/kafka_preflight.py" "${MAKEVN_KAFKA_BOOTSTRAP_SERVERS}"
+        return $?
+        ;;
+    esac
+  done
+)
 
 # Only Docker-dependent test execution is guarded; ordinary builds are unaffected.
 makevn_test_process_preflight() {

@@ -816,6 +816,10 @@ makevn_run_maven_goal_with_daemon() {
     makevn_die "No Maven project detected in ${repo_root}"
   fi
 
+  if [[ "${goal}" == release:prepare && ( -e "${maven_base_path}/release.properties" || -L "${maven_base_path}/release.properties" ) ]]; then
+    makevn_die "Release preparation state exists at ${maven_base_path}/release.properties. Use a separate clean checkout for the dry run."
+  fi
+
   if [[ "${use_daemon}" == true ]]; then
     maven_executable="$(makevn_maven_daemon "${command_name}")" || return $?
   else

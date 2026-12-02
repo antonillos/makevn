@@ -30,6 +30,13 @@ cmd_karate_test() {
   local -a extra_args=()
 
   shift
+  if [[ "$#" == 1 && ( "$1" == --list-tags || "$1" == --changed-tags ) ]]; then
+    karate_base_path="$(makevn_detect_karate_base_path "${repo_root}")" ||
+      makevn_die "No Karate Maven project detected. Expected e2e/karate/pom.xml or karate/pom.xml."
+    python3 -B "${MAKEVN_LIBEXEC_DIR}/common/karate_tags.py" "${karate_base_path}" "$1" "${repo_root}"
+    return
+  fi
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --tag)
@@ -74,6 +81,24 @@ cmd_karate_test() {
   MAKEVN_COMPACT_OUTPUT=1 makevn_run_logged_in_context "${repo_root}" karate "${karate_base_path}" karate-test karate-test karate-test "${maven_args[@]}"
 }
 
+# Compare conventional reactor and local-repository JARs before starting Karate.
+makevn_report_snapshot_freshness() {
+  local repo_root="$1"
+  local maven_base_path="$2"
+  local karate_base_path=""
+  local report=""
+  local rc=0
+
+  karate_base_path="$(makevn_detect_karate_base_path "${repo_root}" || true)"
+  [[ -n "${karate_base_path}" ]] || return 0
+  report="$(python3 -B "${MAKEVN_LIBEXEC_DIR}/common/snapshot_freshness.py" \
+    "${karate_base_path}/pom.xml" "${maven_base_path}/pom.xml" --repo-root "${repo_root}" 2>/dev/null)" || rc=$?
+  # The helper exits 3 when it found stale snapshots; anything else (indeterminate,
+  # no python) stays silent.
+  [[ "${rc}" == 3 && -n "${report}" ]] || return 0
+  printf '%s\n%s\n' "$(makevn_warn '[warn] Missing or stale local SNAPSHOT JARs for Karate:')" "${report}"
+}
+
 # Record actual completion, not metadata transitions (which may repeat).
 makevn_run_karate_phase() (
   local phase="$1"
@@ -99,14 +124,43 @@ makevn_run_karate_phase() (
   "$@"
 )
 
+# Set the owning command's application time zone and forwarded test arguments.
+makevn_parse_karate_all_options() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --app-timezone)
+        [[ $# -ge 2 ]] || makevn_die "Missing value for --app-timezone"
+        app_timezone="$2"
+        makevn_validate_app_timezone "${app_timezone}"
+        shift 2
+        ;;
+      --tag)
+        [[ $# -ge 2 ]] || makevn_die "Missing value for --tag"
+        test_args+=("$1" "$2")
+        shift 2
+        ;;
+      --)
+        test_args+=("$@")
+        break
+        ;;
+      *)
+        makevn_die "Unknown karate-all option: $1"
+        ;;
+    esac
+  done
+}
+
 cmd_karate_all() {
   local repo_root="$1"
   local test_rc=0
   local maven_base_path=""
   local health_url=""
   local health_timeout=""
+  local app_timezone=""
+  local -a test_args=()
 
   shift
+  makevn_parse_karate_all_options "$@"
 
   maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
   if ! makevn_detect_app_runnable "${repo_root}" "${maven_base_path}"; then
@@ -115,12 +169,12 @@ cmd_karate_all() {
 
   makevn_load_config "${repo_root}"
   health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
-  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Configure MAKEVN_APP_HEALTH_URL in .makevn/config, then retry."
+  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Confirm the local HTTP health URL with interactive 'makevn doctor', answer app_health_url with doctor_configure in MCP, or export MAKEVN_APP_HEALTH_URL=<url> (an exported value outranks .makevn/config)."
   health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
   makevn_validate_app_health_timeout "${health_timeout}"
 
   makevn_resolve_karate_profiles "${repo_root}"
-  if [[ "${MAKEVN_DETECTED_KARATE_APP_PROFILES_STATUS}" == ambiguous && -z "${SPRING_PROFILES_ACTIVE+x}" && -z "${MAKEVN_KARATE_APP_PROFILES:-}" ]]; then
+  if [[ "${MAKEVN_DETECTED_KARATE_APP_PROFILES_STATUS}" == ambiguous && "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE}" == CI:* ]]; then
     makevn_die "Ambiguous Karate Spring profiles: ${MAKEVN_DETECTED_KARATE_APP_PROFILES_CANDIDATES}. Configure MAKEVN_KARATE_APP_PROFILES in .makevn/config or set SPRING_PROFILES_ACTIVE explicitly."
   fi
   if [[ "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE}" == config* && ! "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" =~ ^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$ ]]; then
@@ -131,24 +185,26 @@ cmd_karate_all() {
     makevn_report_run_detail "No explicit Karate profiles selected. If CI requires profiles, configure MAKEVN_KARATE_APP_PROFILES in .makevn/config."
   fi
 
+  local -x MAKEVN_KARATE_MANAGED_APP=yes
   makevn_run_karate_phase 1 cmd_karate_docker_up "${repo_root}"
+  makevn_run_karate_phase 2 cmd_docker_ps_required "${repo_root}" --compose karate --wait-seconds 30 || return $?
 
   if [[ "${SKIP_PACKAGE:-false}" == "false" ]]; then
-    makevn_run_karate_phase 2 cmd_package "${repo_root}"
+    makevn_run_karate_phase 3 cmd_package "${repo_root}"
+    makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
   else
     printf '%s\n' "$(makevn_dim "Skipping package step (SKIP_PACKAGE=true)")"
   fi
 
   if [[ -n "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" ]]; then
-    SPRING_PROFILES_ACTIVE="${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" makevn_run_karate_phase 3 cmd_run_app_bg "${repo_root}" "${health_url}" "${health_timeout}"
+    SPRING_PROFILES_ACTIVE="${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" makevn_run_karate_phase 4 cmd_run_app_bg "${repo_root}" "${health_url}" "${health_timeout}" "${app_timezone}"
   else
-    makevn_run_karate_phase 3 cmd_run_app_bg "${repo_root}" "${health_url}" "${health_timeout}"
+    makevn_run_karate_phase 4 cmd_run_app_bg "${repo_root}" "${health_url}" "${health_timeout}" "${app_timezone}"
   fi
   trap 'cmd_stop_app "'"${repo_root}"'" >/dev/null 2>&1 || true' EXIT INT TERM
 
-  makevn_run_karate_phase 4 cmd_docker_ps_required "${repo_root}" --compose karate
   set +e
-  MAKEVN_KARATE_CONTAINERS_CHECKED=yes makevn_run_karate_phase 5 cmd_karate_test "${repo_root}" "$@"
+  MAKEVN_KARATE_CONTAINERS_CHECKED=yes makevn_run_karate_phase 5 cmd_karate_test "${repo_root}" ${test_args[@]+"${test_args[@]}"}
   test_rc=$?
   set -e
 

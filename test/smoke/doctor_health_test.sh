@@ -22,6 +22,7 @@ test_doctor_http_server_signals() (
     printf '<project><dependencies><dependency><artifactId>%s</artifactId></dependency></dependencies></project>\n' "${artifact}" >"${repo}/pom.xml"
     makevn_detect_app_http_signal "${repo}" || fail "HTTP server dependency not recognized: ${artifact}"
   done
+  printf '<project/>' >"${repo}/pom.xml"
   for artifact in spring-boot-starter-batch quarkus-rest-client quarkus-rest-client-jackson micronaut-http-client; do
     printf '<project><dependencies><dependency><artifactId>%s</artifactId></dependency></dependencies></project>\n' "${artifact}" >"${repo}/pom.xml"
     ! makevn_detect_app_http_signal "${repo}" || fail "non-server dependency requires HTTP health: ${artifact}"
@@ -50,6 +51,39 @@ test_doctor_http_server_signals() (
   makevn_detect_app_http_signal "${repo}/child" || fail "explicit runtime scope should override managed test scope"
   ! makevn_detect_app_http_signal "" || fail "missing Maven root must not require HTTP health"
 )
+
+test_doctor_http_signal_guards() (
+  source "${ROOT_DIR}/libexec/makevn/common.sh"
+  local repo="${TMP_ROOT}/doctor-signal-guards"
+  mkdir -p "${repo}"
+  printf '<project><dependencies><dependency><artifactId>project-spring-boot-starter-web</artifactId></dependency></dependencies></project>\n' >"${repo}/pom.xml"
+  ! makevn_detect_app_http_signal "${repo}" || fail "partial-name artifacts must not satisfy the HTTP signal"
+)
+
+test_doctor_detects_framework_namespace_context_path() {
+  local repo="${TMP_ROOT}/doctor-framework-context-path"
+  local output
+
+  mkdir -p "${repo}/boot/src/main/resources"
+  printf '<project><modules><module>boot</module></modules></project>\n' >"${repo}/pom.xml"
+  printf '<project><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency><dependency><artifactId>spring-boot-starter-actuator</artifactId></dependency></dependencies></project>\n' >"${repo}/boot/pom.xml"
+  cat > "${repo}/boot/src/main/resources/application-standalone.yml" <<'EOF'
+acme:
+  server:
+    context-path: /sample
+EOF
+  printf 'server.port=18080\n' >"${repo}/boot/src/main/resources/application.properties"
+
+  output="$(${CLI} --repo "${repo}" doctor)"
+
+  [[ "${output}" == *"Detected app health URL: http://localhost:18080/sample/actuator/health"* ]] \
+    || fail "doctor should honor a framework-namespaced context path: ${output}"
+
+  printf 'acme.server.context-path=/fallback\nserver.servlet.context-path=/primary\n' >> "${repo}/boot/src/main/resources/application.properties"
+  output="$(${CLI} --repo "${repo}" doctor)"
+  [[ "${output}" == *"Detected app health URL: http://localhost:18080/primary/actuator/health"* ]] \
+    || fail "standard context path must take precedence: ${output}"
+}
 
 test_doctor_managed_and_test_dependencies_do_not_require_http_health() {
   local repo="${TMP_ROOT}/doctor-non-application-dependencies"
@@ -140,6 +174,9 @@ EOF
   output="$(${CLI} --repo "${repo}" doctor)"
 
   [[ "${output}" == *"Detected app health URL: not detected"* ]] || fail "doctor should not invent an app health URL"
+  if [[ -f "${repo}/.makevn/config" ]]; then
+    ! grep -q "MAKEVN_APP_HEALTH_URL" "${repo}/.makevn/config" || fail "no app health URL must be invented"
+  fi
 }
 
 test_doctor_detects_actuator_health_check() {
@@ -292,6 +329,20 @@ test_doctor_health_config_roundtrip() (
   [[ "${MAKEVN_APP_HEALTH_URL}" == "${url}" ]] || fail 'health URL must survive safe config persistence'
 )
 
+test_doctor_env_health_url_overrides_config() (
+  source "${ROOT_DIR}/libexec/makevn/common.sh"
+  local repo="${TMP_ROOT}/doctor-health-env-override"
+  doctor_health_fixture "${repo}"
+  makevn_update_config_app_health_url "${repo}" 'http://localhost:18080/from-config/health'
+  export MAKEVN_APP_HEALTH_URL='http://localhost:18080/from-env/health'
+  makevn_load_config "${repo}"
+  makevn_load_config "${repo}"
+  [[ "${MAKEVN_APP_HEALTH_URL}" == 'http://localhost:18080/from-env/health' ]] || fail 'exported MAKEVN_APP_HEALTH_URL must outrank .makevn/config'
+  unset MAKEVN_APP_HEALTH_URL
+  makevn_load_config "${repo}"
+  [[ "${MAKEVN_APP_HEALTH_URL}" == 'http://localhost:18080/from-config/health' ]] || fail 'config value must survive without the exported override'
+)
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   set -euo pipefail
   ROOT_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -305,6 +356,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   test_doctor_default_profile_requires_http_health
   test_doctor_managed_and_test_dependencies_do_not_require_http_health
   test_doctor_http_server_signals
+  test_doctor_http_signal_guards
+  test_doctor_detects_framework_namespace_context_path
   test_doctor_console_main_does_not_require_http_health
   test_doctor_does_not_invent_health_check
   test_doctor_detects_actuator_health_check
@@ -314,6 +367,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   test_doctor_health_confirms_suggested_default
   test_doctor_health_readline_fallback
   test_doctor_health_config_roundtrip
+  test_doctor_env_health_url_overrides_config
   test_doctor_local_containers_prompt_also_prompts_health
   printf 'Doctor health prompt tests passed\n'
 fi

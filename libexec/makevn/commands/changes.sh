@@ -310,6 +310,9 @@ makevn_collect_verify_changes_scope() {
   diff_local="$(
     git -C "${git_root}" diff --name-only HEAD
     git -C "${git_root}" ls-files --others --exclude-standard -- "${strip_prefix}src/test/resources/"
+    if [[ "${MAKEVN_VERIFY_CHANGES_MODE:-focused}" == changed-tests ]]; then
+      git -C "${git_root}" ls-files --others --exclude-standard -- '*.java'
+    fi
   )"
   if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" == "HEAD" ]]; then
     MAKEVN_VERIFY_CHANGES_DIFF_LOCAL="${diff_local}"
@@ -332,6 +335,12 @@ makevn_collect_verify_changes_scope() {
   fi
   if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" != HEAD ]]; then
     comparison_base="$(git -C "${git_root}" merge-base "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC%...HEAD}" HEAD)"
+  fi
+  if [[ "${MAKEVN_VERIFY_CHANGES_MODE:-focused}" == changed-tests ]]; then
+    MAKEVN_VERIFY_CHANGES_STAGE_PLAN="$(printf '%s\n' "${MAKEVN_VERIFY_CHANGES_TEST_FILES}" |
+      python3 "${SCRIPT_DIR}/common/changes_scope.py" "${git_root}" "${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}" "${comparison_base}" --changed-tests-plan)" || return $?
+    MAKEVN_VERIFY_CHANGES_MODULE_SELECTION="$(printf '%s\n' "${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}" | cut -f1 | paste -sd, -)"
+    return 0
   fi
   MAKEVN_VERIFY_CHANGES_INPUTS="${changed_paths}"
   MAKEVN_VERIFY_CHANGES_POM_FILES="$(printf '%s\n' "${changed_paths}" | grep -E '(^|/)pom\.xml$' || true)"
@@ -370,6 +379,20 @@ makevn_print_verify_changes_preflight() {
 
   makevn_print_item "compare against" "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}"
   makevn_print_changes_base "${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}" "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}"
+
+  if [[ "${MAKEVN_VERIFY_CHANGES_MODE}" == changed-tests ]]; then
+    makevn_print_item "mode" "changed tests only"
+    if [[ -z "${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}" ]]; then
+      makevn_print_item "strategy" "skip"
+      makevn_print_detail_line "No supported changed test classes found."
+    else
+      makevn_print_item "strategy" "run selected changed test classes only"
+      makevn_print_item "modules" "${MAKEVN_VERIFY_CHANGES_MODULE_SELECTION}"
+      printf '%s\n' "${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}"
+      makevn_print_detail_line "Partial test feedback. Full verification remains required."
+    fi
+    return 0
+  fi
 
   if [[ -z "${MAKEVN_VERIFY_CHANGES_MODULE_SELECTION}" && -z "${MAKEVN_VERIFY_CHANGES_TEST_FILES}" ]]; then
     makevn_print_item "strategy" "skip"
@@ -421,14 +444,19 @@ cmd_verify_changes_preview() {
   shift
   makevn_changes_mode "$@"
   shift "${MAKEVN_VERIFY_CHANGES_MODE_ARGS}"
-  [[ $# -eq 0 ]] || makevn_die "Usage: verify-changes-preview [--diagram] [--explain] [--base REF] [--focused|--exhaustive] [--record-test-impact] [--defer-global-coverage]"
+  [[ $# -eq 0 ]] || makevn_die "Usage: verify-changes-preview [--diagram] [--explain] [--base REF] [--focused|--exhaustive|--changed-tests] [--record-test-impact] [--defer-global-coverage]"
 
   if ! makevn_frontend_owns_loader; then
     print_command_intro "${repo_root}" verify-changes-preview
   fi
 
   makevn_load_profile "${repo_root}"
-  makevn_collect_verify_changes_scope "${repo_root}" preview
+  makevn_collect_verify_changes_scope "${repo_root}" preview || return $?
+  if [[ "${MAKEVN_VERIFY_CHANGES_MODE}" == changed-tests ]]; then
+    [[ "${MAKEVN_CHANGES_DIAGRAM}" != true ]] || makevn_die "--diagram requires focused or exhaustive mode"
+    makevn_print_verify_changes_preflight verify-changes-preview
+    return $?
+  fi
   if [[ "${MAKEVN_CHANGES_EXPLAIN:-false}:${MAKEVN_VERIFY_CHANGES_MODE}" == true:exhaustive ]]; then
     makevn_print_detail_line "Explain: explicit exhaustive mode retains complete selected module suites; class-level narrowing is disabled."
   fi
@@ -438,6 +466,9 @@ cmd_verify_changes_preview() {
     makevn_print_item "outcome" "requires exhaustive scope"
     makevn_print_detail_line "Analysis completed; no tests ran and no focused plan was produced."
     [[ -z "${MAKEVN_CHANGES_BASE}" ]] || printf -v next_base ' --base %q' "${MAKEVN_CHANGES_BASE}"
+    if [[ -n "${MAKEVN_VERIFY_CHANGES_TEST_FILES}" ]]; then
+      makevn_print_detail_line "For early feedback only: makevn verify-changes-preview${next_base} --changed-tests (MCP changed-tests: true)."
+    fi
     makevn_print_detail_line "Next: makevn verify-changes-preview${next_base} --exhaustive (MCP focused: false; preserve the same explicit base), then inspect its scope before execution."
     makevn_print_pr_impact_diagram "${repo_root}"
     return 0
@@ -605,8 +636,12 @@ cmd_verify_changes() {
   fi
 
   # Always re-plan: a preview cache cannot detect content-only local edits.
-  makevn_collect_verify_changes_scope "${repo_root}"
+  makevn_collect_verify_changes_scope "${repo_root}" || return $?
   makevn_print_verify_changes_preflight "verify-changes"
+  if [[ "${MAKEVN_VERIFY_CHANGES_MODE}" == changed-tests ]]; then
+    [[ ${#extra_args[@]} -eq 0 ]] || makevn_die "--changed-tests does not accept Maven passthrough arguments"
+    [[ -n "${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}" ]] || return 0
+  fi
   if [[ "${MAKEVN_TEST_IMPACT_CAPTURE}" == true ]]; then
     [[ "${MAKEVN_VERIFY_CHANGES_FOCUSED_PLAN}" == $'.\t*' ]] || makevn_die "Test impact capture requires a complete single-module owner suite"
     makevn_retire_test_impact "${repo_root}" || return $?
@@ -650,6 +685,11 @@ No modified Java or POM files detected. Skipping verify-changes."
     verify_args=(env "LOCAL_CONTAINERS=${MAKEVN_VERIFY_CHANGES_LOCAL_CONTAINERS}" "${MAKEVN_VERIFY_CHANGES_MAVEN_EXECUTABLE}")
   else
     verify_args=("${MAKEVN_VERIFY_CHANGES_MAVEN_EXECUTABLE}")
+  fi
+
+  if [[ "${MAKEVN_VERIFY_CHANGES_MODE}" == changed-tests ]]; then
+    makevn_run_changed_tests_stage "${repo_root}"
+    return $?
   fi
 
   if [[ "${MAKEVN_VERIFY_CHANGES_MODE}" == focused ]]; then
@@ -848,9 +888,16 @@ cmd_coverage_changes() {
   [[ -n "${coverage_script}" ]] || makevn_die "Internal coverage changes runtime script not found"
 
   coverage_output_file="$(mktemp "${TMPDIR:-/tmp}/makevn-coverage-changes.XXXXXX")"
+  local coverage_java_home=""
+  if [[ -f "${focused_state}/run.json" ]]; then
+    coverage_java_home="$(makevn_effective_java_home "${repo_root}" code "${maven_base_path}" || true)"
+  fi
   set +e
   (
-    cd "${git_root}" && BASE_PATH="${maven_base_rel}" COVERAGE_VERBOSE="${verbose}" MAKEVN_COVERAGE_SCOPED="$(test -f "${focused_state}/run.json" && printf true || printf false)" MAKEVN_COVERAGE_FIRST_PARENT_ONLY=1 bash "${coverage_script}" "${report_dir}" "${parent_spec}" "${threshold}" "${overall_threshold}"
+    cd "${git_root}" && BASE_PATH="${maven_base_rel}" COVERAGE_VERBOSE="${verbose}" \
+      MAKEVN_COVERAGE_SCOPED="$(test -f "${focused_state}/run.json" && printf true || printf false)" \
+      MAKEVN_COVERAGE_STATE="${focused_state}" MAKEVN_COVERAGE_JAVA_HOME="${coverage_java_home}" \
+      MAKEVN_COVERAGE_FIRST_PARENT_ONLY=1 bash "${coverage_script}" "${report_dir}" "${parent_spec}" "${threshold}" "${overall_threshold}"
   ) > "${coverage_output_file}" 2>&1
   rc=$?
   set -e

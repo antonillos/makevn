@@ -238,8 +238,12 @@ fn tail_command_help_covers_all_interactive_commands() {
         let (usage, description, options) = tail_command_help(command, "description").unwrap();
         assert!(usage.contains(command));
         assert_eq!(description, "description");
-        assert_eq!(options.len(), 2);
+        assert!(options.iter().any(|option| option.starts_with("--tail")));
         assert!(options.iter().any(|option| option.starts_with("--compose-file")));
+        assert_eq!(
+            options.iter().any(|option| option.starts_with("--owned-only")),
+            matches!(command, "docker-down" | "karate-docker-down")
+        );
     }
     assert!(tail_command_help("verify", "description").is_none());
     for command in ["docker-reset", "karate-docker-reset"] {
@@ -301,6 +305,21 @@ fn maven_passthrough_rejects_bare_commands_before_separator() {
         validate_maven_passthrough_args(&command, &[OsString::from("verity-ut")]).unwrap_err();
     assert!(error.contains("Extra Maven arguments for verify must follow '--'"));
     assert!(error.contains("Did you mean 'verify-ut'?"));
+}
+
+#[test]
+fn docker_recreate_routes_command_named_services_as_option_values() {
+    for command in ["docker-up", "karate-docker-up"] {
+        for service in ["test", "build", "run"] {
+            let args = [command, "--recreate-service", service].map(OsString::from);
+            let Action::DispatchToBackend(invocations) = parse_invocation(args.to_vec()).unwrap() else {
+                panic!("expected backend dispatch");
+            };
+            assert_eq!(invocations.len(), 1);
+            assert_eq!(invocations[0].args[0], command);
+            assert_eq!(&invocations[0].args[3..], &args[1..]);
+        }
+    }
 }
 
 #[test]

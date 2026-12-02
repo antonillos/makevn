@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
     assert not (repo / ".makevn/config").exists()
     call(repo, "init")
     doctor = call(repo, "doctor")
+    health_question = questions(doctor)["app_health_url"]
+    assert "locally started application" in health_question["prompt"], health_question
     config = repo / ".makevn/config"
     config.write_text(config.read_text() + '# Keep user settings\nCUSTOM_SETTING="preserved"\n')
     doctor = call(repo, "doctor")
@@ -66,6 +68,14 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
                                             "local_containers", "karate_app_profiles"}, doctor
     assert doctor["interactive_setup"]["requires_tty"] is False
     assert "configuration is pending" in doctor["message"]
+    composite = call(repo, "composite_run", error=True, **{"fail-fast": False},
+                     steps=[{"tool": "doctor"}, {"tool": "doctor"}])
+    workflow = composite["untrustedData"]["workflow"]
+    assert workflow["setupPending"] is True
+    assert workflow["executedSteps"] == 1
+    assert questions(workflow["steps"][0]) == available
+    assert workflow["steps"][0]["interactive_setup"]["setupToken"] == doctor["interactive_setup"]["setupToken"]
+    assert "ask the user" in composite["nextSuggestion"]
     with patch.dict(os.environ, {"SPRING_PROFILES_ACTIVE": "", "LOCAL_CONTAINERS": ""}):
         overridden = questions(call(repo, "doctor"))
         assert "local_containers" not in overridden and "karate_app_profiles" not in overridden
@@ -120,6 +130,37 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
     result = subprocess.run(["bash", "-c", 'source "$1"; printf "%s" "$MAKEVN_APP_HEALTH_URL"',
                              "bash", str(config)], cwd=repo, text=True, capture_output=True, check=True)
     assert result.stdout == special_url
+
+    before = config.read_bytes()
+    configure(repo, completed, {"kafka_bootstrap_servers": "localhost:99999"}, error=True)
+    assert config.read_bytes() == before
+    scoped = configure(repo, completed, {
+        "compose_project_scope": "worktree",
+        "kafka_bootstrap_servers": "localhost:19092",
+    })
+    assert questions(scoped) == {}
+    assert scoped["compose_project_scope"] == "worktree", scoped
+    assert "MAKEVN_KAFKA_BOOTSTRAP_SERVERS=localhost:19092" in config.read_text()
+    assert configure(repo, completed, {"compose_project_scope": "compose"},
+                     error=True)["errorCode"] == "STALE_SETUP_TOKEN"
+    restored = configure(repo, scoped, {"compose_project_scope": "compose",
+                                        "kafka_bootstrap_servers": ""})
+    assert restored["compose_project_scope"] == "compose", restored
+
+    config.write_text("\n".join(line for line in config.read_text().splitlines()
+                                  if not line.startswith("MAKEVN_KARATE_APP_PROFILES=")) + "\n")
+    second_workflow = workflows / "karate-b.yml"
+    ambiguous_workflow = second_workflow.read_text()
+    second_workflow.unlink()
+    automatic = call(repo, "doctor")
+    profiles = questions(automatic)["karate_app_profiles"]
+    assert profiles["suggestedValue"] == "local", profiles
+    assert profiles["options"] == ["@auto"], profiles
+    confirmed = configure(repo, automatic, {"karate_app_profiles": "@auto"})
+    assert "karate_app_profiles" not in questions(confirmed)
+    assert "MAKEVN_KARATE_APP_PROFILES=@auto" in config.read_text()
+    second_workflow.write_text(ambiguous_workflow)
+    assert questions(call(repo, "doctor"))["karate_app_profiles"]["options"] == []
 
 with tempfile.TemporaryDirectory(prefix="makevn-doctor-unsupported-") as directory:
     repo = Path(directory)

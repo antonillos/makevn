@@ -536,9 +536,11 @@ if [ -f "$JACOCO_BASE/jacoco.csv" ]; then
   CHANGED_CLASSES_FILE=$(mktemp)
   printf '%s\n' "$CHANGED_FILES" > "$CHANGED_CLASSES_FILE"
   set +e
-  python3 - "$CHANGED_CLASSES_FILE" "$JACOCO_BASE/jacoco.csv" "$MIN_COVERAGE_PCT" <<'PY'
+  python3 - "$CHANGED_CLASSES_FILE" "$JACOCO_BASE/jacoco.csv" "$MIN_COVERAGE_PCT" "${BASH_SOURCE[0]}" <<'PY'
 import csv
 import os
+import shutil
+import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -591,11 +593,42 @@ for fqcn, file_path in changed_targets.items():
     else:
         matched_rows.append((fqcn, file_path, row))
 
+if missing_targets and os.environ.get("MAKEVN_COVERAGE_SCOPED") == "true":
+    sys.path.insert(0, str(Path(sys.argv[4]).resolve().parents[1] / "common"))
+    from java_source_evidence import non_executable_sources
+
+    java_home = os.environ.get("MAKEVN_COVERAGE_JAVA_HOME")
+    javap = str(Path(java_home) / "bin/javap") if java_home else shutil.which("javap")
+    try:
+        ignored_sources = non_executable_sources(
+            {path for _, path in missing_targets}, Path.cwd(),
+            os.environ.get("MAKEVN_COVERAGE_STATE"), javap,
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"⚠  Could not classify absent classes from focused bytecode: {exc}")
+        ignored_sources = set()
+    for path in sorted(ignored_sources):
+        print(f"⊘  {path}: no executable Java methods in focused bytecode")
+    missing_targets = [target for target in missing_targets if target[1] not in ignored_sources]
+
+if missing_targets:
+    print("│")
+    print("├  Missing JaCoCo evidence")
+    print("│")
+    for _, file_path in sorted(missing_targets, key=lambda target: target[1]):
+        print(f"⚠  {file_path}: class absent from JaCoCo CSV")
+    print("│  Check aggregate report module dependencies and JaCoCo exclusions for absent classes.")
+    print("│  Run makevn jacoco-inspect --base REF with the same comparison base.")
+    print("│  If an XML report is available, add --jacoco-xml PATH to compare it with the configured exclusions.")
+
 if not matched_rows:
     print("│")
     print("├  Changed modules")
     print("│")
-    print("⊘ No changed production classes were found in jacoco.csv.")
+    if missing_targets:
+        print("⊘ Changed module coverage gate not evaluated: no changed classes matched JaCoCo CSV.")
+    else:
+        print("⊘ Changed module coverage gate not applicable: no executable changed sources to measure.")
     sys.exit(0)
 
 module_totals = defaultdict(lambda: {
@@ -623,6 +656,8 @@ for fqcn, file_path, row in matched_rows:
         "module": module,
         "inst_pct": pct(inst_covered, inst_missed),
         "branch_pct": pct(branch_covered, branch_missed),
+        "branch_covered": branch_covered,
+        "branch_total": branch_covered + branch_missed,
         "line_covered": line_covered,
         "line_total": line_covered + line_missed,
     }
@@ -674,21 +709,11 @@ for module in sorted(module_totals):
             print(
                 f"│  {class_icon} {class_info['fqcn']}: "
                 f"instructions {class_info['inst_pct']:.2f}%, "
-                f"branches {class_info['branch_pct']:.2f}%{line_fragment}"
+                f"branches {class_info['branch_pct']:.2f}% "
+                f"({class_info['branch_covered']}/{class_info['branch_total']}){line_fragment}"
             )
     if verbose:
         print("│")
-
-if missing_targets:
-    print("│")
-    print("├  Ignored")
-    print("│")
-    print(f"⊘  {len(missing_targets)} changed production classes not found in jacoco.csv")
-    if verbose:
-        for fqcn, file_path in missing_targets:
-            print(f"│  {'.'.join(fqcn)} ({file_path})")
-    else:
-        print("│  run with --verbose to list ignored classes")
 
 below_threshold_classes = sorted(
     (class_info for class_info in all_changed_classes if class_info["inst_pct"] < min_threshold),
@@ -715,10 +740,17 @@ if failing_modules:
     )
     sys.exit(1)
 
-print(
-    "✓  changed module coverage gate met: "
-    f"all changed modules are >= {min_threshold:.2f}% instruction coverage"
-)
+if missing_targets:
+    print(
+        "⚠  Partial changed module coverage: "
+        f"measured classes meet the {min_threshold:.2f}% module threshold; "
+        "classes missing from JaCoCo CSV were not evaluated."
+    )
+else:
+    print(
+        "✓  changed module coverage gate met: "
+        f"all changed modules are >= {min_threshold:.2f}% instruction coverage"
+    )
 PY
   MODULE_EXIT_CODE=$?
   set -e

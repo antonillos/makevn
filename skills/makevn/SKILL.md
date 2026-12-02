@@ -16,6 +16,9 @@ profile and manifest files are managed state. A skill is not a runtime dependenc
 
 1. Find the Git worktree root (`.git` can be a file). Run there or pass CLI
    `--repo` / MCP `repo`. Maven subdirectories are resolved internally.
+   In OpenCode, keep the session in the workspace that supplies its MCP
+   configuration and pass the linked worktree's absolute `repo` consistently.
+   Confirm the active MCPs, file-tool access and doctor repository root.
 2. In an MCP session, call MCP `doctor`. For direct CLI use, run
    `makevn doctor --compact`. Unsupported means no Maven project: stop adoption
    and verification without init or refresh.
@@ -78,6 +81,16 @@ preference, not engine startup or proof of readiness.
 | Container prerequisites, readiness, diagnosis or lifecycle | [makevn-docker](../makevn-docker/SKILL.md) |
 | Managed application E2E or an externally managed application | [makevn-karate](../makevn-karate/SKILL.md) |
 | Format, Checkstyle, coverage, CRAP or mutation | [makevn-quality](../makevn-quality/SKILL.md) |
+
+For a request to format and run named tests, delegate the entire run to one
+low-cost subagent at low reasoning effort when the client supports delegation.
+Pass the worktree and exact test names. Have it load `makevn-quality` and
+`makevn-test` and call `composite_run` once with `fail-fast: true` and two steps:
+1. `format` with `apply: true`.
+2. `test` with all requested names in one comma-separated `name` value.
+
+Omit `mvnd` on both steps to honor the worktree preference. Wait for the result
+and check the test execution evidence before proceeding to any requested commit.
 
 For product validation against real repositories, load
 [makevn-product-test](../makevn-product-test/SKILL.md).
@@ -222,6 +235,17 @@ Testcontainers engine requirements still apply. Explicit Compose lifecycle and
 readiness commands require an actual selected file and cannot use `none`.
 To change a saved selection, use interactive `makevn doctor --reset-config`
 (which resets other preferences too), then answer setup again. Reset is CLI-only.
+
+## Local release preview
+
+Use `makevn release-prepare-dry-run` or MCP `release_prepare_dry_run` with a
+Git checkout whose tracked files match HEAD. MakeVN creates a private checkout
+of committed files, uses Maven's standard release strategy with local Git and
+prints the checkout path. Keep that directory to inspect Maven's preview files
+and logs, then remove it when finished. Project preparation and completion
+goals still come from the POM. Custom release-strategy phases are excluded.
+The preview does not require `SCM_TOKEN`. Dependency repositories can still
+require their normal Maven credentials.
 
 ## Native secrets for Maven settings
 

@@ -179,6 +179,19 @@ class MavenSecretsTest(unittest.TestCase):
             self.assertIn("401 auth: [REDACTED]", result.stdout)
             self.assertIn("403 forbidden", result.stdout)
 
+    def test_local_release_preview_does_not_resolve_or_forward_scm_token(self):
+        with patch.dict(os.environ, {"SCM_TOKEN": "fake-secret", "GIT_DIR": "/original/.git", "MAKEVN_LOCAL_RELEASE_DRY_RUN": "1"}, clear=True), \
+                patch.object(secrets, "references", return_value=["SCM_TOKEN"]), \
+                patch.object(secrets, "lookup_user_account") as lookup, \
+                patch.object(os, "execvpe", side_effect=SystemExit(0)) as execute:
+            with self.assertRaises(SystemExit):
+                secrets.run(["mvn", "release:prepare"])
+            lookup.assert_not_called()
+            self.assertNotIn("SCM_TOKEN", execute.call_args.args[2])
+            self.assertNotIn("GIT_DIR", execute.call_args.args[2])
+            self.assertEqual(execute.call_args.args[2]["GIT_ALLOW_PROTOCOL"], "file")
+            self.assertNotIn("MAKEVN_LOCAL_RELEASE_DRY_RUN", execute.call_args.args[2])
+
     def test_user_keychain_precedes_inherited_value(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "mvnw"

@@ -4,6 +4,45 @@ use std::io::Write;
 use std::os::unix::fs::symlink;
 
 #[test]
+fn failure_tail_prefers_latest_captured_step_and_ignores_external_receipts() {
+    let root = std::env::temp_dir().join(crate::mcp_execution::new_id().unwrap());
+    let id = crate::mcp_execution::new_id().unwrap();
+    let directory = root.join(&id);
+    crate::mcp_execution::private_directory(&directory).unwrap();
+    let store = ExecutionStore { root, session_id: id.clone() };
+    let stdout = directory.join("2.stdout.log");
+    let stderr = directory.join("2.stderr.log");
+    let record: ExecutionRecord = serde_json::from_value(json!({
+        "executionId":id,"sessionId":id,"command":"verify","repo":"/repo",
+        "repositories":["/repo"],"pullRequests":[],"startedAtMs":0,"durationMs":0,
+        "state":"failed","logPaths":[stdout,"/different/99.stdout.log"],"exitCode":1
+    }))
+    .unwrap();
+    fs::write(directory.join("0.stdout.log"), "earlier step\n").unwrap();
+    fs::write(directory.join("supervisor.log"), "supervisor message\n").unwrap();
+    assert_eq!(failure_tail(&store, &record).unwrap()["lines"], json!(["supervisor message"]));
+
+    fs::write(&stdout, "latest stdout\n").unwrap();
+    symlink(directory.join("0.stdout.log"), &stderr).unwrap();
+    assert_eq!(failure_tail(&store, &record).unwrap()["lines"], json!(["latest stdout"]));
+
+    fs::remove_file(&stderr).unwrap();
+    fs::write(&stderr, format!("{}\nlatest failure\n", "x".repeat(STREAM_BYTES as usize))).unwrap();
+    let tail = failure_tail(&store, &record).unwrap();
+    assert_eq!(tail["source"], json!(stderr));
+    assert_eq!(tail["lines"], json!(["latest failure"]));
+    assert_eq!(tail["truncated"], true);
+
+    let succeeded = ExecutionRecord {
+        state: "succeeded".into(),
+        exit_code: Some(0),
+        ..record
+    };
+    assert!(failure_tail(&store, &succeeded).is_none());
+    fs::remove_dir_all(&store.root).unwrap();
+}
+
+#[test]
 fn cli_accepts_help_and_validates_snapshot_options() {
     assert!(cli(vec![]).is_err());
     assert!(cli(vec!["-h".into()]).is_ok());

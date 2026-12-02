@@ -40,6 +40,11 @@ rerun the appropriate coverage-producing flow. Do not switch to raw Maven.
 
 ### Changed-code checks
 
+For line and branch coverage by changed class, use MCP `coverage_changes` with
+`verbose: true` on fresh JaCoCo evidence. Its class rows include covered/total
+counts for branches and executable lines. Use those rows directly when reporting
+coverage for changed classes.
+
 Before queuing coverage/CRAP steps, inspect the fixture's effective JaCoCo
 agent configuration, including inherited parents and active profiles. Use
 MCP `jacoco_inspect` (CLI `makevn jacoco-inspect`) for explicit Maven effective
@@ -53,6 +58,12 @@ expected error or skip. No local declaration alone does not prove absence when
 parent/profile configuration is unresolved; resolve that uncertainty first.
 When an agent is configured, preserve the normal verification/coverage/CRAP flow;
 missing or stale execution data remains an error, never an automatic skip.
+
+When coverage or CRAP reports an absent class, use `jacoco_inspect` with the
+same `base` and `jacoco-xml` report path. Review `reportEvidence` for the
+distinction between a configured report exclusion, an unexplained absence and
+an unresolved module. A matching agent exclusion is listed separately. Treat
+these findings as diagnostics and preserve the original gate.
 
 Inspect `verify_changes_preview` separately. For projects with configured JaCoCo, reuse the same focused evidence:
 
