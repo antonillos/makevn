@@ -39,8 +39,13 @@ def configure_pom(pom, checkout):
         return element
 
     scm = child(project, "scm")
-    for name in ("connection", "developerConnection"):
-        child(scm, name).text = "scm:git:" + checkout.as_uri()
+    for index, name in enumerate(("connection", "developerConnection")):
+        tag = namespace + name
+        element = scm.find(tag)
+        if element is None:
+            element = ET.Element(tag)
+            scm.insert(index, element)
+        element.text = "scm:git:" + checkout.as_uri()
 
     def configure_preview(plugin):
         execution = identified_child(child(plugin, "executions"), "execution", "id", "default-cli")
@@ -54,8 +59,16 @@ def configure_pom(pom, checkout):
             child(config, name).text = value
 
     plugins = child(child(project, "build"), "plugins")
-    plugin = identified_child(plugins, "plugin", "artifactId", "maven-release-plugin")
-    child(plugin, "groupId").text = "org.apache.maven.plugins"
+    plugin = next((
+        candidate for candidate in plugins.findall(namespace + "plugin")
+        if candidate.findtext(namespace + "artifactId") == "maven-release-plugin"
+        and candidate.findtext(namespace + "groupId", "org.apache.maven.plugins")
+        == "org.apache.maven.plugins"
+    ), None)
+    if plugin is None:
+        plugin = ET.SubElement(plugins, namespace + "plugin")
+        child(plugin, "groupId").text = "org.apache.maven.plugins"
+        child(plugin, "artifactId").text = "maven-release-plugin"
     configure_preview(plugin)
 
     # Active project profiles can override plugin settings at model merge time.

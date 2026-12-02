@@ -61,7 +61,13 @@ class ReleaseDryRunTest(unittest.TestCase):
         checkout = release.prepare_checkout(self.repo, self.base)
         self.addCleanup(shutil.rmtree, checkout.parent)
         pom = ET.parse(checkout / "code/pom.xml")
-        config = pom.find("m:build/m:plugins/m:plugin/m:executions/m:execution/m:configuration", NS)
+        plugin = pom.find("m:build/m:plugins/m:plugin", NS)
+        self.assertEqual([element.tag for element in plugin][:2],
+                         [f"{{{NS['m']}}}groupId", f"{{{NS['m']}}}artifactId"])
+        scm = pom.find("m:scm", NS)
+        self.assertEqual([element.tag for element in scm][:2],
+                         [f"{{{NS['m']}}}connection", f"{{{NS['m']}}}developerConnection"])
+        config = plugin.find("m:executions/m:execution/m:configuration", NS)
         self.assertEqual(config.findtext("m:releaseStrategyId", namespaces=NS), "default")
         self.assertEqual(config.findtext("m:dryRun", namespaces=NS), "true")
         self.assertEqual(config.findtext("m:resume", namespaces=NS), "false")
