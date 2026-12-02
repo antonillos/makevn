@@ -238,6 +238,12 @@ To change a saved selection, use interactive `makevn doctor --reset-config`
 
 ## Native secrets for Maven settings
 
+For trusted projects whose release preparation reads `SCM_TOKEN` directly, use
+`makevn release-prepare-dry-run --use-scm-token` or set `use-scm-token: true` on
+MCP `release_prepare_dry_run`. This resolves `SCM_TOKEN` through the same local
+sources even when Maven settings do not reference it. Maven receives the value
+in its environment and MakeVN redacts it from captured output.
+
 MakeVN resolves `${env.NAME}` references in Maven user and installation settings
 immediately before invoking Maven. It first looks in the native store for service
 `NAME` and the current operating-system user as the account. It then uses the

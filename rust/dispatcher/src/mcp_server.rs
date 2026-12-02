@@ -687,7 +687,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "test_compile", description: "Compile Maven tests.", command: &["test-compile"], options: &[COMMON_REPO] },
     ToolSpec { name: "compile_tests", description: "Compile Maven tests.", command: &["compile-tests"], options: &[COMMON_REPO] },
     ToolSpec { name: "validate", description: "Validate the Maven project model.", command: &["validate"], options: &[COMMON_REPO, COMPACT] },
-    ToolSpec { name: "release_prepare_dry_run", description: "Simulate Maven release preparation in batch mode with default versions and tag. Maven can run preparation goals and write preview files.", command: &["release-prepare-dry-run"], options: &[COMMON_REPO, COMPACT] },
+    ToolSpec { name: "release_prepare_dry_run", description: "Simulate Maven release preparation in batch mode with default versions and tag. Maven can run preparation goals and write preview files.", command: &["release-prepare-dry-run"], options: &[COMMON_REPO, ToolOption { name: "use-scm-token", ty: "boolean", description: "Resolve SCM_TOKEN locally from the native secret store or environment. Enable only for a trusted project that requires it.", required: false }, COMPACT] },
     ToolSpec { name: "package", description: "Compile and package without running tests.", command: &["package"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "build", description: "Full Maven build (compile, test, package).", command: &["build"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "clean", description: "Clean Maven build output; first archive manifest-owned legacy focused JaCoCo HTML while preserving XML, CSV and snapshot evidence. For diagnosed stale generated-source compilation failures, set clean-generated-contract-targets=true, then retry the original test or verification without fast. If cleanup fails, inspect untrustedData and logPaths before retrying; do not move the cleanup flag to test or verification tools.", command: &["clean"], options: &[COMMON_REPO, CLEAN_GENERATED_CONTRACT_TARGETS, COMPACT] },
@@ -1516,7 +1516,7 @@ fn push_maven_properties(cmd_args: &mut Vec<String>, value: &Value) -> Result<()
 
 fn push_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) -> Result<(), String> {
     match name {
-        "diagram" | "explain" | "apply" | "clean-generated-contract-targets" | "dry-run" | "fast" | "mvnd" | "force" | "verbose" | "isolated" | "record-test-impact" | "defer-global-coverage" | "changed-tests" => {
+        "diagram" | "explain" | "apply" | "use-scm-token" | "clean-generated-contract-targets" | "dry-run" | "fast" | "mvnd" | "force" | "verbose" | "isolated" | "record-test-impact" | "defer-global-coverage" | "changed-tests" => {
             push_boolean_option(cmd_args, name, value)
         }
         "focused" => push_focused_option(cmd_args, value)?,

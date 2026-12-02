@@ -254,6 +254,7 @@ def run_secret_lookup(command):
 
 def run(arguments):
     environment = os.environ.copy()
+    use_scm_token = environment.pop("MAKEVN_RELEASE_USE_SCM_TOKEN", "") == "true"
     # Existing env assignments belong to the child and take precedence over the store.
     offset = 1 if arguments and arguments[0] == "env" else 0
     while offset and offset < len(arguments) and "=" in arguments[offset]:
@@ -264,6 +265,8 @@ def run(arguments):
     if not command or Path(command[0]).name not in {"mvn", "mvnw"}:
         os.execvpe(arguments[0], arguments, environment)
     names = references(settings_paths(command, Path.cwd(), environment))
+    if use_scm_token and "release:prepare" in command and "SCM_TOKEN" not in names:
+        names.append("SCM_TOKEN")
     missing = []
     for name in names:
         value = lookup_user_account(name)
