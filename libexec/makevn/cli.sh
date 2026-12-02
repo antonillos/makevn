@@ -59,7 +59,7 @@ Usage:
   makevn [--repo PATH] test-impact-preview [--graph [--focus CLASS [--depth N] [--limit N] [--all]]]
   makevn [--repo PATH] [--compact] uninstall [--dry-run]
   makevn [--repo PATH] validate [-- EXTRA_MAVEN_ARGS...]
-  makevn [--repo PATH] release-prepare-dry-run [--use-scm-token]
+  makevn [--repo PATH] release-prepare-dry-run
   makevn [--repo PATH] verify [-- EXTRA_MAVEN_ARGS...]
   makevn [--repo PATH] verify-changes [--base REF] [--focused|--exhaustive] [--record-test-impact] [--defer-global-coverage] [-- EXTRA_MAVEN_ARGS...]
   makevn [--repo PATH] verify-changes-preview [--diagram] [--explain] [--base REF] [--focused|--exhaustive] [--record-test-impact] [--defer-global-coverage]

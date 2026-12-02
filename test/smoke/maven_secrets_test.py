@@ -179,39 +179,18 @@ class MavenSecretsTest(unittest.TestCase):
             self.assertIn("401 auth: [REDACTED]", result.stdout)
             self.assertIn("403 forbidden", result.stdout)
 
-    def test_release_can_resolve_direct_scm_token_and_redact_it(self):
-        with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "mvnw"
-            executable.write_text('#!/bin/sh\n[ -z "$MAKEVN_RELEASE_USE_SCM_TOKEN" ] || exit 9\n'
-                                  'printf "token: %s\\n" "$SCM_TOKEN"\n')
-            executable.chmod(0o755)
-            bootstrap = (
-                'import runpy,sys; sys.platform="test"; sys.argv=sys.argv[1:]; '
-                'runpy.run_path(sys.argv[0],run_name="__main__")'
-            )
-            environment = {"SCM_TOKEN": "fake-release-token", "MAKEVN_RELEASE_USE_SCM_TOKEN": "true"}
-            result = subprocess.run(
-                [sys.executable, "-c", bootstrap, str(SCRIPT), str(executable), "release:prepare"],
-                cwd=directory, env=environment, capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, "token: [REDACTED]\n")
-
-    def test_release_requires_scm_token_only_when_opted_in(self):
-        with patch.dict(os.environ, {}, clear=True), \
-                patch.object(secrets, "references", return_value=[]), \
-                patch.object(secrets, "lookup_user_account", return_value=None), \
-                patch.object(secrets, "shell_values", return_value={}), \
-                patch.object(secrets, "lookup", side_effect=secrets.SecretUnavailable("SCM_TOKEN missing")), \
+    def test_local_release_preview_does_not_resolve_or_forward_scm_token(self):
+        with patch.dict(os.environ, {"SCM_TOKEN": "fake-secret", "GIT_DIR": "/original/.git", "MAKEVN_LOCAL_RELEASE_DRY_RUN": "1"}, clear=True), \
+                patch.object(secrets, "references", return_value=["SCM_TOKEN"]), \
+                patch.object(secrets, "lookup_user_account") as lookup, \
                 patch.object(os, "execvpe", side_effect=SystemExit(0)) as execute:
             with self.assertRaises(SystemExit):
                 secrets.run(["mvn", "release:prepare"])
-            execute.assert_called_once()
-            execute.reset_mock()
-            os.environ["MAKEVN_RELEASE_USE_SCM_TOKEN"] = "true"
-            with self.assertRaisesRegex(secrets.SecretUnavailable, "SCM_TOKEN missing"):
-                secrets.run(["mvn", "release:prepare"])
-            execute.assert_not_called()
+            lookup.assert_not_called()
+            self.assertNotIn("SCM_TOKEN", execute.call_args.args[2])
+            self.assertNotIn("GIT_DIR", execute.call_args.args[2])
+            self.assertEqual(execute.call_args.args[2]["GIT_ALLOW_PROTOCOL"], "file")
+            self.assertNotIn("MAKEVN_LOCAL_RELEASE_DRY_RUN", execute.call_args.args[2])
 
     def test_user_keychain_precedes_inherited_value(self):
         with tempfile.TemporaryDirectory() as directory:

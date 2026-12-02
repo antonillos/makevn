@@ -58,15 +58,18 @@ cmd_validate() {
 }
 
 cmd_release_prepare_dry_run() {
-  local repo_root="$1"
+  local repo_root="$1" maven_base checkout preview_base maven_executable
   shift
-  local use_scm_token=false
-  if [[ "${1:-}" == "--use-scm-token" ]]; then
-    use_scm_token=true
-    shift
-  fi
-  [[ $# -eq 0 ]] || makevn_die "Usage: makevn release-prepare-dry-run [--use-scm-token]"
-  MAKEVN_RELEASE_USE_SCM_TOKEN="${use_scm_token}" makevn_run_maven_goal "${repo_root}" release:prepare release-prepare-dry-run "" --batch-mode -Dresume=false -DdryRun=true
+  [[ $# -eq 0 ]] || makevn_die "Usage: makevn release-prepare-dry-run"
+  maven_base="$(makevn_detect_maven_base_path_fresh "${repo_root}")" || makevn_die "No Maven project detected in ${repo_root}"
+  checkout="$(python3 "${MAKEVN_LIBEXEC_DIR}/common/release_dry_run.py" "${repo_root}" "${maven_base}")" || return $?
+  printf 'Isolated release preview and logs: %s\n' "${checkout}"
+  printf '%s\n' 'Using the standard Maven release strategy and local Git. Custom strategy phases are excluded.'
+  preview_base="$(makevn_detect_maven_base_path_fresh "${checkout}")" || return $?
+  maven_executable="$(makevn_maven_executable "${checkout}" "${preview_base}")" || return $?
+  MAKEVN_LOCAL_RELEASE_DRY_RUN=1 makevn_run_logged_in_context "${checkout}" code "${preview_base}" \
+    release-prepare-dry-run release-prepare-dry-run release-prepare-dry-run \
+    "${maven_executable}" -f "${preview_base}/pom.xml" release:prepare --batch-mode -Dresume=false -DdryRun=true -DpushChanges=false
 }
 
 cmd_package() {
