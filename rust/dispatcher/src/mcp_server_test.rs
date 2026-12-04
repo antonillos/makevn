@@ -391,7 +391,7 @@ fn tool_call_validates_name_and_composite_steps() {
 }
 
 #[test]
-fn composite_stops_for_pending_doctor_even_without_fail_fast() {
+fn composite_stops_for_pending_setup_even_without_fail_fast() {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("makevn-pending-{}-{nonce}", process::id()));
     fs::create_dir(&dir).unwrap();
@@ -400,14 +400,17 @@ fn composite_stops_for_pending_doctor_even_without_fail_fast() {
 printf '%s' '{"interactive_setup":{"required":true,"status":"pending","questions":[{"id":"use_mvnd"}],"setupToken":"token"},"suggested_next_step":{"next":""}}' > "$MAKEVN_MCP_DOCTOR_METADATA_OUT"
 "##).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-    let args = json!({"repo": dir.to_str().unwrap(), "fail-fast": false,
-                      "steps": [{"tool": "doctor"}, {"tool": "validate"}]});
-    let output = super::handle_composite_run(&bin, args.as_object().unwrap()).unwrap();
-    let workflow: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(workflow["setupPending"], true);
-    assert_eq!(workflow["exitCode"], 1);
-    assert_eq!(workflow["executedSteps"], 1);
-    assert_eq!(workflow["steps"][0]["interactive_setup"]["questions"][0]["id"], "use_mvnd");
+    for tool in ["doctor", "init"] {
+        let args = json!({"repo": dir.to_str().unwrap(), "fail-fast": false,
+                          "steps": [{"tool": tool}, {"tool": "validate"}]});
+        let output = super::handle_composite_run(&bin, args.as_object().unwrap()).unwrap();
+        let workflow: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(workflow["setupPending"], true);
+        assert_eq!(workflow["exitCode"], 1);
+        assert_eq!(workflow["executedSteps"], 1);
+        assert_eq!(workflow["steps"][0]["interactive_setup"]["questions"][0]["id"], "use_mvnd");
+        assert_eq!(workflow["steps"][0]["interactive_setup"]["setupToken"], "token");
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -682,7 +685,7 @@ fn tools_advertise_only_applicable_output_extensions() {
         assert_eq!(data.get("diagram").is_some(), name == "verify_changes_preview", "{name}");
         assert_eq!(properties.get("graph").is_some(), name == "test_impact_preview", "{name}");
         assert_eq!(properties.get("interactive_setup").is_some(),
-            matches!(name, "doctor" | "doctor_configure"), "{name}");
+            matches!(name, "doctor" | "doctor_configure" | "init"), "{name}");
         if matches!(name, "composite_run" | "parallel_run") {
             let step = &data["workflow"]["properties"]["steps"]["items"]["properties"];
             assert_eq!(step["diagram"]["properties"]["markdown"]["type"], "string");
@@ -1235,7 +1238,8 @@ fn doctor_pending_questions_use_chat_configuration() {
             "setupToken",
             "Suggestions require confirmation",
             "Use MCP tools throughout setup",
-            "call MCP doctor again after initialization",
+            "After MCP init, use its updated diagnosis and setupToken",
+            "If init did not return a diagnosis, run MCP doctor in the same worktree",
             "discard the pre-init token",
             "After a stale-token or concurrent-change rejection, call MCP doctor again",
             "Do not switch to CLI doctor or terminal prompts",

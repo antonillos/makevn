@@ -343,6 +343,43 @@ test_doctor_env_health_url_overrides_config() (
   [[ "${MAKEVN_APP_HEALTH_URL}" == 'http://localhost:18080/from-config/health' ]] || fail 'config value must survive without the exported override'
 )
 
+test_init_returns_post_write_doctor_snapshot() {
+  local repo="${TMP_ROOT}/doctor-after-init"
+  local snapshot="${TMP_ROOT}/doctor-after-init.json"
+  local doctor_snapshot="${TMP_ROOT}/doctor-after-init-reference.json"
+  doctor_health_fixture "${repo}"
+  mkdir -p "${repo}/fake-bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${repo}/fake-bin/mvnd"
+  chmod +x "${repo}/fake-bin/mvnd"
+  printf 'maven system\n' >"${repo}/.tool-versions"
+  local PATH="${repo}/fake-bin:${PATH}"
+  rm -f "${repo}/.makevn/impact.json"
+
+  MAKEVN_MCP_DOCTOR_METADATA_OUT="${snapshot}" "${CLI}" --repo "${repo}" --compact init --force >/dev/null
+  [[ -s "${repo}/.makevn/impact.json" ]] || fail 'initialization must generate impact state'
+  MAKEVN_MCP_INSPECTION=1 MAKEVN_MCP_DOCTOR_METADATA_OUT="${doctor_snapshot}" \
+    "${CLI}" --repo "${repo}" --compact doctor >/dev/null
+  python3 - "${snapshot}" "${repo}" "${doctor_snapshot}" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+snapshot = json.loads(Path(sys.argv[1]).read_text())
+analysis = snapshot["repository_analysis"]
+assert Path(analysis["repo_root"]).resolve() == Path(sys.argv[2]).resolve()
+assert analysis["current_makevn_status"] == "initialized"
+setup = snapshot["interactive_setup"]
+assert setup["required"] and setup["setupToken"]
+assert {"app_health_url", "use_mvnd"} <= {question["id"] for question in setup["questions"]}
+reference = json.loads(Path(sys.argv[3]).read_text())["interactive_setup"]
+assert setup["questions"] == reference["questions"]
+assert setup["setupToken"] == reference["setupToken"]
+PYTHON
+  : > "${snapshot}"
+  MAKEVN_MCP_DOCTOR_METADATA_OUT="${snapshot}" "${CLI}" --repo "${repo}" --compact init --force --dry-run >/dev/null
+  [[ ! -s "${snapshot}" ]] || fail 'dry-run initialization published a doctor snapshot'
+}
+
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   set -euo pipefail
   ROOT_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -368,6 +405,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   test_doctor_health_readline_fallback
   test_doctor_health_config_roundtrip
   test_doctor_env_health_url_overrides_config
+  test_init_returns_post_write_doctor_snapshot
   test_doctor_local_containers_prompt_also_prompts_health
   printf 'Doctor health prompt tests passed\n'
 fi

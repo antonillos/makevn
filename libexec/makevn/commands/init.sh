@@ -40,6 +40,13 @@ cmd_init_parse_options() {
   return 0
 }
 
+makevn_report_post_init_doctor() (
+  [[ -n "${MAKEVN_MCP_DOCTOR_METADATA_OUT:-}" && "$2" != true ]] || return 0
+  export MAKEVN_MCP_INSPECTION=1
+  makevn_collect_doctor_snapshot "$1" || return $?
+  makevn_print_doctor_json > "${MAKEVN_MCP_DOCTOR_METADATA_OUT}"
+)
+
 cmd_init() {
   local repo_root="$1"
   local dry_run=false
@@ -67,7 +74,8 @@ cmd_init() {
       makevn_refresh_impact "${repo_root}" "" init
       makevn_init_static_impact "${repo_root}"
     fi
-    return 0
+    makevn_report_post_init_doctor "${repo_root}" "${dry_run}"
+    return $?
   fi
 
   state_dir="$(makevn_state_dir "${repo_root}")"
@@ -98,6 +106,7 @@ cmd_init() {
   makevn_print_item "created" ".makevn/config"
   makevn_print_item "created" ".makevn/profile.env"
   makevn_print_item "created" ".makevn/logs/"
+  makevn_report_post_init_doctor "${repo_root}" "${dry_run}"
 }
 
 # Updates the caller-local dry_run options.
