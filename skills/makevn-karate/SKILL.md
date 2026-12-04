@@ -48,6 +48,16 @@ the selected project is authorized, use volume-preserving `karate_docker_down`,
 then `karate_docker_up`, then `docker_ps_required` with `compose: "karate"` and an
 appropriate wait. Resume the original scenario only after readiness succeeds.
 Reset deletes the project's volume data and requires separate explicit authorization.
+Pass `wait-seconds` to an authorized `karate_docker_reset` to check availability
+in the same call. If the reset was applied and readiness failed, retry the
+readiness check or inspect the affected service logs.
+
+After a test failure in `karate_all`, use `retry: true` only if package succeeded,
+its artifacts are still present, and build and Compose inputs are unchanged.
+The retry checks required services and starts a fresh application before testing.
+If one service needs recreation after diagnosis, call `karate_docker_up` with
+`recreate-service` for that service before retrying. Inspect `untrustedData.failedTests`
+for bounded scenario details when available.
 
 ### Disabling Compose discovery
 

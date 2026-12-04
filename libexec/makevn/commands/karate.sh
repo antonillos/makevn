@@ -16,7 +16,32 @@ cmd_karate_docker_up() {
 cmd_karate_docker_reset() {
   local repo_root="$1"
   shift
-  makevn_run_docker_lifecycle "${repo_root}" karate reset "$@"
+  local wait_seconds="" readiness_rc=0
+  local -a reset_args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --wait-seconds)
+        [[ $# -ge 2 ]] || makevn_die "Missing value for --wait-seconds"
+        makevn_require_non_negative_integer "$2" "--wait-seconds"
+        wait_seconds="$2"
+        shift 2
+        ;;
+      *)
+        reset_args+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  makevn_run_docker_lifecycle "${repo_root}" karate reset ${reset_args[@]+"${reset_args[@]}"} || return $?
+  [[ -n "${wait_seconds}" ]] || return 0
+  (cmd_docker_ps_required "${repo_root}" --compose karate --wait-seconds "${wait_seconds}") || readiness_rc=$?
+  if [[ "${readiness_rc}" == 0 ]]; then
+    printf '%s\n' 'Karate reset readiness: ready'
+  else
+    printf '%s\n' 'Karate reset readiness: not-ready'
+  fi
+  return "${readiness_rc}"
 }
 
 cmd_karate_test() {
@@ -128,6 +153,10 @@ makevn_run_karate_phase() (
 makevn_parse_karate_all_options() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --retry)
+        retry=true
+        shift
+        ;;
       --app-timezone)
         [[ $# -ge 2 ]] || makevn_die "Missing value for --app-timezone"
         app_timezone="$2"
@@ -150,13 +179,26 @@ makevn_parse_karate_all_options() {
   done
 }
 
+makevn_prepare_karate_package() {
+  local repo_root="$1" maven_base_path="$2" retry="$3"
+
+  if [[ "${retry}" != true ]]; then
+    if [[ "${SKIP_PACKAGE:-false}" != "false" ]]; then
+      printf '%s\n' "$(makevn_dim "Skipping package step (SKIP_PACKAGE=true)")"
+      return 0
+    fi
+    makevn_run_karate_phase 3 cmd_package "${repo_root}" || return $?
+  fi
+  makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
+}
+
 cmd_karate_all() {
   local repo_root="$1"
   local test_rc=0
   local maven_base_path=""
   local health_url=""
   local health_timeout=""
-  local app_timezone=""
+  local app_timezone="" retry=false
   local -a test_args=()
 
   shift
@@ -186,15 +228,14 @@ cmd_karate_all() {
   fi
 
   local -x MAKEVN_KARATE_MANAGED_APP=yes
-  makevn_run_karate_phase 1 cmd_karate_docker_up "${repo_root}"
+  if [[ "${retry}" == true ]]; then
+    printf '%s\n' 'Karate retry: checking the existing Compose stack and reusing the previous package.'
+  else
+    makevn_run_karate_phase 1 cmd_karate_docker_up "${repo_root}" || return $?
+  fi
   makevn_run_karate_phase 2 cmd_docker_ps_required "${repo_root}" --compose karate --wait-seconds 30 || return $?
 
-  if [[ "${SKIP_PACKAGE:-false}" == "false" ]]; then
-    makevn_run_karate_phase 3 cmd_package "${repo_root}"
-    makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
-  else
-    printf '%s\n' "$(makevn_dim "Skipping package step (SKIP_PACKAGE=true)")"
-  fi
+  makevn_prepare_karate_package "${repo_root}" "${maven_base_path}" "${retry}" || return $?
 
   if [[ -n "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" ]]; then
     SPRING_PROFILES_ACTIVE="${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" makevn_run_karate_phase 4 cmd_run_app_bg "${repo_root}" "${health_url}" "${health_timeout}" "${app_timezone}"

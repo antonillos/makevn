@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${ROOT_DIR}/libexec/makevn/common.sh"
+source "${ROOT_DIR}/libexec/makevn/commands/docker.sh"
 source "${ROOT_DIR}/libexec/makevn/commands/karate.sh"
 source "${ROOT_DIR}/libexec/makevn/commands/run.sh"
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/makevn-readiness.XXXXXX")"
@@ -51,6 +52,8 @@ test_probe_statuses_and_limits() (
 )
 test_wait_retries_and_deadline() (
   local calls=0
+  # The stubs advance time explicitly. Disable Bash's wall-clock increments.
+  unset SECONDS
   sleep() { SECONDS=$((SECONDS + 1)); }
   makevn_probe_app_health() { calls=$((calls + 1)); (( calls >= 3 )); }
   SECONDS=0
@@ -132,6 +135,49 @@ test_karate_preflight_and_lifecycle() (
   if cmd_karate_all /fake/repo; then rc=0; else rc=$?; fi
   assert_equal "${rc}" 42
   assert_equal "$(tail -n 1 "${TMP_ROOT}/steps")" stop
+  : >"${TMP_ROOT}/steps"
+  rc=0
+  cmd_karate_all /fake/repo --retry || rc=$?
+  assert_equal "${rc}" 42
+  assert_equal "$(tr '\n' ' ' <"${TMP_ROOT}/steps")" 'readiness ready tests stop '
+  : >"${TMP_ROOT}/steps"
+  readiness_rc=23
+  rc=0
+  cmd_karate_all /fake/repo --retry || rc=$?
+  assert_equal "${rc}" 23
+  assert_equal "$(tr '\n' ' ' <"${TMP_ROOT}/steps")" 'readiness '
+)
+
+test_karate_reset_readiness() (
+  local reset_rc=0 probe_status=0 rc=0 steps="${TMP_ROOT}/reset-steps"
+  makevn_run_docker_lifecycle() {
+    assert_equal "$*" '/fake/repo karate reset'
+    echo reset >>"${steps}"
+    return "${reset_rc}"
+  }
+  cmd_docker_ps_required() {
+    assert_equal "$*" '/fake/repo --compose karate --wait-seconds 0'
+    echo readiness >>"${steps}"
+    return "${probe_status}"
+  }
+  assert_rejected 'non-negative integer' cmd_karate_docker_reset /fake/repo --wait-seconds -1
+  [[ ! -e "${steps}" ]]
+  cmd_karate_docker_reset /fake/repo
+  assert_equal "$(cat "${steps}")" reset
+  : >"${steps}"
+  reset_rc=21
+  cmd_karate_docker_reset /fake/repo --wait-seconds 0 || rc=$?
+  assert_equal "${rc}" 21
+  assert_equal "$(cat "${steps}")" reset
+  reset_rc=0
+  probe_status=23
+  : >"${steps}"
+  cmd_karate_docker_reset /fake/repo --wait-seconds 0 >"${TMP_ROOT}/reset-out" || rc=$?
+  assert_equal "${rc}" 23
+  assert_equal "$(tr '\n' ' ' <"${steps}")" 'reset readiness '
+  assert_equal "$(cat "${TMP_ROOT}/reset-out")" 'Karate reset readiness: not-ready'
+  probe_status=0
+  assert_equal "$(cmd_karate_docker_reset /fake/repo --wait-seconds 0)" 'Karate reset readiness: ready'
 )
 test_run_app_bg_timezone() (
   makevn_start_app_background() {
@@ -150,6 +196,7 @@ test_probe_statuses_and_limits
 test_wait_retries_and_deadline
 test_wait_exited_process
 test_karate_preflight_and_lifecycle
+test_karate_reset_readiness
 python3 "${ROOT_DIR}/test/smoke/karate_readiness_http_fixture.py" "${ROOT_DIR}"
 printf 'Karate readiness tests passed\n'
 
