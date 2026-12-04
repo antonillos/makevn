@@ -112,10 +112,10 @@ def report_paths(root, karate):
         if karate and directory == "surefire-reports":
             reports = target / "karate-reports"
             for pattern in ("*.karate-json.txt", "*.json"):
-                yield from ((path, karate_failures) for path in sorted(reports.glob(pattern)))
+                yield from ((module, path, karate_failures) for path in sorted(reports.glob(pattern)))
             for parent in (target, reports):
-                yield parent / "karate-json" / "karate-events.jsonl", karate_event_failures
-        yield from ((path, junit_failures) for path in (target / directory).glob("TEST-*.xml"))
+                yield module, parent / "karate-json" / "karate-events.jsonl", karate_event_failures
+        yield from ((module, path, junit_failures) for path in (target / directory).glob("TEST-*.xml"))
 
 
 def collect(root, started, log_path, karate):
@@ -124,7 +124,7 @@ def collect(root, started, log_path, karate):
         log = stream.read(MAX_REPORT_BYTES).decode(errors="replace")
     entries = []
     seen_scenarios = {}
-    for path, parse in report_paths(root, karate):
+    for module, path, parse in report_paths(root, karate):
         try:
             if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
                 continue
@@ -134,12 +134,13 @@ def collect(root, started, log_path, karate):
             for parsed in parse(path, log):
                 if isinstance(parsed, tuple):
                     scenario, failure = parsed
-                    if scenario in seen_scenarios:
-                        previous = seen_scenarios[scenario]
-                        for key, value in failure.items():
-                            previous.setdefault(key, value)
+                    key = (module, scenario)
+                    if key in seen_scenarios:
+                        previous = seen_scenarios[key]
+                        for field, value in failure.items():
+                            previous.setdefault(field, value)
                         continue
-                    seen_scenarios[scenario] = failure
+                    seen_scenarios[key] = failure
                 else:
                     failure = parsed
                 if len(entries) == LIMIT:

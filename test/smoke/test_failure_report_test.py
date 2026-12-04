@@ -25,8 +25,8 @@ class FailureReportTest(unittest.TestCase):
         )
         self.started = time.time_ns()
 
-    def report(self, relative, content):
-        path = self.root / "target" / relative
+    def report(self, relative, content, module=""):
+        path = self.root / module / "target" / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
         return path
@@ -117,6 +117,25 @@ class FailureReportTest(unittest.TestCase):
                              "type": "KarateScenarioFailure", "message": message}],
             "failedTestsTruncated": False,
         })
+
+    def test_karate_keeps_identical_scenarios_from_distinct_modules(self):
+        messages = {"first": "first module failure", "second": "second module failure"}
+        with self.log.open("a") as log:
+            log.write("\n".join(messages.values()) + "\n")
+        for module, message in messages.items():
+            (self.root / module).mkdir()
+            (self.root / module / "pom.xml").touch()
+            report = {"relativePath": "users.feature", "scenarioResults": [
+                {"name": "Search", "failed": True, "line": 12, "error": message},
+            ]}
+            self.report("karate-reports/users.json", json.dumps(report), module)
+            self.report("karate-json/karate-events.jsonl",
+                        json.dumps({"type": "FEATURE_EXIT", "data": report}) + "\n", module)
+
+        result = collect(self.root, self.started, self.log, True)
+        self.assertCountEqual([failure["message"] for failure in result["failedTests"]],
+                              messages.values())
+        self.assertFalse(result["failedTestsTruncated"])
 
     def test_karate_jsonl_reads_feature_exit_events(self):
         event = {"type": "FEATURE_EXIT", "data": {
