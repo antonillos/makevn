@@ -326,12 +326,9 @@ fn docker_down_approval(suggestion: &str) -> Option<Value> {
 
 fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallResult) {
     if let Some(snapshot) = &result.doctor_snapshot {
-        if let Some(analysis) = snapshot.get("repository_analysis") {
-            structured["repository_analysis"] = analysis.clone();
-        }
         structured["interactive_setup"] = snapshot["interactive_setup"].clone();
         structured["suggested_next_step"] = snapshot["suggested_next_step"].clone();
-        for field in ["mvnd", "compose_project_scope", "docker_bind_mounts", "docker_e2e_compose"] {
+        for field in ["repository_analysis", "mvnd", "compose_project_scope", "docker_bind_mounts", "docker_e2e_compose"] {
             if let Some(value) = snapshot.get(field) {
                 structured[field] = value.clone();
             }
