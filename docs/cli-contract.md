@@ -236,6 +236,16 @@ recreates its replicas, preserves volumes and leaves dependencies running.
 
 `run-app-bg` starts the built application jar, records its PID under `.makevn/app/`, waits for the configured or detected application health URL, and returns so it can be chained before `karate-test`. `stop-app` validates the recorded jar before stopping the process. `karate-all` composes `karate-docker-up`, `package` unless `SKIP_PACKAGE=true`, `run-app-bg`, `karate-test`, and `stop-app`.
 
+After a test failure, `karate-all --retry` reuses a previous successful package
+and the existing Compose stack when build and Compose inputs are unchanged and
+the packaged artifacts are still present. It checks the required services again
+and starts and verifies a fresh application before testing. MCP uses `retry: true`.
+
+For an authorized `karate-docker-reset`, provide `--wait-seconds N` to check required
+services after restart. A failed readiness probe after an applied reset returns a
+nonzero exit code. MCP reports `untrustedData.resetReadiness` so clients can retry
+readiness separately.
+
 ### Coverage Analysis Commands
 
 ```bash

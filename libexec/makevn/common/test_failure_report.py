@@ -91,8 +91,19 @@ def karate_scenarios(report, log):
         fields = dict(type="KarateScenarioFailure",
                       scenario=confirmed_text(name, log),
                       location=confirmed_text(f"{feature}:{line}", log),
-                      message=failure_message(scenario.get("error"), log))
-        yield {key: value for key, value in fields.items() if value is not None}
+                      message=karate_message(scenario.get("error"), log))
+        yield (feature, line, name), {key: value for key, value in fields.items() if value is not None}
+
+
+def karate_message(error, log):
+    if not isinstance(error, str):
+        return None
+    lines = []
+    for line in error.splitlines()[:20]:
+        line = line.strip()
+        if line and len(line) <= 4096 and line in log and line not in lines:
+            lines.append(line)
+    return bounded_text(" | ".join(lines), 320) if lines else None
 
 
 def report_paths(root, karate):
@@ -100,7 +111,8 @@ def report_paths(root, karate):
         target = module / "target"
         if karate and directory == "surefire-reports":
             reports = target / "karate-reports"
-            yield from ((path, karate_failures) for path in reports.glob("*.karate-json.txt"))
+            for pattern in ("*.karate-json.txt", "*.json"):
+                yield from ((path, karate_failures) for path in sorted(reports.glob(pattern)))
             for parent in (target, reports):
                 yield parent / "karate-json" / "karate-events.jsonl", karate_event_failures
         yield from ((path, junit_failures) for path in (target / directory).glob("TEST-*.xml"))
@@ -111,6 +123,7 @@ def collect(root, started, log_path, karate):
         stream.seek(max(0, os.fstat(stream.fileno()).st_size - MAX_REPORT_BYTES))
         log = stream.read(MAX_REPORT_BYTES).decode(errors="replace")
     entries = []
+    seen_scenarios = {}
     for path, parse in report_paths(root, karate):
         try:
             if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
@@ -118,7 +131,17 @@ def collect(root, started, log_path, karate):
             stat = path.stat()
             if stat.st_mtime_ns < started or stat.st_size > MAX_REPORT_BYTES:
                 continue
-            for failure in parse(path, log):
+            for parsed in parse(path, log):
+                if isinstance(parsed, tuple):
+                    scenario, failure = parsed
+                    if scenario in seen_scenarios:
+                        previous = seen_scenarios[scenario]
+                        for key, value in failure.items():
+                            previous.setdefault(key, value)
+                        continue
+                    seen_scenarios[scenario] = failure
+                else:
+                    failure = parsed
                 if len(entries) == LIMIT:
                     return dict(failedTests=entries, failedTestsTruncated=True)
                 entries.append(failure)

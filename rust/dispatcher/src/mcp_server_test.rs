@@ -694,6 +694,26 @@ fn tools_advertise_only_applicable_output_extensions() {
 }
 
 #[test]
+fn karate_reset_keeps_applied_reset_separate_from_readiness() {
+    let params = json!({"name": "karate_docker_reset"});
+    for (state, exit_code, guidance) in [
+        ("ready", 0, "required Karate services passed readiness"),
+        ("not-ready", 1, "retry only docker_ps_required"),
+    ] {
+        let output = format!("Karate reset readiness: {state}");
+        let result = super::ToolCallResult {
+            output, exit_code, duration_ms: 0, doctor_snapshot: None,
+            next_suggestion: None, test_failures: None,
+        };
+        let response = super::standard_tool_result(&result, &params);
+        assert_eq!(response["isError"], exit_code != 0);
+        let structured = &response["structuredContent"];
+        assert_eq!(structured["untrustedData"]["resetReadiness"], state);
+        assert!(structured["nextSuggestion"].as_str().unwrap().contains(guidance));
+    }
+}
+
+#[test]
 fn workflow_failure_reaches_outer_result_and_collects_logs() {
     for tool in ["composite_run", "parallel_run"] {
         let params = json!({"name": tool, "arguments": {"steps": [{"tool": "doctor"}]}});

@@ -70,7 +70,8 @@ class FailureReportTest(unittest.TestCase):
         xml_report.open.return_value = BytesIO(xml.encode("utf-8"))
         karate_report = Mock()
         karate_report.open.return_value = BytesIO(karate.encode("utf-8"))
-        failures = [*junit_failures(xml_report, log), *karate_failures(karate_report, log)]
+        failures = [*junit_failures(xml_report, log),
+                    *(failure for _, failure in karate_failures(karate_report, log))]
         self.assertNotIn(secret, json.dumps(failures))
         self.assertCountEqual(failures, [
             {"type": "failure", "className": "example.ExampleTest"},
@@ -98,6 +99,24 @@ class FailureReportTest(unittest.TestCase):
         self.assertEqual(collect(self.root, self.started, self.log, True)["failedTests"], [
             {"scenario": "Search", "location": "users.feature:12", "type": "KarateScenarioFailure"},
         ])
+
+    def test_karate_merges_duplicate_scenarios_and_preserves_safe_timeout(self):
+        message = "condition not met within 60000ms"
+        with self.log.open("a") as log:
+            log.write(message + "\n")
+        report = {"relativePath": "users.feature", "scenarioResults": [
+            {"name": "Search", "failed": True, "line": 12},
+        ]}
+        self.report("karate-reports/users.karate-json.txt", json.dumps(report))
+        report["scenarioResults"][0]["error"] = "value=[PRIVATE]\n" + message
+        self.report("karate-reports/users.json", json.dumps(report))
+        self.report("karate-reports/karate-json/karate-events.jsonl",
+                    json.dumps({"type": "FEATURE_EXIT", "data": report}) + "\n")
+        self.assertEqual(collect(self.root, self.started, self.log, True), {
+            "failedTests": [{"scenario": "Search", "location": "users.feature:12",
+                             "type": "KarateScenarioFailure", "message": message}],
+            "failedTestsTruncated": False,
+        })
 
     def test_karate_jsonl_reads_feature_exit_events(self):
         event = {"type": "FEATURE_EXIT", "data": {
