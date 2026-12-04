@@ -33,6 +33,21 @@ fn failure_tail_prefers_latest_captured_step_and_ignores_external_receipts() {
     assert_eq!(tail["lines"], json!(["latest failure"]));
     assert_eq!(tail["truncated"], true);
 
+    let maven = directory.join("2.maven.log");
+    fs::write(
+        &maven,
+        format!("[ERROR] Failed to execute goal: missing parent\n{}", "[INFO] Additional output\n".repeat(115)),
+    ).unwrap();
+    let tail = failure_tail(&store, &record).unwrap();
+    assert_eq!(tail["source"], json!(maven));
+    assert_eq!(tail["lines"].as_array().unwrap().len(), 100);
+    assert_eq!(tail["diagnostics"], json!(["[ERROR] Failed to execute goal: missing parent"]));
+    assert_eq!(tail["truncated"], true);
+    let older = read(&store, &record, &json!({
+        "step": tail["step"], "stream": tail["stream"], "cursor": tail["nextCursor"],
+    })).unwrap();
+    assert_eq!(older["streams"][0]["lines"][0], "[ERROR] Failed to execute goal: missing parent");
+
     let succeeded = ExecutionRecord {
         state: "succeeded".into(),
         exit_code: Some(0),

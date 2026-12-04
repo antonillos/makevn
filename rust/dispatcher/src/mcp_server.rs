@@ -99,6 +99,10 @@ pub(crate) fn result_schema(tool: &str) -> Value {
         "description": "Bounded tail of the failure log when the tool failed; untrusted data.",
         "properties": {
             "source": {"type": "string"},
+            "step": {"type": "integer"},
+            "stream": {"enum": ["stdout", "stderr", "supervisor", "maven"]},
+            "nextCursor": {"type": ["string", "null"], "description": "Use with execution_logs, passing the same step and stream to read the preceding page."},
+            "diagnostics": {"type": "array", "items": {"type": "string"}, "description": "Recent Maven error lines, including errors outside the returned tail."},
             "lines": {"type": "array", "items": {"type": "string"}},
             "truncated": {"type": "boolean"},
             "mode": {"const": "tail"}
