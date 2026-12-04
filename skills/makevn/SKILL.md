@@ -25,7 +25,9 @@ profile and manifest files are managed state. A skill is not a runtime dependenc
 3. Follow doctor's independent initialization recommendation: missing → `init`,
    stale/incomplete → `init --force`, current → neither. A `.makevn/` directory
    alone does not prove initialization. Force preserves user configuration.
-4. Call doctor again after initialization; discard the pre-init setup token.
+4. After MCP init, use the returned doctor diagnosis and discard the pre-init
+   setup token. With CLI init or an older MCP server that did not return a
+   diagnosis, call doctor again in the same worktree.
    Resolve pending questions with the user and `doctor_configure`. Follow the
    decision table below and read the [setup and recovery rules](references/workflows.md#setup-decisions-and-recovery)
    before answering questions or recovering from errors.
@@ -39,9 +41,10 @@ the user's `use_mvnd` answer and save it through `doctor_configure`.
 ## Setup decision table
 
 `doctor` diagnoses; `init` creates or repairs repository integration and detected
-state; successful `doctor_configure` saves user answers and returns a fresh
-diagnosis. Initialization does not answer pending questions. Handle failures
-before interpreting readiness; an error response can contain an older diagnosis.
+state and returns a fresh diagnosis in MCP. Successful `doctor_configure`
+saves user answers and returns a fresh diagnosis. Initialization does not answer
+pending questions. Handle failures before interpreting readiness because an error
+response can contain an older diagnosis.
 Then evaluate initialization and pending questions separately.
 
 In an MCP session, keep the entire setup sequence in MCP: `doctor`, `init` when
@@ -55,8 +58,8 @@ retry through MCP, or report the blocker.
 | Wrong repository/subdirectory | Resolve the Git worktree root, then run doctor there. Keep the same `repo` throughout setup. |
 | Call fails or diagnosis is missing/inconsistent | Inspect structured diagnostics and logs; follow the recovery reference before continuing. Do not repeat unchanged calls or guess setup values. |
 | Maven support is unsupported | Stop adoption and verification; do not init or refresh. |
-| Initialization missing | Run `init`, then doctor again before asking/submitting setup answers. |
-| Initialization stale/incomplete | Run `init` with `force: true` (CLI `init --force`), then doctor again. Preserve user configuration. |
+| Initialization missing | Run `init` and use the fresh diagnosis before asking/submitting setup answers. |
+| Initialization stale/incomplete | Run `init` with `force: true` (CLI `init --force`) and use the fresh diagnosis. Preserve user configuration. |
 | Initialization current | Skip init/refresh, even when setup questions remain. |
 | Current initialization, pending questions | Ask only unanswered decisions; call `doctor_configure` separately with the latest token and typed answers. |
 | Current initialization, no pending questions | Continue the requested workflow; do not call `doctor_configure` with an empty answers object. |
