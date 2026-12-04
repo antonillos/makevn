@@ -179,6 +179,19 @@ makevn_parse_karate_all_options() {
   done
 }
 
+makevn_prepare_karate_package() {
+  local repo_root="$1" maven_base_path="$2" retry="$3"
+
+  if [[ "${retry}" != true ]]; then
+    if [[ "${SKIP_PACKAGE:-false}" != "false" ]]; then
+      printf '%s\n' "$(makevn_dim "Skipping package step (SKIP_PACKAGE=true)")"
+      return 0
+    fi
+    makevn_run_karate_phase 3 cmd_package "${repo_root}" || return $?
+  fi
+  makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
+}
+
 cmd_karate_all() {
   local repo_root="$1"
   local test_rc=0
@@ -222,14 +235,7 @@ cmd_karate_all() {
   fi
   makevn_run_karate_phase 2 cmd_docker_ps_required "${repo_root}" --compose karate --wait-seconds 30 || return $?
 
-  if [[ "${retry}" == true ]]; then
-    makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
-  elif [[ "${SKIP_PACKAGE:-false}" == "false" ]]; then
-    makevn_run_karate_phase 3 cmd_package "${repo_root}" || return $?
-    makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
-  else
-    printf '%s\n' "$(makevn_dim "Skipping package step (SKIP_PACKAGE=true)")"
-  fi
+  makevn_prepare_karate_package "${repo_root}" "${maven_base_path}" "${retry}" || return $?
 
   if [[ -n "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" ]]; then
     SPRING_PROFILES_ACTIVE="${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" makevn_run_karate_phase 4 cmd_run_app_bg "${repo_root}" "${health_url}" "${health_timeout}" "${app_timezone}"

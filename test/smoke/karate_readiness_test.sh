@@ -52,6 +52,8 @@ test_probe_statuses_and_limits() (
 )
 test_wait_retries_and_deadline() (
   local calls=0
+  # The stubs advance time explicitly. Disable Bash's wall-clock increments.
+  unset SECONDS
   sleep() { SECONDS=$((SECONDS + 1)); }
   makevn_probe_app_health() { calls=$((calls + 1)); (( calls >= 3 )); }
   SECONDS=0
