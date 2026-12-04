@@ -125,17 +125,24 @@ pub(crate) fn failure_tail(store: &ExecutionStore, record: &ExecutionRecord) -> 
         .filter_map(|path| captured_step(path, &directory))
         .max()
         .unwrap_or_default();
-    let snapshot = read(store, record, &json!({"step": step, "tail": 40})).ok()?;
+    let snapshot = read(store, record, &json!({"step": step, "tail": 100, "paginate": true})).ok()?;
     let streams = snapshot["streams"].as_array()?;
-    let entry = ["stderr", "maven", "stdout", "supervisor"]
+    let entry = ["maven", "stderr", "stdout", "supervisor"]
         .into_iter()
         .find_map(|stream| {
             streams.iter().find(|entry| entry["stream"] == stream && entry["readStatus"] == "ok")
         })?;
     let stream = entry["stream"].as_str()?;
     let name = stream_name(u64::from(step), stream);
+    let diagnostics = read(store, record, &json!({
+        "step": step, "tail": 12, "stream": stream, "contains": "[ERROR]"
+    })).ok()?;
     Some(json!({
         "source": directory.join(name),
+        "step": step,
+        "stream": stream,
+        "nextCursor": entry["nextCursor"],
+        "diagnostics": diagnostics["streams"][0]["lines"],
         "lines": entry["lines"],
         "truncated": entry["truncated"],
         "mode": "tail"
