@@ -42,6 +42,7 @@ cmd_init_parse_options() {
 
 makevn_report_post_init_doctor() (
   [[ -n "${MAKEVN_MCP_DOCTOR_METADATA_OUT:-}" && "$2" != true ]] || return 0
+  export MAKEVN_MCP_INSPECTION=1
   makevn_collect_doctor_snapshot "$1" || return $?
   makevn_print_doctor_json > "${MAKEVN_MCP_DOCTOR_METADATA_OUT}"
 )

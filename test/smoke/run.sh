@@ -5024,6 +5024,7 @@ main() {
   test_doctor_health_confirms_suggested_default
   test_doctor_health_readline_fallback
   test_doctor_health_config_roundtrip
+  test_init_returns_post_write_doctor_snapshot
   test_doctor_local_containers_prompt_also_prompts_health
   test_doctor_compose_prompt_does_not_chain_local_containers_prompt
   test_doctor_shows_progress_in_tty
