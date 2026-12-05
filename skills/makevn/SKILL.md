@@ -19,15 +19,15 @@ profile and manifest files are managed state. A skill is not a runtime dependenc
    In OpenCode, keep the session in the workspace that supplies its MCP
    configuration and pass the linked worktree's absolute `repo` consistently.
    Confirm the active MCPs, file-tool access and doctor repository root.
-2. In an MCP session, call MCP `doctor`. For direct CLI use, run
-   `makevn doctor --compact`. Unsupported means no Maven project: stop adoption
-   and verification without init or refresh.
+2. For initial setup in this worktree, call MCP `doctor` in an MCP session or
+   run `makevn doctor --compact` for direct CLI use. Unsupported means no Maven
+   project: stop adoption and verification without init or refresh.
 3. Follow doctor's independent initialization recommendation: missing → `init`,
    stale/incomplete → `init --force`, current → neither. A `.makevn/` directory
    alone does not prove initialization. Force preserves user configuration.
-4. After MCP init, use the returned doctor diagnosis and discard the pre-init
-   setup token. With CLI init or an older MCP server that did not return a
-   diagnosis, call doctor again in the same worktree.
+4. After successful non-dry-run MCP init, continue from its updated diagnosis.
+   Discard the pre-init setup token. With CLI init or an older MCP server that
+   did not return a diagnosis, call doctor again in the same worktree.
    Resolve pending questions with the user and `doctor_configure`. Follow the
    decision table below and read the [setup and recovery rules](references/workflows.md#setup-decisions-and-recovery)
    before answering questions or recovering from errors.
@@ -65,6 +65,12 @@ retry through MCP, or report the blocker.
 | Current initialization, no pending questions | Continue the requested workflow; do not call `doctor_configure` with an empty answers object. |
 | Configure succeeds with pending questions | Use its fresh diagnosis/token and resolve only remaining questions. |
 | Configure succeeds with ready setup | Continue from its diagnosis without another routine doctor call. |
+
+Reuse the latest successful diagnosis for the same worktree while its setup and
+prerequisites still apply. Read the result and logs of `format`, `checkstyle`,
+and `test` for their outcomes. Run doctor again when relevant setup or
+prerequisites changed, a setup token is stale, or a specific diagnostic calls
+for a fresh assessment.
 
 On `STALE_SETUP_TOKEN` or a stale-token or concurrent-change rejection from an
 older server, call MCP `doctor` again in the same worktree. Compare the refreshed

@@ -519,6 +519,11 @@ If a `doctor` or `init` step finds pending questions in `composite_run`, the wor
 stops even when `fail-fast` is false. Read that step's `interactive_setup`
 and resolve it before running the remaining steps.
 
+Reuse the latest successful diagnosis for the same worktree while its setup and
+prerequisites still apply. After `format`, `checkstyle`, or `test`, use that
+tool's result and logs. Call doctor again when setup or prerequisites change,
+a setup token becomes stale, or a diagnostic calls for a fresh assessment.
+
 For a string question with `suggestedValue`, use a text field prefilled with that
 value when the client supports editable defaults. Do not assume an option picker
 can prefill its free-text answer. Otherwise, before opening the question interface,
