@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,9 +34,12 @@ struct ActiveExecution {
     cancellation_requested: bool,
 }
 
+type ExecutableRevision = (u64, u64, i64, i64);
+
 struct McpSession {
     store: ExecutionStore,
     executable: PathBuf,
+    executable_revision: Option<ExecutableRevision>,
     backend: PathBuf,
     active: HashMap<String, ActiveExecution>,
     daemon_groups: HashMap<String, mcp_supervisor::DaemonGroup>,
@@ -53,6 +57,7 @@ pub fn run(executable: PathBuf, backend: PathBuf) -> Result<i32, String> {
     }
     let mut session = McpSession {
         store: ExecutionStore::new()?,
+        executable_revision: executable_revision(&executable),
         executable,
         backend,
         active: HashMap::new(),
@@ -62,6 +67,36 @@ pub fn run(executable: PathBuf, backend: PathBuf) -> Result<i32, String> {
     };
     crate::execution_retention::automatic(&session.store);
     session.serve(receiver, interrupted)
+}
+
+fn executable_revision(path: &Path) -> Option<ExecutableRevision> {
+    let metadata = path.metadata().ok()?;
+    Some((
+        metadata.dev(),
+        metadata.ino(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+    ))
+}
+
+fn add_stale_session_warning(
+    message: &mut Value,
+    original: Option<ExecutableRevision>,
+    path: &Path,
+) {
+    let Some(next) = message.pointer_mut("/result/structuredContent/nextSuggestion") else {
+        return;
+    };
+    if !matches!((original, executable_revision(path)), (Some(old), Some(current)) if old != current)
+    {
+        return;
+    }
+    let existing = next.as_str().unwrap_or_default();
+    *next = json!(format!(
+        "This MakeVN MCP session is still running version {} and its executable has changed on disk. Reconnect the MakeVN MCP server after active executions finish to load the installed version. {existing}",
+        env!("CARGO_PKG_VERSION")
+    ));
+    mirror_content(&mut message["result"]);
 }
 
 fn supports_daemon(tool: &Value) -> bool {
@@ -254,25 +289,30 @@ impl McpSession {
         }
     }
 
+    fn write_tool_response(&self, mut message: Value) -> Result<(), String> {
+        add_stale_session_warning(&mut message, self.executable_revision, &self.executable);
+        write_message(message)
+    }
+
     fn call(&mut self, id: Value, params: Value) -> Result<(), String> {
         if params["name"] == "execution_cleanup" {
             let result = cleanup_control(&self.store, &params).unwrap_or_else(|error| {
                 mcp_server::standard_tool_result(&ToolCallResult::failure(error), &params)
             });
-            return write_message(json!({"jsonrpc":"2.0", "id":id, "result":result}));
+            return self.write_tool_response(json!({"jsonrpc":"2.0", "id":id, "result":result}));
         }
         if control_name(params["name"].as_str().unwrap_or_default()) {
             let result = self.control(&params).unwrap_or_else(|error| {
                 mcp_server::standard_tool_result(&ToolCallResult::failure(error), &params)
             });
-            return write_message(json!({"jsonrpc":"2.0", "id":id, "result":result}));
+            return self.write_tool_response(json!({"jsonrpc":"2.0", "id":id, "result":result}));
         }
         if let Err(error) = mcp_server::validate_call(&params) {
-            return write_message(mcp_server::tool_validation_response(id, &params, error));
+            return self.write_tool_response(mcp_server::tool_validation_response(id, &params, error));
         }
         match self.launch(id.clone(), params.clone()) {
             Ok(()) => Ok(()),
-            Err(error) => write_message(mcp_server::tool_failure_response(id, &params, error)),
+            Err(error) => self.write_tool_response(mcp_server::tool_failure_response(id, &params, error)),
         }
     }
 
@@ -379,7 +419,7 @@ impl McpSession {
             result["structuredContent"]["untrustedData"]["logTail"] = tail;
         }
         add_identity(&mut result, &record);
-        write_message(json!({"jsonrpc":"2.0", "id":id, "result":result}))
+        self.write_tool_response(json!({"jsonrpc":"2.0", "id":id, "result":result}))
     }
 
     fn control(&mut self, params: &Value) -> Result<Value, String> {
