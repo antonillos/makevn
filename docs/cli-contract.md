@@ -821,10 +821,12 @@ retains its existing all-containers contract; its live loader uses project scope
 
 ### Formatting failures
 
-Formatting validation failures during tests emit a recovery hint:
-`makevn format --apply` (MCP: `makevn_format` with `apply: true`).
-Plain `makevn format` checks; `--apply` corrects formatting using the
-repository's plugin. There is no single-file option.
+Formatting validation failures during tests emit a recovery hint to inspect
+the Maven log and select the narrowest scope. Plain `makevn format` checks
+formatting. Add `--apply` to apply the repository's formatter. The CLI forwards
+arguments after `--` to Maven. Use `-pl :artifactId` to select reactor modules
+and `-DspotlessFiles` to select files when the formatter is Spotless. See the
+[scoped formatting examples](../skills/makevn-quality/references/workflows.md#formatting-failure-recovery-for-ai-agents).
 Preserve the original failure exit code, inspect the formatter diff, and rerun
 the original test without `--fast`. Never add skip flags or edit Maven/makevn
 configuration to bypass validation.

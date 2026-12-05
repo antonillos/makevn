@@ -221,9 +221,9 @@ errors, and the auxiliary `durationMs` / `exitCode` / `tool` JSON stay visible.
 See [trace control](mcp/README.md#command-trace-control) for workflow overrides
 and direct CLI behavior.
 
-When tests fail formatting validation, agents should run `makevn format --apply`
-and rerun the original test, never disable the formatter. MCP recovery uses
-`makevn_format` with `apply: true`.
+When tests fail formatting validation, agents should read the Maven log and
+format the identified Spotless files or Maven modules where possible. Then
+rerun the original test with formatting validation enabled.
 See [formatting recovery for agents](skills/makevn-quality/references/workflows.md#formatting-failure-recovery-for-ai-agents).
 
 ## Standalone operation
