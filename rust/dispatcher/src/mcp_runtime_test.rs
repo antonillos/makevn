@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn replacing_the_executable_warns_existing_sessions_and_preserves_guidance() {
+    let dir = std::env::temp_dir().join(crate::mcp_execution::new_id().unwrap());
+    std::fs::create_dir(&dir).unwrap();
+    let executable = dir.join("makevn-mcp");
+    let replacement = dir.join("replacement");
+    std::fs::write(&executable, "original").unwrap();
+    let original = executable_revision(&executable);
+    let params = json!({"name": "doctor"});
+    let unchanged = mcp_server::tool_failure_response(json!(1), &params, "example error".into());
+    let mut response = unchanged.clone();
+
+    add_stale_session_warning(&mut response, original, &executable);
+    assert_eq!(response, unchanged);
+
+    std::fs::write(&replacement, "replacement").unwrap();
+    std::fs::rename(&replacement, &executable).unwrap();
+    add_stale_session_warning(&mut response, original, &executable);
+    let mut current_session = unchanged.clone();
+    add_stale_session_warning(&mut current_session, executable_revision(&executable), &executable);
+    let mut rpc_error = json!({"id": 2, "error": {"code": -32602, "message": "invalid params"}});
+    let unchanged_error = rpc_error.clone();
+    add_stale_session_warning(&mut rpc_error, original, &executable);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let result = &response["result"];
+    let data = &result["structuredContent"];
+    let next = data["nextSuggestion"].as_str().unwrap();
+    assert!(next.contains(env!("CARGO_PKG_VERSION")));
+    assert!(next.contains("Reconnect the MakeVN MCP server after active executions finish"));
+    let previous = unchanged["result"]["structuredContent"]["nextSuggestion"].as_str().unwrap();
+    assert!(next.ends_with(previous));
+    assert_eq!(result["isError"], true);
+    let mirrored: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&mirrored, data);
+    assert_eq!(current_session, unchanged);
+    assert_eq!(rpc_error, unchanged_error);
+}
+
+#[test]
 fn format_daemon_is_managed_directly_and_in_workflows() {
     let cwd = std::env::current_dir().unwrap();
     let repo = effective_repo(&Value::Null, cwd.to_str()).unwrap();
