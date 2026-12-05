@@ -250,6 +250,7 @@ goals still come from the POM. Custom release-strategy phases are excluded.
 The preview does not require `SCM_TOKEN`. Dependency repositories can still
 require their normal Maven credentials. MCP returns a specific `nextSuggestion`
 if tracked changes block the preview or a Maven settings credential is unavailable.
+A dirty checkout also reports a bounded Git status summary of the tracked changes.
 For an unavailable credential, use the variable name in the Maven log and the
 native-store or environment setup below.
 
