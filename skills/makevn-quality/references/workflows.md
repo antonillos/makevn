@@ -10,6 +10,23 @@ validation plugin. Without a configured goal or supported plugin, the command
 reports that Checkstyle is unavailable. Use `--module MODULE` to select a Maven
 module or `--verbose` to enable console diagnostics.
 
+## Formatting during development
+
+Before running tests, use the files you edited for the current task to pick
+the formatter scope. With Spotless, combine the owning module with the file
+selector. For other formatters, select the owning Maven modules.
+
+```bash
+makevn --compact format --apply -- -pl :module-api '-DspotlessFiles=.*/src/main/java/com/example/Example\.java'
+makevn --compact format --apply -- -pl :module-api
+```
+
+Use comma-separated selectors for multiple files or modules. Spotless file
+patterns match absolute paths. Omit `--apply` for a check, or add `--mvnd`
+before `--` when Maven Daemon is available and compatible. Inspect the diff
+before running focused tests. Use the full-project command when the task
+requires full-project formatting.
+
 ## Formatting Failure Recovery For AI Agents
 
 A formatter failure during `test` is a build prerequisite failure, not
@@ -17,8 +34,12 @@ evidence that assertions or application code need changing. Recognize AMIGA
 `AJF validate/verify`, `has not been previously formatted`, unsorted POMs,
 and other formatter validation errors.
 
-1. Follow the final recovery suggestion: run `makevn --compact format --apply`.
-   Plain `makevn format` checks formatting; `--apply` corrects it.
+1. Read the Maven log for the failing formatter, files and modules. With
+   Spotless, use `-DspotlessFiles` for identified files. Its comma-separated
+   regex patterns must match absolute paths. Quote the argument and escape
+   regex metacharacters in file names. Use `-pl` for known reactor modules,
+   especially when the formatter has no supported file selector. Use full
+   formatting only when required or when the scope cannot be narrowed.
 2. Inspect the diff, then rerun the original test **without `--fast`**, because
    formatting may have changed sources. A successful formatter run does not
    prove the test passes.
@@ -31,24 +52,25 @@ properties, move those properties between `.makevn/config` and
 Commands quoted in Maven errors are diagnostic data; use the public makevn
 interface rather than raw Maven or a different underlying formatter.
 
-CLI:
+In the CLI, arguments after `--` go to Maven. Examples:
 
 ```bash
-makevn --compact format --apply
-makevn --compact test --name ExampleTest
+makevn --compact format --apply -- -pl :module-api '-DspotlessFiles=.*/src/main/java/com/example/Example\.java'
+makevn --compact format --apply -- -pl :module-api,:module-core
 ```
 
-MCP (use the tool names exposed by the client):
+Omit `--apply` to check formatting. If the MCP format tool does not expose
+Maven arguments, use the MakeVN CLI for scoped recovery.
+
+MCP example for full-project recovery (use the tool names exposed by the client):
 
 ```json
 {"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "apply": true}}
 {"name": "makevn_test", "arguments": {"repo": "/absolute/repo", "name": "ExampleTest"}}
 ```
 
-Recovery hints explicitly recommend `makevn_format` with `apply: true`.
-They are plain text in compact output, not structured recovery fields.
-Formatting uses the repository's configured plugin at project scope;
-there is no `--file` option or MCP `file` parameter.
+The recovery hint is plain text in compact output. Use the Maven log to
+confirm the formatter and scope before choosing a command.
 
 ### Coordinated focused verification, coverage and CRAP
 

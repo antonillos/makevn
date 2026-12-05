@@ -382,8 +382,10 @@ Interpretation rules:
 
 ## Formatting recovery
 
-When tests fail formatter validation (including AMIGA's unformatted Java files
-or unsorted POMs), the final hint recommends `makevn_format` with `apply: true`:
+When tests fail formatter validation, inspect the Maven log for the affected
+files and modules. Use the MakeVN CLI for scoped recovery with
+`format --apply -- -pl :artifactId` or, for Spotless, `-DspotlessFiles` after
+`--`. When full-project formatting is necessary, use:
 
 ```json
 {"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "apply": true}}

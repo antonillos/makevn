@@ -7,7 +7,7 @@ description: >-
 # MakeVN quality
 
 Load [makevn](../makevn/SKILL.md) first if not already read; finish doctor/setup.
-Read [quality recipes and recovery](references/workflows.md) before changing formatting.
+For a development task, start with [formatting during development](references/workflows.md#formatting-during-development) to check or fix the files or modules you touched. See [formatting failure recovery](references/workflows.md#formatting-failure-recovery-for-ai-agents) when a test reports a formatter error.
 Load [makevn-test](../makevn-test/SKILL.md) for verification and
 [makevn-docker](../makevn-docker/SKILL.md) only when tests require containers.
 
@@ -26,7 +26,9 @@ For MCP `format`, omit `mvnd` to use Doctor's worktree preference. Set
 explicitly when compatible. On the CLI, use `format --mvnd`, with `--apply` when
 authorized. A planned sequence of format and named test steps can reuse the
 daemon through `composite_run`. When recovering from a formatter failure,
-inspect the formatting diff before retrying the original test.
+use the Maven log to scope formatting to the affected Spotless files or Maven
+modules when possible. Follow the linked recovery recipe and inspect the
+formatting diff before retrying the original test.
 
 For Checkstyle, inspect doctor's `Checkstyle support: yes` signal (CLI JSON:
 `repository_analysis.checkstyle_available` is `yes`). This reports availability;

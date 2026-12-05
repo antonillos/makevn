@@ -30,7 +30,9 @@ for selection in all ExampleIT ExampleTest; do
   rc=$?
   set -e
   [[ "${rc}" == 7 ]] || { cat "${tmp}/output"; echo "expected exit 7, got ${rc}"; exit 1; }
-  grep -Fq 'MCP suggestion: makevn_format with apply: true' "${tmp}/output" || { cat "${tmp}/output"; exit 1; }
+  grep -Fq 'makevn format --apply -- -pl :artifactId' "${tmp}/output" || { cat "${tmp}/output"; exit 1; }
+  grep -Fq 'If the failing formatter is Spotless' "${tmp}/output"
+  grep -Fq 'only if the failure requires it or the scope cannot be narrowed' "${tmp}/output"
   grep -Fq 'without --fast' "${tmp}/output"
   grep -Fq 'Do not add formatter skip flags' "${tmp}/output"
 done
@@ -79,7 +81,8 @@ formatter = next(t for t in tools if t["name"] == "format")
 assert "file" not in formatter["inputSchema"]["properties"]
 assert not responses[2]["result"].get("isError", False), responses[2]
 text = "\n".join(c.get("text", "") for c in responses[3]["result"]["content"])
-assert "MCP suggestion: makevn_format with apply: true" in text, text
+assert "makevn format --apply -- -pl :artifactId" in text, text
+assert "only if the failure requires it or the scope cannot be narrowed" in text, text
 assert "exit code 7" in text, text
 assert "without --fast" in text, text
 MCP
