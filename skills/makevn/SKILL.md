@@ -248,7 +248,10 @@ prints the checkout path. Keep that directory to inspect Maven's preview files
 and logs, then remove it when finished. Project preparation and completion
 goals still come from the POM. Custom release-strategy phases are excluded.
 The preview does not require `SCM_TOKEN`. Dependency repositories can still
-require their normal Maven credentials.
+require their normal Maven credentials. MCP returns a specific `nextSuggestion`
+if tracked changes block the preview or a Maven settings credential is unavailable.
+For an unavailable credential, use the variable name in the Maven log and the
+native-store or environment setup below.
 
 ## Native secrets for Maven settings
 

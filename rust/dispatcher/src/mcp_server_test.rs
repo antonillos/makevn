@@ -38,6 +38,36 @@ fn successful_release_results_advertise_and_attach_preview_evidence() {
 }
 
 #[test]
+fn release_preflight_fails_with_specific_guidance_in_direct_and_workflow_calls() {
+    let bin = crate::BackendDetailFile::new().unwrap();
+    let release = "release_prepare_dry_run";
+    let direct = json!({"name": release});
+    let workflow = json!({"name": "composite_run", "arguments": {"steps": [{"tool": release}]}});
+    for (diagnosis, guidance) in [
+        ("dirty-worktree", "Inspect the tracked changes"),
+        ("credential-unavailable", "unavailable settings variable"),
+        ("unknown", "correct the reported prerequisite or failure"),
+    ] {
+        fs::write(bin.path(), format!(r#"#!/bin/sh
+printf '%s' '{diagnosis}' > "$MAKEVN_MCP_RELEASE_PREFLIGHT_OUT"
+printf '%s\n' 'dirty-worktree credential-unavailable'
+exit 1
+"#)).unwrap();
+        fs::set_permissions(bin.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let result = super::handle_tool_call(bin.path(), &direct).unwrap();
+        let response = super::standard_tool_result(&result, &direct);
+        let body = &response["structuredContent"];
+        assert_eq!(body["exitCode"], 1);
+        assert!(body["nextSuggestion"].as_str().unwrap().contains(guidance));
+
+        let result = super::handle_tool_call(bin.path(), &workflow).unwrap();
+        let response = super::standard_tool_result(&result, &workflow);
+        let step = &response["structuredContent"]["untrustedData"]["workflow"]["steps"][0];
+        assert!(step["nextSuggestion"].as_str().unwrap().contains(guidance));
+    }
+}
+
+#[test]
 fn mixed_compose_approval_requires_a_valid_scoped_down_call() {
     let suggestion = r#"Only after approval, call docker_down with arguments {"repo":"/worktree","owned-only":true}. Next"#;
     let approval = super::docker_down_approval(suggestion).unwrap();

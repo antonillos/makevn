@@ -192,6 +192,33 @@ class MavenSecretsTest(unittest.TestCase):
             self.assertEqual(execute.call_args.args[2]["GIT_ALLOW_PROTOCOL"], "file")
             self.assertNotIn("MAKEVN_LOCAL_RELEASE_DRY_RUN", execute.call_args.args[2])
 
+    def test_release_reports_unavailable_dependency_credential_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            token = "MAKEVN_TEST_RELEASE_DEPENDENCY_CREDENTIAL"
+            settings = root / "settings.xml"
+            settings.write_text(f"<settings><password>${{env.{token}}}</password>"
+                                "<password>${env.SCM_TOKEN}</password></settings>")
+            executable = root / "mvnw"
+            executable.write_text("#!/bin/sh\necho 'Maven was launched'\n")
+            executable.chmod(0o755)
+            preflight = root / "preflight"
+            environment = os.environ | {
+                "MAKEVN_LOCAL_RELEASE_DRY_RUN": "1",
+                "MAKEVN_MCP_RELEASE_PREFLIGHT_OUT": str(preflight),
+            }
+            environment.pop(token, None)
+            bootstrap = 'import runpy,sys; sys.platform="test"; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")'
+            result = subprocess.run(
+                [sys.executable, "-c", bootstrap, str(SCRIPT), str(executable), "-s", str(settings)],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(preflight.read_text(), "credential-unavailable")
+            self.assertIn(token, result.stderr)
+            self.assertNotIn("SCM_TOKEN", result.stderr)
+            self.assertEqual(result.stdout, "")
+
     def test_user_keychain_precedes_inherited_value(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "mvnw"

@@ -1,12 +1,14 @@
 """Verify that release previews isolate Git and preserve Maven goal configuration."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "libexec/makevn/common/release_dry_run.py"
@@ -154,8 +156,11 @@ cmd_release_prepare_dry_run "$2"
 
     def test_refuses_to_preview_a_different_revision_from_the_working_tree(self):
         (self.base / "pom.xml").write_text(POM + "\n")
-        with self.assertRaisesRegex(ValueError, "Commit tracked changes"):
+        preflight = self.repo / "preflight"
+        with patch.dict(os.environ, {"MAKEVN_MCP_RELEASE_PREFLIGHT_OUT": str(preflight)}), \
+                self.assertRaisesRegex(ValueError, "Commit tracked changes"):
             release.prepare_checkout(self.repo, self.base)
+        self.assertEqual(preflight.read_text(), "dirty-worktree")
 
 
 if __name__ == "__main__":

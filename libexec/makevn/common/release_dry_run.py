@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -102,6 +103,9 @@ def prepare_checkout(repo, maven_base):
     relative_base = maven_base.relative_to(repo)
     revision = git(repo, "rev-parse", "--verify", "HEAD")
     if git(repo, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"):
+        if preflight_output := os.environ.get("MAKEVN_MCP_RELEASE_PREFLIGHT_OUT"):
+            with suppress(OSError):
+                Path(preflight_output).write_text("dirty-worktree", encoding="ascii")
         raise ValueError("Commit tracked changes before previewing a release.")
     directory = Path(tempfile.mkdtemp(prefix="makevn-release-preview-")).resolve()
     checkout = directory / "checkout"
