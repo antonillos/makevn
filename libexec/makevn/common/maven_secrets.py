@@ -2,6 +2,7 @@
 import os
 import json
 import ctypes
+from contextlib import suppress
 from pathlib import Path
 import pwd
 import re
@@ -309,9 +310,13 @@ def run(arguments):
 
 
 if __name__ == "__main__":
+    preflight_output = os.environ.pop("MAKEVN_MCP_RELEASE_PREFLIGHT_OUT", None)
     try:
         sys.exit(run(sys.argv[1:]))
     except SecretUnavailable as error:
+        if preflight_output and os.environ.get("MAKEVN_LOCAL_RELEASE_DRY_RUN") == "1":
+            with suppress(OSError):
+                Path(preflight_output).write_text("credential-unavailable", encoding="ascii")
         print(str(error), file=sys.stderr)
         sys.exit(1)
     except (OSError, ValueError, ET.ParseError):

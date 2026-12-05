@@ -313,7 +313,7 @@ makevn_run_logged_in_context() {
     makevn_die "Could not resolve ${context} JDK. Run 'makevn doctor' or configure .makevn/config first."
   fi
 
-  makevn_check_maven_command "${maven_base_path}" "${command_cwd}" "${java_home}" "$@" || return $?
+  MAKEVN_MCP_RELEASE_PREFLIGHT_OUT= makevn_check_maven_command "${maven_base_path}" "${command_cwd}" "${java_home}" "$@" || return $?
   set -- python3 "${MAKEVN_LIBEXEC_DIR}/common/maven_secrets.py" "$@"
   if makevn_testcontainers_command "${maven_base_path}" "${command_key}"; then
     set -- python3 "${MAKEVN_LIBEXEC_DIR}/docker/testcontainers.py" "$@"

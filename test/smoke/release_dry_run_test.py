@@ -1,12 +1,14 @@
 """Verify that release previews isolate Git and preserve Maven goal configuration."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "libexec/makevn/common/release_dry_run.py"
@@ -154,8 +156,35 @@ cmd_release_prepare_dry_run "$2"
 
     def test_refuses_to_preview_a_different_revision_from_the_working_tree(self):
         (self.base / "pom.xml").write_text(POM + "\n")
-        with self.assertRaisesRegex(ValueError, "Commit tracked changes"):
+        preflight = self.repo / "preflight"
+        with patch.dict(os.environ, {"MAKEVN_MCP_RELEASE_PREFLIGHT_OUT": str(preflight)}), \
+                self.assertRaisesRegex(ValueError, "Commit tracked changes") as raised:
             release.prepare_checkout(self.repo, self.base)
+        self.assertIn(" M code/pom.xml", str(raised.exception))
+        self.assertEqual(preflight.read_text(), "dirty-worktree")
+
+
+    def test_dirty_worktree_lists_index_and_worktree_changes_with_quoted_paths(self):
+        release.git(self.repo, "mv", "code/pom.xml", "code/new\nname.xml")
+        (self.base / "new\nname.xml").write_text(POM + "\n")
+        (self.base / "untracked.xml").touch()
+        with self.assertRaises(ValueError) as raised:
+            release.prepare_checkout(self.repo, self.base)
+        self.assertIn(r'RM code/pom.xml -> "code/new\nname.xml"', str(raised.exception))
+        self.assertNotIn("untracked.xml", str(raised.exception))
+
+    def test_dirty_worktree_limits_status_entries_and_path_length(self):
+        for index in range(12):
+            path = f"{index:02d}-" + "x" * 210
+            (self.repo / path).touch()
+            release.git(self.repo, "add", path)
+        with self.assertRaises(ValueError) as raised:
+            release.prepare_checkout(self.repo, self.base)
+        rows = str(raised.exception).splitlines()[2:]
+        self.assertEqual(len(rows), 11)
+        self.assertTrue(all(row.startswith("  A  ") and row.endswith("...") for row in rows[:-1]))
+        self.assertTrue(all(len(row) <= 205 for row in rows[:-1]))
+        self.assertEqual(rows[-1], "  ... 2 more status entries")
 
 
 if __name__ == "__main__":

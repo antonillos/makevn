@@ -484,7 +484,7 @@ fn tool_next_suggestion<'a>(tool: &str, result: &'a ToolCallResult) -> &'a str {
         return result.next_suggestion.as_deref().unwrap_or("Inspect the updated doctor diagnosis before continuing.");
     }
     if let Some(suggestion) = karate_reset_suggestion(tool, &result.output)
-        .or_else(|| docker_log_suggestion(tool, result))
+        .or_else(|| backend_failure_suggestion(tool, result))
     {
         return suggestion;
     }
@@ -509,11 +509,12 @@ fn karate_reset_suggestion(tool: &str, output: &str) -> Option<&'static str> {
     }
 }
 
-fn docker_log_suggestion<'a>(tool: &str, result: &'a ToolCallResult) -> Option<&'a str> {
+fn backend_failure_suggestion<'a>(tool: &str, result: &'a ToolCallResult) -> Option<&'a str> {
     let eligible = matches!(
         tool,
         "docker_up" | "docker_down" | "docker_reset" | "karate_docker_up"
             | "karate_docker_down" | "karate_docker_reset" | "docker_ps_required" | "docker_logs"
+            | "release_prepare_dry_run"
     ) && result.exit_code != 0;
     eligible.then_some(result.next_suggestion.as_deref()).flatten()
 }
@@ -1026,7 +1027,7 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
     let start = Instant::now();
     let output: ToolOutput = {
         let mut command = Command::new(makevn_bin);
-        command.env("MAKEVN_DOCKER_LOG_SUGGESTION_OUT", log_suggestion.path());
+        configure_suggestion_output(&mut command, &log_suggestion, tool_name);
         configure_test_failure_file(&mut command, test_failures.as_ref());
         command.env_remove("MAKEVN_MCP_DOCTOR_METADATA_OUT");
         command.env_remove("MAKEVN_MCP_DOCTOR_ANSWERS");
@@ -1073,7 +1074,7 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
     });
     let next_suggestion = doctor_snapshot.as_ref()
         .and_then(doctor_next_suggestion).map(str::to_owned)
-        .or_else(|| read_log_suggestion(&log_suggestion));
+        .or_else(|| read_backend_suggestion(&log_suggestion, tool_name));
     Ok(ToolCallResult {
         output: suppress_success_timings(result, trace_output(&args)),
         exit_code,
@@ -1275,8 +1276,27 @@ fn workflow_step_command(
     Ok(command)
 }
 
-fn read_log_suggestion(file: &crate::BackendDetailFile) -> Option<String> {
-    std::fs::read_to_string(file.path()).ok().filter(|text| !text.is_empty())
+fn configure_suggestion_output(command: &mut Command, file: &crate::BackendDetailFile, tool: &str) {
+    const RELEASE_OUTPUT: &str = "MAKEVN_MCP_RELEASE_PREFLIGHT_OUT";
+    command.env_remove(RELEASE_OUTPUT);
+    let variable = match tool {
+        "release_prepare_dry_run" => RELEASE_OUTPUT,
+        _ => "MAKEVN_DOCKER_LOG_SUGGESTION_OUT",
+    };
+    command.env(variable, file.path());
+}
+
+fn read_backend_suggestion(file: &crate::BackendDetailFile, tool: &str) -> Option<String> {
+    let detail = std::fs::read_to_string(file.path()).ok().filter(|text| !text.is_empty())?;
+    if tool != "release_prepare_dry_run" {
+        return Some(detail);
+    }
+    let suggestion = match detail.as_str() {
+        "dirty-worktree" => "Inspect the tracked changes. Use a clean checkout of the intended revision, or commit the changes with authorization before retrying the release preview.",
+        "credential-unavailable" => "Check the Maven log for the unavailable settings variable. Configure it through the native secret store or exported environment as described in the MakeVN skill, then retry the release preview. Keep secret values out of chat and project configuration.",
+        _ => return None,
+    };
+    Some(suggestion.to_owned())
 }
 
 fn test_failure_file(tool: &str) -> Result<Option<crate::BackendDetailFile>, String> {
@@ -1311,7 +1331,7 @@ fn execute_tool_process(
 ) -> Result<(ToolOutput, Option<String>), String> {
     let log_suggestion = crate::BackendDetailFile::new()?;
     let mut command = Command::new(makevn_bin);
-    command.env("MAKEVN_DOCKER_LOG_SUGGESTION_OUT", log_suggestion.path());
+    configure_suggestion_output(&mut command, &log_suggestion, tool);
     configure_test_failure_file(&mut command, test_failures);
     command.args(cmd_args)
         .env("MAKEVN_TRACE_OUTPUT", trace)
@@ -1322,7 +1342,7 @@ fn execute_tool_process(
     configure_inspection(&mut command, tool);
     let output = crate::mcp_supervisor::command_output(&mut command, detached_tool(tool), daemon_repo)
         .map_err(|error| format!("failed to execute makevn: {error}"))?.into();
-    Ok((output, read_log_suggestion(&log_suggestion)))
+    Ok((output, read_backend_suggestion(&log_suggestion, tool)))
 }
 
 fn mvnd_repo(args: &Map<String, Value>) -> Option<&str> {

@@ -8,15 +8,17 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from pathlib import Path
 
 
-def git(repo, *args):
-    return subprocess.check_output(
+def git(repo, *args, preserve_whitespace=False):
+    output = subprocess.check_output(
         ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args],
         env={name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
         text=True, stdin=subprocess.DEVNULL,
-    ).strip()
+    )
+    return output if preserve_whitespace else output.strip()
 
 
 def configure_pom(pom, checkout):
@@ -98,11 +100,25 @@ def copy_makevn_configuration(repo, checkout):
         excludes.write("\n/.makevn/\n")
 
 
+def dirty_worktree_message(status):
+    limit = 10
+    rows = status.splitlines()
+    preview = [f"  {row[:200]}..." if len(row) > 200 else f"  {row}" for row in rows[:limit]]
+    if len(rows) > limit:
+        preview.append(f"  ... {len(rows) - limit} more status entries")
+    return "Commit tracked changes before previewing a release.\nGit status (tracked files):\n" + "\n".join(preview)
+
+
 def prepare_checkout(repo, maven_base):
     relative_base = maven_base.relative_to(repo)
     revision = git(repo, "rev-parse", "--verify", "HEAD")
-    if git(repo, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"):
-        raise ValueError("Commit tracked changes before previewing a release.")
+    status = git(repo, "--no-optional-locks", "-c", "core.quotePath=true", "status",
+                 "--porcelain=v1", "--untracked-files=no", preserve_whitespace=True)
+    if status:
+        if preflight_output := os.environ.get("MAKEVN_MCP_RELEASE_PREFLIGHT_OUT"):
+            with suppress(OSError):
+                Path(preflight_output).write_text("dirty-worktree", encoding="ascii")
+        raise ValueError(dirty_worktree_message(status))
     directory = Path(tempfile.mkdtemp(prefix="makevn-release-preview-")).resolve()
     checkout = directory / "checkout"
     try:
