@@ -123,6 +123,29 @@ fn parse_requires_equals_directly_after_the_key() {
 }
 
 #[test]
+fn parse_only_allows_shell_indentation() {
+    assert!(parse_state_text(" \tKEY=value\n", "config").is_ok());
+    assert!(parse_state_text("\u{a0}KEY=value\n", "config").is_err());
+    assert!(parse_state_text("\u{a0}# comment\n", "config").is_err());
+}
+
+#[test]
+fn parse_reads_bash_ansi_c_literals() {
+    let path = "dir\tcafé/compose.yml";
+    let quoted = std::process::Command::new("bash")
+        .env("LC_ALL", "C")
+        .args(["-c", "printf '%q' \"$1\"", "bash", path])
+        .output()
+        .expect("Bash fallback quoting");
+    assert!(quoted.status.success());
+    let quoted = std::str::from_utf8(&quoted.stdout).expect("ASCII Bash output");
+    let parsed = parse_state_text(&format!("KEY={quoted}\n"), "config").expect("parse");
+    assert_eq!(parsed[0].value, path);
+    assert!(parse_state_text("KEY=$'literal' unquoted\n", "config").is_err());
+    assert!(parse_state_text("KEY=$'\\000'\n", "config").is_err());
+}
+
+#[test]
 fn parse_ignores_quotes_inside_comments() {
     // A comment may quote text; Bash ignores the whole line, so the
     // parser must classify before validating quote balance.

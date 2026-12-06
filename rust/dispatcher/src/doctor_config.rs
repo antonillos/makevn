@@ -54,7 +54,7 @@ enum LineRole<'a> {
 }
 
 fn classify_line(line: &str) -> LineRole<'_> {
-    let trimmed = line.trim_start();
+    let trimmed = line.trim_start_matches([' ', '\t']);
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return LineRole::Ignorable;
     }
@@ -80,12 +80,11 @@ fn classify_line(line: &str) -> LineRole<'_> {
     // space may open or continue a value; an unescaped one would make
     // Bash split the assignment apart.
     let value = &trimmed[index + 1..];
-    if let Some(marker) = value.chars().next().filter(|char| {
-        matches!(
-            char,
-            '$' | '<' | '>' | '|' | '&' | ';' | '(' | '{' | '`' | ' '
-        )
-    }) {
+    if let Some(marker) = value
+        .chars()
+        .next()
+        .filter(|char| matches!(char, '<' | '>' | '|' | '&' | ';' | '(' | '{' | '`' | ' '))
+    {
         return LineRole::Unsupported(format!("{marker:?} begins an unsupported shell construct"));
     }
     LineRole::Assignment(value)
@@ -137,7 +136,7 @@ pub(crate) fn split_assignment(line: &str, payload: &str) -> Result<(String, Str
     let equals = line
         .find('=')
         .ok_or_else(|| String::from("assignment without '='"))?;
-    let key: String = line[..equals].trim_start().to_string();
+    let key: String = line[..equals].trim_start_matches([' ', '\t']).to_string();
     let first_ok = key
         .chars()
         .next()
@@ -156,17 +155,58 @@ pub(crate) fn split_assignment(line: &str, payload: &str) -> Result<(String, Str
 /// Supported forms: single-quoted strings with the shlex doubling for
 /// interior quotes, double-quoted strings with backslash escapes, and
 /// unquoted values with Bash backslash escapes as the legacy fallback
-/// writer emits with printf %q: an unquoted backslash escapes exactly one
-/// character. Unquoted expansions stay rejected. Returns None for
-/// payloads this parser must reject instead of guessing: unmatched quotes
-/// or concatenations after a closing quote.
+/// writer emits with printf %q, including dollar-single-quoted values.
+/// Rejects unquoted expansions, unmatched quotes, and concatenation.
 pub(crate) fn unquote_value(payload: &str) -> Option<String> {
+    if let Some(quoted) = payload.strip_prefix("$'") {
+        return unquote_ansi_c(quoted.as_bytes());
+    }
     let chars: Vec<char> = payload.chars().collect();
     match chars.first() {
         Some('\'') => unquote_single(&chars),
         Some('"') => unquote_double(&chars),
         _ => unquote_bare(&chars),
     }
+}
+
+/// Decode the named and three-digit octal escapes emitted by Bash printf %q.
+fn unquote_ansi_c(mut bytes: &[u8]) -> Option<String> {
+    let mut value = Vec::new();
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        match byte {
+            b'\'' if bytes.is_empty() => return String::from_utf8(value).ok(),
+            b'\'' | 0 => return None,
+            b'\\' => value.push(read_ansi_c_escape(&mut bytes)?),
+            _ => value.push(byte),
+        }
+    }
+    None
+}
+
+fn read_ansi_c_escape(bytes: &mut &[u8]) -> Option<u8> {
+    let (&escape, rest) = bytes.split_first()?;
+    *bytes = rest;
+    let byte = match escape {
+        b'a' => 7,
+        b'b' => 8,
+        b'E' | b'e' => 27,
+        b'f' => 12,
+        b'n' => b'\n',
+        b'r' => b'\r',
+        b't' => b'\t',
+        b'v' => 11,
+        b'\\' | b'\'' => escape,
+        b'0'..=b'3' => {
+            let [second @ b'0'..=b'7', third @ b'0'..=b'7', tail @ ..] = rest else {
+                return None;
+            };
+            *bytes = tail;
+            (escape - b'0') * 64 + (second - b'0') * 8 + (third - b'0')
+        }
+        _ => return None,
+    };
+    (byte != 0).then_some(byte)
 }
 
 /// Read an unquoted value.
