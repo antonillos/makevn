@@ -20,6 +20,13 @@ BLOCK = re.compile(rb"(?m)^" + HEADER + rb"\r?\n((?:[A-Za-z_][A-Za-z0-9_]*=[0-9]
                    + FOOTER + rb"(?:\r?\n|\Z)")
 
 
+# Match whole assignments so a multiline quoted value is never edited as a key.
+DOTENV_ASSIGNMENT = re.compile(
+    rb"""(?m)^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*[=:][ \t]*)"""
+    rb"""('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^'"\r\n][^\r\n]*?|)([ \t]+#[^\r\n]*)?[ \t]*(?=\r?$)"""
+)
+
+
 class PortConflict(ValueError):
     def __init__(self, conflicts):
         self.conflicts = conflicts
@@ -46,13 +53,20 @@ def file_with_ports(original, ports):
     if matches:
         values.update(line.decode().split("=", 1) for line in matches[0][1].splitlines())
     values.update(ports)
-    assignments = "".join(f"{key}={port}\n" for key, port in sorted(values.items())).encode()
-    block = HEADER + b"\n" + assignments + FOOTER + b"\n"
     if matches:
         start, end = matches[0].span()
-        return original[:start] + block + original[end:]
-    separator = b"\n" if original and not original.endswith(b"\n") else b""
-    return original + separator + block
+        original = original[:start] + original[end:]
+
+    managed = {name.encode(): str(port).encode() for name, port in values.items()}
+
+    def update_assignment(match):
+        if match[2] not in managed:
+            return match[0]
+        return match[1] + managed[match[2]] + match[0][match.end(3) - match.start():]
+
+    original = DOTENV_ASSIGNMENT.sub(update_assignment, original)
+    assignments = b"".join(key + b"=" + port + b"\n" for key, port in sorted(managed.items()))
+    return HEADER + b"\n" + assignments + FOOTER + b"\n" + original
 
 
 def checked_output(repo, command, error):
@@ -141,6 +155,10 @@ def host_port_conflicts(repo, port, protocol, host):
                     probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                 probe.bind((address, int(port)))
         except OSError as error:
+            if not host and family == socket.AF_INET6 and error.errno in (
+                errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL, errno.EPROTONOSUPPORT
+            ):
+                continue
             processes = listening_processes(repo, port, protocol) if error.errno == errno.EADDRINUSE else []
             owners = ", ".join(f"{process['command']} (PID {process['pid']})" for process in processes)
             reason = f"{protocol.upper()} port {port} is unavailable on {address}: {error.strerror}."

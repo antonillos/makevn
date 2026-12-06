@@ -364,14 +364,19 @@ fn docker_down_approval(suggestion: &str) -> Option<Value> {
     }))
 }
 
-fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallResult) {
-    if tool == "doctor_configure" {
-        if let Some(report) = result.output.lines().find_map(|line| {
-            serde_json::from_str::<Value>(line.strip_prefix("Compose port result: ")?).ok()
-        }) {
-            structured["untrustedData"]["composePortResult"] = report;
-        }
+fn attach_compose_port_result(structured: &mut Value, tool: &str, output: &str) {
+    if tool != "doctor_configure" {
+        return;
     }
+    if let Some(report) = output.lines().find_map(|line| {
+        serde_json::from_str::<Value>(line.strip_prefix("Compose port result: ")?).ok()
+    }) {
+        structured["untrustedData"]["composePortResult"] = report;
+    }
+}
+
+fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallResult) {
+    attach_compose_port_result(structured, tool, &result.output);
     if let Some(snapshot) = &result.doctor_snapshot {
         structured["interactive_setup"] = snapshot["interactive_setup"].clone();
         structured["suggested_next_step"] = snapshot["suggested_next_step"].clone();

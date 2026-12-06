@@ -321,7 +321,7 @@ class DockerLifecycleTests(unittest.TestCase):
             approved = self.cli("doctor", "--compose-ports", json.dumps(proposal))
             self.assertIn("Compose ports approved", approved.stdout)
         self.assertIn(f"KAFKA_PORT={port}\n".encode(), env_file.read_bytes())
-        self.assertTrue(env_file.read_bytes().startswith(previous))
+        self.assertTrue(env_file.read_bytes().endswith(previous))
         self.assertEqual(self.doctor_snapshot()["compose_env_file"], ".env")
 
     def test_missing_env_file_blocks_compose_lifecycle(self):
@@ -339,6 +339,47 @@ class DockerLifecycleTests(unittest.TestCase):
         for prefix in ("docker", "karate-docker"):
             self.cli(prefix + "-reset", "--unknown", success=False)
         self.assertEqual(self.records(), [])
+
+
+class PortConfigurationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "libexec/makevn/docker"))
+
+    @classmethod
+    def tearDownClass(cls):
+        sys.path.pop(0)
+
+    def test_existing_assignment_precedes_dependent_interpolation(self):
+        from port_config import file_with_ports
+
+        original = (b"NOTE='first line\nKAFKA_PORT=1234\nlast line'\n"
+                    b"export KAFKA_PORT = 9092 # old port\n"
+                    b"ADVERTISED_LISTENERS=localhost:${KAFKA_PORT}\n")
+        updated = file_with_ports(original, {"KAFKA_PORT": 19092})
+        self.assertIn(b"export KAFKA_PORT = 19092 # old port\n"
+                      b"ADVERTISED_LISTENERS=localhost:${KAFKA_PORT}\n", updated)
+        self.assertIn(b"NOTE='first line\nKAFKA_PORT=1234\nlast line'\n", updated)
+        self.assertEqual(file_with_ports(updated, {"KAFKA_PORT": 19092}), updated)
+
+    def test_unavailable_ipv6_only_skips_implicit_probe(self):
+        import errno
+        from unittest.mock import patch
+        from port_config import host_port_conflicts
+
+        for code in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+            with self.subTest(code=code), patch("port_config.socket.has_ipv6", True), \
+                    patch("port_config.socket.socket") as create_socket:
+                create_socket.side_effect = lambda family, kind: (
+                    create_socket.return_value if family == socket.AF_INET else
+                    self.raise_socket_error(code)
+                )
+                self.assertEqual(host_port_conflicts(ROOT, 19092, "tcp", None), [])
+                self.assertEqual(len(host_port_conflicts(ROOT, 19092, "tcp", "::")), 1)
+
+    @staticmethod
+    def raise_socket_error(code):
+        raise OSError(code, os.strerror(code))
 
 
 if __name__ == "__main__":
