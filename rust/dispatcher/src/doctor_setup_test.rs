@@ -195,6 +195,39 @@ fn collected_questions_match_the_legacy_order_and_texts() {
         profiles.options,
         vec![OptionValue::Text(String::from("@auto"))]
     );
+
+    let mut inputs = QuestionInputs {
+        karate_profiles_status: "resolved",
+        karate_profiles_value: "dev",
+        ..inputs
+    };
+    let mut profiles = Vec::new();
+    super::profiles_question(&mut profiles, &inputs);
+    assert_eq!(profiles[0].options, vec![OptionValue::Text("@auto".into())]);
+    assert_eq!(profiles[0].suggested, Some(OptionValue::Text("dev".into())));
+    assert!(profiles[0].prompt.contains("Choose @auto"));
+
+    let repo = std::path::Path::new(".");
+    let mut answers = Map::new();
+    answers.insert("karate_app_profiles".into(), json!("@auto"));
+    assert_eq!(
+        answer_updates(repo, &profiles, &answers).expect("automatic profile is offered"),
+        vec![("MAKEVN_KARATE_APP_PROFILES", "@auto".into())]
+    );
+
+    inputs.karate_profiles_status = "ambiguous";
+    profiles.clear();
+    super::profiles_question(&mut profiles, &inputs);
+    assert!(profiles[0].options.is_empty());
+    assert_eq!(profiles[0].suggested, None);
+    assert!(!profiles[0].prompt.contains("Choose @auto"));
+    assert!(answer_updates(repo, &profiles, &answers).is_err());
+
+    answers.insert("karate_app_profiles".into(), json!("dev,qa"));
+    assert_eq!(
+        answer_updates(repo, &profiles, &answers).expect("explicit profiles are accepted"),
+        vec![("MAKEVN_KARATE_APP_PROFILES", "dev,qa".into())]
+    );
 }
 
 #[test]

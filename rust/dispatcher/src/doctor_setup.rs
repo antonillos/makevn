@@ -217,7 +217,7 @@ fn health_question(questions: &mut Vec<Question>, suggested: &str) {
 }
 
 fn profiles_question(questions: &mut Vec<Question>, inputs: &QuestionInputs<'_>) {
-    let ambiguous = !matches!(inputs.karate_profiles_status, "missing");
+    let ambiguous = inputs.karate_profiles_status == "ambiguous";
     let mut prompt = format!(
         "Which literal comma-separated Spring profiles should the Karate application use? Detected candidates: {}",
         inputs.karate_profile_candidates
@@ -633,7 +633,7 @@ pub(crate) fn answer_updates(
                         "Use an HTTP(S) health URL without whitespace.".to_string(),
                     ));
                 }
-                if answer_id == "karate_app_profiles" && text != "@auto" && !valid_profiles(text) {
+                if answer_id == "karate_app_profiles" && !offered && !valid_profiles(text) {
                     return Err(SetupError::Invalid(
                         "Use a comma-separated list of literal Spring profile names.".to_string(),
                     ));
