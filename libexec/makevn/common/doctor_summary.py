@@ -5,7 +5,7 @@ import json
 import sys
 
 
-def summarize(processes, mounts):
+def summarize(processes, mounts, e2e):
     status = processes.get("status", "unavailable")
     if status == "clear":
         yield "Test JVMs: no competing test JVMs detected"
@@ -30,6 +30,17 @@ def summarize(processes, mounts):
             if check.get("status") in ("warning", "error", "empty_source"):
                 yield f"Bind mount {check['status']}: {check['service']} {check['source']} -> {check['target']}: {check.get('reason', 'inspection required')}"
 
+    for stack, diagnostics in (("Boot", mounts), ("Karate", e2e)):
+        ports = diagnostics.get("compose", {}).get("publishedPorts", [])
+        if ports:
+            bindings = []
+            for item in ports:
+                host = item.get("host") or "*"
+                if ":" in host:
+                    host = f"[{host}]"
+                bindings.append(f"{item['service']} {host}:{item['port']}/{item['protocol']}")
+            yield f"{stack} Compose published ports: " + ", ".join(bindings)
+
 
 if __name__ == "__main__":
-    print("\n".join(summarize(json.loads(sys.argv[1]), json.loads(sys.argv[2]))))
+    print("\n".join(summarize(*(json.loads(value) for value in sys.argv[1:]))))

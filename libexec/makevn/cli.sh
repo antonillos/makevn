@@ -33,7 +33,7 @@ Usage:
   makevn [--repo PATH] docker-stats [--tail]
   makevn [--repo PATH] docker-logs [--compose boot|karate] [--service NAME]... [--tail N] [--since TIME] [--contains TEXT] [--json]
   makevn [--repo PATH] docker-up [--tail]
-  makevn [--repo PATH] doctor [--compact] [--reset-config]
+  makevn [--repo PATH] doctor [--compact] [--reset-config | --compose-env-file PATH | --compose-ports JSON]
   makevn [--repo PATH] format [--apply] [--mvnd] [-- EXTRA_MAVEN_ARGS...]
   makevn [--repo PATH] [--compact] init [--dry-run] [--force]
   makevn [--repo PATH] jacoco-inspect

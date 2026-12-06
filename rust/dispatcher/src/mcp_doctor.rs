@@ -35,6 +35,8 @@ pub(crate) fn answers_schema() -> Value {
         "properties": {
             "boot_compose": {"type": "string", "description": "Detected candidate, absolute existing file path, or none"}, "e2e_compose": {"type": "string", "description": "Detected candidate, absolute existing file path, or none"},
             "compose_project_scope": {"type": "string", "enum": ["compose", "worktree"], "description": "Explicit checkout preference. Confirm with the user and save using the latest setup token, even when no setup question is pending."},
+            "compose_env_file": {"type": "string", "description": "Existing Compose environment file for both boot and Karate. Use an absolute path or a path relative to the worktree root. Empty restores Compose discovery. Save the user-authorized path with the latest setup token, even with no questions pending."},
+            "compose_ports": {"type": "object", "description": "Proposed environment variable names mapped to published host port numbers. Submit this answer by itself. MakeVN checks the selected Compose stacks and local availability and saves the values only after every check passes.", "minProperties": 1, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}, "additionalProperties": {"type": "integer", "minimum": 1, "maximum": 65535}},
             "kafka_bootstrap_servers": {"type": "string", "description": "Explicit host-side Kafka TCP preflight endpoints as comma-separated host:port. Empty disables the check. Confirm with the user before saving."},
             "local_containers": {"type": "boolean"}, "app_health_url": {"type": "string"},
             "karate_app_profiles": {"type": "string", "description": "Literal comma-separated Spring profiles, or @auto when offered by doctor"},

@@ -894,6 +894,17 @@ fn splits_top_level_command_sequence() {
 }
 
 #[test]
+fn doctor_keeps_a_command_name_as_compose_env_file_value() {
+    let segments =
+        split_command_segments(vec!["doctor".into(), "--compose-env-file".into(), "test".into()])
+            .unwrap();
+    assert_eq!(
+        segments,
+        vec![("doctor".into(), vec!["--compose-env-file".into(), "test".into()])]
+    );
+}
+
+#[test]
 fn does_not_split_test_name_as_command() {
     let segments = split_command_segments(vec![
         OsString::from("test"),

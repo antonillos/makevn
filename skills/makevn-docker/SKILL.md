@@ -55,6 +55,45 @@ declared endpoint before Maven. Configure this only for infrastructure that
 should already be accessible. Authentication and topic provisioning are
 checked by the project's own tests.
 
+### Sharing one environment file across Compose stacks
+
+After doctor and initialization, choose one existing file for Boot and Karate.
+In a terminal, run `makevn doctor --compose-env-file .env`. In an MCP session,
+send `answers: {"compose_env_file":".env"}` to `doctor_configure` with the latest
+setup token for the same worktree. Submit the user-authorized path even when
+there are no pending questions. MakeVN validates and saves the selection in
+`.makevn/config`. Submit published port changes using the proposal workflow
+below. An empty string restores Compose's normal environment file discovery.
+
+Use a worktree-relative or absolute path. MakeVN passes the selected file as
+`--env-file` for both stacks, including diagnostics, teardown and a Compose file
+selected with `--compose-file`. A missing configured file stops the operation.
+Exported variables retain precedence for Compose interpolation.
+
+Configure host-side applications and tests to read the same file or use the
+same values. For example, update a Spring config import that still points to a
+stack-local `.env`. Doctor reports the selection in `compose_env_file` and the
+resolved ports under `docker_bind_mounts` and `docker_e2e_compose` in MCP.
+
+### Proposing host ports for MakeVN to check and save
+
+Use the variable names already referenced by the repository's published Compose
+ports. Submit `answers: {"compose_ports":{"POSTGRES_HOST_PORT":15432}}` by itself
+to MCP `doctor_configure` with the latest setup token. The terminal equivalent is
+`makevn doctor --compose-ports '{"POSTGRES_HOST_PORT":15432}'`.
+Use MakeVN to validate and write these values.
+
+MakeVN resolves the selected stacks with the proposed values, checks running
+Docker bindings and verifies local host availability. This operation requires a
+local Docker socket and an environment file in the worktree. MakeVN reports
+approval and saves only after all checks pass. Without an explicit selection it
+uses and selects `.env` at the worktree root. Other
+settings in the file stay intact. On rejection, report the conflicting binding
+from `untrustedData.composePortResult.conflicts`. Include the Docker service,
+project and owning worktree when available, or the host process and PID when
+identified. Propose another port. Port availability is checked at the time of
+the proposal, and startup may observe a later change.
+
 ### Running two worktrees at the same time
 
 Keep both stacks running by giving them different published host ports. If only
@@ -70,10 +109,10 @@ services:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
 ```
 
-Set `POSTGRES_HOST_PORT=15432` in the second worktree's Compose `.env` or in the
-environment used to start MakeVN. Start that worktree with
-`MAKEVN_COMPOSE_PROJECT_SCOPE=worktree` and point its host-side application and
-tests to `localhost:15432`. Within Compose, clients still use `postgres:5432`.
+Propose `POSTGRES_HOST_PORT=15432` for the second worktree using the MakeVN port
+configuration above. Start that worktree with `MAKEVN_COMPOSE_PROJECT_SCOPE=worktree`
+and point its host-side application and tests to `localhost:15432`. Within Compose,
+clients still use `postgres:5432`.
 Use a distinct free port for each other published dependency as well.
 
 If startup reports `published_port_conflict`, use the reported container,

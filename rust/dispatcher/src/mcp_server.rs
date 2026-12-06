@@ -66,11 +66,24 @@ fn result_properties(tool: &str) -> Value {
         "executionId": {"type": "string"},
         "executionState": {"enum": ["queued", "running", "cancelling", "succeeded", "failed", "cancelled"]}
     });
+    if tool == "doctor_configure" {
+        properties["untrustedData"]["properties"]["composePortResult"] = json!({
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+                "status": {"enum": ["approved", "rejected"]},
+                "conflicts": {"type": "array", "items": {"type": "object"}},
+                "file": {"type": "string"},
+                "ports": {"type": "object"}
+            }
+        });
+    }
     match tool {
         "doctor" | "doctor_configure" | "init" => {
             properties["repository_analysis"] = json!({"type": "object"});
             properties["interactive_setup"] = crate::mcp_doctor::setup_schema();
         properties["compose_project_scope"] = json!({"type": "string"});
+                    properties["compose_env_file"] = json!({"type": "string"});
         properties["docker_bind_mounts"] = json!({"type": "object"});
         properties["docker_e2e_compose"] = json!({"type": ["object", "null"]});
             properties["suggested_next_step"] = json!({"type": "object"});
@@ -352,10 +365,17 @@ fn docker_down_approval(suggestion: &str) -> Option<Value> {
 }
 
 fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallResult) {
+    if tool == "doctor_configure" {
+        if let Some(report) = result.output.lines().find_map(|line| {
+            serde_json::from_str::<Value>(line.strip_prefix("Compose port result: ")?).ok()
+        }) {
+            structured["untrustedData"]["composePortResult"] = report;
+        }
+    }
     if let Some(snapshot) = &result.doctor_snapshot {
         structured["interactive_setup"] = snapshot["interactive_setup"].clone();
         structured["suggested_next_step"] = snapshot["suggested_next_step"].clone();
-        for field in ["repository_analysis", "mvnd", "compose_project_scope", "docker_bind_mounts", "docker_e2e_compose"] {
+        for field in ["repository_analysis", "mvnd", "compose_project_scope", "compose_env_file", "docker_bind_mounts", "docker_e2e_compose"] {
             if let Some(value) = snapshot.get(field) {
                 structured[field] = value.clone();
             }

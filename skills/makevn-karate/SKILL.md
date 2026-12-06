@@ -59,6 +59,12 @@ If one service needs recreation after diagnosis, call `karate_docker_up` with
 `recreate-service` for that service before retrying. Inspect `untrustedData.failedTests`
 for bounded scenario details when available.
 
+For a shared Boot and Karate environment file, follow the
+[Docker skill](../makevn-docker/SKILL.md#sharing-one-environment-file-across-compose-stacks)
+to save the worktree selection through MakeVN. Use the same skill's port
+proposal workflow to let MakeVN check and write published port values. Configure
+the Spring application to read the same file when it imports its local port settings.
+
 ### Disabling Compose discovery
 
 Compose answers also accept an absolute path to an existing file outside the

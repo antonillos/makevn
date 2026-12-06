@@ -1,5 +1,6 @@
 """Structured doctor questions and atomic persistence shared with CLI prompts."""
 
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -22,6 +23,7 @@ SETTINGS = {
     "app_health_url": "MAKEVN_APP_HEALTH_URL",
     "karate_app_profiles": "MAKEVN_KARATE_APP_PROFILES",
     "compose_project_scope": "MAKEVN_COMPOSE_PROJECT_SCOPE",
+    "compose_env_file": "MAKEVN_COMPOSE_ENV_FILE",
     "kafka_bootstrap_servers": "MAKEVN_KAFKA_BOOTSTRAP_SERVERS",
 }
 
@@ -38,11 +40,17 @@ def valid_profiles(value):
     return re.fullmatch(r"[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+)*", value) is not None
 
 
-def write_config(path, updates, original=None):
-    """Replace only answered settings; never evaluate or interpolate user input."""
+@contextmanager
+def config_lock(path):
     # Lock a stable sidecar: replacing config changes its inode.
     with path.with_name(".config.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def write_config(path, updates, original=None):
+    """Replace only answered settings; never evaluate or interpolate user input."""
+    with config_lock(path):
         _replace_config(path, updates, original)
 
 
@@ -121,12 +129,15 @@ def collect_questions(arguments):
     return {"questions": questions, "setupToken": setup_token(Path(repo), questions, config), "available": True}
 
 
-def answer_updates(setup, answers):
+def answer_updates(repo, setup, answers):
     if not isinstance(answers, dict) or not answers:
         raise ValueError("answers must be a nonempty object keyed by question id.")
     questions = {item["id"]: item for item in setup["questions"]}
     updates = {}
     for identifier, value in answers.items():
+        if identifier == "compose_env_file":
+            updates[SETTINGS[identifier]] = compose_env_file(repo, value)
+            continue
         if identifier in ("compose_project_scope", "kafka_bootstrap_servers"):
             updates[SETTINGS[identifier]] = explicit_worktree_setting(identifier, value)
             continue
@@ -153,6 +164,14 @@ def answer_updates(setup, answers):
     return updates
 
 
+def compose_env_file(repo, value):
+    if not isinstance(value, str) or any(character in value for character in "\0\r\n"):
+        raise ValueError("compose_env_file requires a single-line path or an empty string.")
+    if value and not (Path(repo) / value).is_file():
+        raise ValueError(f"Compose environment file {value!r} must be an existing file. Resolve relative paths from the worktree root.")
+    return value
+
+
 def explicit_worktree_setting(identifier, value):
     if identifier == "compose_project_scope":
         if value not in ("compose", "worktree"):
@@ -175,8 +194,40 @@ def apply_answers(repo, request, snapshot):
     token = setup_token(Path(repo), setup["questions"], original)
     if request.get("setupToken") != token or setup["setupToken"] != token:
         raise StaleSetupToken("Doctor configuration or questions changed; ask the updated questions before applying answers.")
-    updates = answer_updates(setup, request.get("answers"))
-    write_config(path, updates, original)
+    answers = request.get("answers")
+    if isinstance(answers, dict) and "compose_ports" in answers:
+        if len(answers) != 1:
+            raise ValueError("Submit compose_ports separately from other doctor answers.")
+        apply_compose_ports(repo, path, original, snapshot, answers["compose_ports"])
+    else:
+        write_config(path, answer_updates(repo, setup, answers), original)
+
+
+def apply_compose_ports(repo, config, original, snapshot, ports):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docker"))
+    from port_config import PortConflict, save_ports
+
+    selection = snapshot.get("compose_env_file", "")
+    path = Path(repo) / (selection or ".env")
+    if path.resolve() == config.resolve():
+        raise ValueError("Select a Compose environment file other than .makevn/config.")
+    analysis = snapshot["repository_analysis"]
+    stacks = {"Boot": analysis["docker_compose_file"], "Karate": analysis["docker_e2e_compose_file"]}
+    with config_lock(config):
+        if config.read_bytes() != original:
+            raise StaleSetupToken("Configuration changed; run doctor and submit the proposal again.")
+
+        def save_selection():
+            _replace_config(config, {"MAKEVN_COMPOSE_ENV_FILE": ".env"}, original)
+
+        try:
+            save_ports(repo, path, stacks, ports, None if selection else save_selection)
+        except PortConflict as error:
+            report = {"status": "rejected", "conflicts": error.conflicts}
+            print("Compose port result: " + json.dumps(report))
+            raise
+    print(f"Compose ports approved and saved to {path}.")
+    print("Compose port result: " + json.dumps({"status": "approved", "file": str(path), "ports": ports}))
 
 
 def main():
@@ -186,6 +237,12 @@ def main():
     elif command == "apply":
         repo, request = arguments
         apply_answers(repo, json.loads(request), json.load(sys.stdin))
+    elif command in ("apply-compose-env-file", "apply-compose-ports"):
+        repo, value = arguments
+        snapshot = json.load(sys.stdin)
+        answer = {"compose_ports": json.loads(value)} if command == "apply-compose-ports" else {"compose_env_file": value}
+        request = {"setupToken": snapshot["interactive_setup"]["setupToken"], "answers": answer}
+        apply_answers(repo, request, snapshot)
     elif command == "validate":
         identifier, value = arguments
         validator = {"app_health_url": valid_health_url, "karate_app_profiles": valid_profiles}[identifier]

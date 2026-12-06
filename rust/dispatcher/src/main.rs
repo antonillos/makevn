@@ -693,13 +693,7 @@ fn validate_command(
         | "crap" | "crap-changes" | "docker-up" | "docker-down" | "docker-reset" | "docker-ps" | "docker-stats" | "docker-logs"
         | "docker-ps-required" | "karate-docker-up" | "karate-docker-down" | "karate-docker-reset" | "run-app"
         | "run-app-bg" | "stop-app" | "run" => Ok(CommandValidation::Valid),
-        "doctor" => {
-            if let Some(extra_arg) = trailing_args.iter().find(|arg| *arg != "--compact" && *arg != "--reset-config") {
-                Err(format!("Unknown doctor option: {}", Lossy(extra_arg)))
-            } else {
-                Ok(CommandValidation::Valid)
-            }
-        }
+        "doctor" => validate_doctor_args(trailing_args),
         "profile" => match trailing_args.first().map(|arg| arg.to_string_lossy()) {
             Some(subcommand) if subcommand == "refresh" => Ok(CommandValidation::ProfileRefresh),
             _ => Err(String::from("Usage: makevn profile refresh")),
@@ -712,6 +706,22 @@ fn validate_command(
         },
         _ => Err(format!("Unknown command: {}", Lossy(command))),
     }
+}
+
+fn validate_doctor_args(trailing_args: &[OsString]) -> Result<CommandValidation, String> {
+    let mut args = trailing_args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--compact" | "--reset-config") => {}
+            Some("--compose-env-file" | "--compose-ports") => {
+                if args.next().is_none_or(|value| value.to_string_lossy().starts_with("--")) {
+                    return Err(format!("{} requires a value.", Lossy(arg)));
+                }
+            }
+            _ => return Err(format!("Unknown doctor option: {}", Lossy(arg))),
+        }
+    }
+    Ok(CommandValidation::Valid)
 }
 
 fn validate_maven_passthrough_args(
@@ -937,6 +947,8 @@ fn command_option_takes_value(arg: &OsString) -> bool {
             | "--tag"
             | "--compose"
             | "--compose-file"
+            | "--compose-env-file"
+            | "--compose-ports"
             | "--module"
             | "--service"
             | "--recreate-service"
