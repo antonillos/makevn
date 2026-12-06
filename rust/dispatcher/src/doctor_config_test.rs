@@ -112,6 +112,43 @@ fn unquote_value_reads_the_bash_fallback_q_syntax() {
 }
 
 #[test]
+fn update_accepts_bare_unicode_from_bash_printf() {
+    let dir = temp_state_dir("bash-unicode");
+    let config = dir.join("config");
+    let value = "café/compose.yml";
+    let quoted = std::process::Command::new("bash")
+        .env(
+            "LC_ALL",
+            if cfg!(target_os = "macos") {
+                "en_US.UTF-8"
+            } else {
+                "C.UTF-8"
+            },
+        )
+        .args(["-c", "printf '%q' \"$1\"", "bash", value])
+        .output()
+        .expect("Bash fallback quoting");
+    assert!(quoted.status.success());
+    assert_eq!(quoted.stdout, value.as_bytes());
+
+    let quoted = std::str::from_utf8(&quoted.stdout).expect("UTF-8 Bash output");
+    let original = format!("MAKEVN_COMPOSE_FILE={quoted}\n");
+    fs::write(&config, &original).expect("config");
+    let parsed = parse_state_text(&original, "config").expect("parse bare Unicode");
+    assert_eq!(parsed[0].value, value);
+    update_settings(
+        &config,
+        &[("MAKEVN_CRAP_THRESHOLD", "8".into())],
+        Some(original.as_bytes()),
+    )
+    .expect("save unrelated setting");
+
+    let saved = fs::read_to_string(&config).expect("saved config");
+    assert_eq!(saved, format!("{original}MAKEVN_CRAP_THRESHOLD=8\n"));
+    assert!(parse_state_text("KEY=café\u{85}value\n", "config").is_err());
+}
+
+#[test]
 fn parsed_bash_fallback_output_stays_readable_by_bash() {
     // The escaped-space form the fallback writer emits parses to the true
     // path and re-quotes back to the identical assignment bytes.

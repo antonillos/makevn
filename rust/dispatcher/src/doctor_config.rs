@@ -236,7 +236,9 @@ fn unquote_bare(chars: &[char]) -> Option<String> {
         ) {
             return None;
         }
-        if !char.is_ascii_alphanumeric()
+        // Bash operators and word separators are ASCII. UTF-8 locales
+        // can leave non-ASCII path characters unquoted in printf %q output.
+        if !(char.is_ascii_alphanumeric() || (!char.is_ascii() && !char.is_control()))
             && !matches!(
                 char,
                 '_' | '-' | '.' | '/' | ':' | '@' | '%' | '+' | '=' | ','
