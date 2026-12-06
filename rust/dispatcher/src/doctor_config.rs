@@ -76,6 +76,9 @@ fn classify_line(line: &str) -> LineRole<'_> {
             "expected KEY=value; unsupported shell construct".to_string(),
         );
     };
+    // The value keeps its trailing whitespace and backslashes: printf %q
+    // emits "trailing " as an escaped space and a literal backslash as a
+    // doubled pair, both of which the reader must see.
     let value = payload.trim_start();
     if let Some(marker) = value
         .chars()
@@ -84,10 +87,7 @@ fn classify_line(line: &str) -> LineRole<'_> {
     {
         return LineRole::Unsupported(format!("{marker:?} begins an unsupported shell construct"));
     }
-    if value.trim_end().ends_with('\\') {
-        return LineRole::Unsupported("line continuations are not supported".to_string());
-    }
-    LineRole::Assignment(value.trim_end())
+    LineRole::Assignment(value)
 }
 
 /// Parse every assignment in a state file's text without evaluating it.
@@ -165,10 +165,14 @@ pub(crate) fn unquote_value(payload: &str) -> Option<String> {
     }
 }
 
-/// Read an unquoted value: bare safe characters plus Bash %q backslash
-/// escapes. A backslash escapes exactly one character and must not dangle.
-/// An unescaped expansion character stays rejected even when it is not the
-/// first character of the value.
+/// Read an unquoted value.
+///
+/// The line the backend loads with `source` must stay one assignment, so
+/// outside quotes only the safe character set is free; anything else must
+/// appear as a backslash escape, exactly the form the Bash fallback writer
+/// emits with `printf %q` (escaped space, escaped quote, doubled
+/// backslash). An escape takes exactly one literal character. Expansion
+/// characters stay rejected wherever they appear unescaped.
 fn unquote_bare(chars: &[char]) -> Option<String> {
     let mut value = String::new();
     let mut escaped = false;
@@ -182,7 +186,18 @@ fn unquote_bare(chars: &[char]) -> Option<String> {
             escaped = true;
             continue;
         }
-        if matches!(char, '$' | '`') {
+        if matches!(
+            char,
+            '$' | '\u{60}' | '\'' | '"' | '<' | '>' | '|' | '&' | ';' | '(' | '{'
+        ) {
+            return None;
+        }
+        if !char.is_ascii_alphanumeric()
+            && !matches!(
+                char,
+                '_' | '-' | '.' | '/' | ':' | '@' | '%' | '+' | '=' | ','
+            )
+        {
             return None;
         }
         value.push(*char);

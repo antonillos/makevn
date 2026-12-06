@@ -49,8 +49,10 @@ fn double_quotes_reject_unescaped_expansions_and_trailing_content() {
 #[test]
 fn unquote_value_reads_the_bash_fallback_q_syntax() {
     // Captured from the legacy fallback writer (printf %q): a path with
-    // spaces emits MAKEVN_X=dir\\ con\\ espacios/compose.yml and an
-    // interior quote emits MAKEVN_X=quote\\'d/\\ path.
+    // spaces emits MAKEVN_X=dir\\ con\\ espacios/compose.yml, an
+    // interior quote emits MAKEVN_X=quote\\'d/\\ path, a
+    // trailing space emits an escaped space, and a literal backslash at
+    // the end is emitted doubled.
     assert_eq!(
         unquote_value("dir\\ con\\ espacios/compose.yml").as_deref(),
         Some("dir con espacios/compose.yml")
@@ -59,17 +61,22 @@ fn unquote_value_reads_the_bash_fallback_q_syntax() {
         unquote_value("quote\\'d/\\ path").as_deref(),
         Some("quote'd/ path")
     );
+    assert_eq!(unquote_value("trailing\\ ").as_deref(), Some("trailing "));
+    assert_eq!(unquote_value("literal\\\\").as_deref(), Some("literal\\"));
     // Unescaped expansions stay rejected mid-value; escaped ones are data.
     assert_eq!(unquote_value("mid$EXPAND"), None);
     assert_eq!(
         unquote_value("escaped\\$EXPAND").as_deref(),
         Some("escaped$EXPAND")
     );
-    // %q escapes EVERY following char, so a backslash-quote pair is data.
-    assert_eq!(unquote_value("dangling\\\"").as_deref(), Some("dangling\""),);
-    // But a backslash at end of value escapes nothing and is rejected.
+    // An unescaped space would make Bash split the assignment apart.
+    assert_eq!(unquote_value("two words"), None);
+    // A redirection mid-value is shell grammar, not a setting.
+    assert_eq!(unquote_value("lead>out"), None);
+    // A trailing backslash escapes nothing.
     assert_eq!(unquote_value("dangling\\"), None);
 }
+
 #[test]
 fn parsed_bash_fallback_output_stays_readable_by_bash() {
     // The escaped-space form the fallback writer emits parses to the true
