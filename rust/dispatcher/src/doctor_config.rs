@@ -66,25 +66,26 @@ fn classify_line(line: &str) -> LineRole<'_> {
     while index < chars.len() && is_key_char(chars[index]) {
         index += 1;
     }
-    // Work directly on the original slice: the key ends at `index` within
-    // `trimmed`, so everything after '=' is the value payload.
-    let key_len = chars[..index].iter().collect::<String>().chars().count();
-    let after_key = &trimmed[key_len..];
-    let value_part = after_key.trim_start();
-    let Some(payload) = value_part.strip_prefix('=') else {
+    // '=' must follow the key immediately: Bash reads "KEY =value" or
+    // "KEY= value" as a command word, not an assignment, and the line is
+    // consumed by `source` in the legacy backend.
+    if index >= chars.len() || chars[index] != '=' {
         return LineRole::Unsupported(
             "expected KEY=value; unsupported shell construct".to_string(),
         );
-    };
+    }
     // The value keeps its trailing whitespace and backslashes: printf %q
     // emits "trailing " as an escaped space and a literal backslash as a
-    // doubled pair, both of which the reader must see.
-    let value = payload.trim_start();
-    if let Some(marker) = value
-        .chars()
-        .next()
-        .filter(|char| matches!(char, '$' | '<' | '>' | '|' | '&' | ';' | '(' | '{' | '`'))
-    {
+    // doubled pair, both of which the reader must see. Only an escaped
+    // space may open or continue a value; an unescaped one would make
+    // Bash split the assignment apart.
+    let value = &trimmed[index + 1..];
+    if let Some(marker) = value.chars().next().filter(|char| {
+        matches!(
+            char,
+            '$' | '<' | '>' | '|' | '&' | ';' | '(' | '{' | '`' | ' '
+        )
+    }) {
         return LineRole::Unsupported(format!("{marker:?} begins an unsupported shell construct"));
     }
     LineRole::Assignment(value)
@@ -105,11 +106,8 @@ pub(crate) fn parse_state_text(text: &str, label: &str) -> Result<Vec<Assignment
         if trailing_chunk {
             continue;
         }
-        if ends_inside_quote(line) {
-            return Err(ConfigError::Invalid(format!(
-                "{label} line {line_number}: unterminated quoted value; multiline values are not supported"
-            )));
-        }
+        // Classify first: a comment may hold an unclosed quote and Bash
+        // ignores the whole comment line regardless of its content.
         match classify_line(line) {
             LineRole::Ignorable => {}
             LineRole::Unsupported(reason) => {
@@ -118,6 +116,11 @@ pub(crate) fn parse_state_text(text: &str, label: &str) -> Result<Vec<Assignment
                 )));
             }
             LineRole::Assignment(payload) => {
+                if ends_inside_quote(line) {
+                    return Err(ConfigError::Invalid(format!(
+                        "{label} line {line_number}: unterminated quoted value; multiline values are not supported"
+                    )));
+                }
                 let (key, value) = split_assignment(line, payload).map_err(|reason| {
                     ConfigError::Invalid(format!("{label} line {line_number}: {reason}"))
                 })?;
@@ -130,10 +133,11 @@ pub(crate) fn parse_state_text(text: &str, label: &str) -> Result<Vec<Assignment
 
 /// Split one confirmed single-line assignment into its key and value.
 pub(crate) fn split_assignment(line: &str, payload: &str) -> Result<(String, String), String> {
+    // classify_line guarantees '=' directly follows the key.
     let equals = line
         .find('=')
         .ok_or_else(|| String::from("assignment without '='"))?;
-    let key: String = line[..equals].trim().to_string();
+    let key: String = line[..equals].trim_start().to_string();
     let first_ok = key
         .chars()
         .next()

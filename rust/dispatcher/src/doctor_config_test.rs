@@ -111,6 +111,29 @@ fn parse_rejects_executable_constructs_with_paths() {
 }
 
 #[test]
+fn parse_requires_equals_directly_after_the_key() {
+    // Bash reads "KEY =value" or "KEY= value" as command words, not as
+    // assignments, so the parser must reject both forms outright.
+    assert!(parse_state_text("KEY =value\n", "config").is_err());
+    assert!(parse_state_text("KEY= value\n", "config").is_err());
+    assert!(parse_state_text("KEY = value\n", "config").is_err());
+    // The empty assignment stays legal, with or without surrounding keys.
+    assert!(parse_state_text("KEY=\n", "config").is_ok());
+    assert!(parse_state_text("A=1\nKEY=\nB=2\n", "config").is_ok());
+}
+
+#[test]
+fn parse_ignores_quotes_inside_comments() {
+    // A comment may quote text; Bash ignores the whole line, so the
+    // parser must classify before validating quote balance.
+    let text = "# ejemplo: KEY=\"valor sin cerrar\nKEY=real\n";
+    let parsed = parse_state_text(text, "config").expect("comment quotes");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].key, "KEY");
+    assert_eq!(parsed[0].value, "real");
+}
+
+#[test]
 fn compose_update_preserves_unrelated_lines() {
     let updated = compose_update(
         "# header\nA='one'\nB=2\nA=two\n",
