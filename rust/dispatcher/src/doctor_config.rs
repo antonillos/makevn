@@ -150,33 +150,47 @@ pub(crate) fn split_assignment(line: &str, payload: &str) -> Result<(String, Str
 /// Unquote a value payload written in any supported state-file form.
 ///
 /// Supported forms: single-quoted strings with the shlex doubling for
-/// interior quotes, double-quoted strings with backslash escapes, and bare
-/// safe characters. Returns None for payloads this parser must reject
-/// instead of guessing: expansions, concatenations after a closing quote,
-/// or unmatched quotes.
+/// interior quotes, double-quoted strings with backslash escapes, and
+/// unquoted values with Bash backslash escapes as the legacy fallback
+/// writer emits with printf %q: an unquoted backslash escapes exactly one
+/// character. Unquoted expansions stay rejected. Returns None for
+/// payloads this parser must reject instead of guessing: unmatched quotes
+/// or concatenations after a closing quote.
 pub(crate) fn unquote_value(payload: &str) -> Option<String> {
     let chars: Vec<char> = payload.chars().collect();
     match chars.first() {
         Some('\'') => unquote_single(&chars),
         Some('"') => unquote_double(&chars),
-        _ => {
-            if payload.is_empty() {
-                return Some(String::new());
-            }
-            let allowed = chars.iter().all(|char| {
-                char.is_ascii_alphanumeric()
-                    || matches!(
-                        char,
-                        '_' | '-' | '.' | '/' | ':' | '@' | '%' | '+' | '=' | ','
-                    )
-            });
-            if allowed {
-                Some(payload.to_string())
-            } else {
-                None
-            }
-        }
+        _ => unquote_bare(&chars),
     }
+}
+
+/// Read an unquoted value: bare safe characters plus Bash %q backslash
+/// escapes. A backslash escapes exactly one character and must not dangle.
+/// An unescaped expansion character stays rejected even when it is not the
+/// first character of the value.
+fn unquote_bare(chars: &[char]) -> Option<String> {
+    let mut value = String::new();
+    let mut escaped = false;
+    for char in chars {
+        if escaped {
+            value.push(*char);
+            escaped = false;
+            continue;
+        }
+        if *char == '\\' {
+            escaped = true;
+            continue;
+        }
+        if matches!(char, '$' | '`') {
+            return None;
+        }
+        value.push(*char);
+    }
+    if escaped {
+        return None;
+    }
+    Some(value)
 }
 
 /// Read a single-quoted value, accepting the shlex continuation sequence
@@ -377,50 +391,95 @@ pub(crate) fn update_settings(
     let mode = fs::metadata(path)
         .map(|metadata| metadata.permissions().mode())
         .map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    // The staged file cleans itself up on drop until the rename publishes
+    // it, so any failure here (including the read below) leaves nothing
+    // behind that could wedge the next save attempt.
     let mut staged = staged_file(path)?;
     if let Err(error) = write_staged(&mut staged, content.as_bytes(), mode) {
-        let _ = fs::remove_file(staged.path());
         return Err(ConfigError::Invalid(error));
     }
     let current = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
     if current.as_slice() != original.as_slice() {
-        let _ = fs::remove_file(staged.path());
         return Err(ConfigError::Stale);
     }
-    if let Err(error) = fs::rename(staged.path(), path) {
-        let _ = fs::remove_file(staged.path());
-        return Err(ConfigError::Invalid(error.to_string()));
-    }
+    fs::rename(staged.path(), path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    staged.mark_published();
     Ok(())
 }
 
 /// Create an exclusive staged file next to `path` with owner-only mode.
 ///
 /// `create_new` guarantees the name was free, so no concurrent writer or
-/// attacker can pre-place content at the predictable pid-based name.
+/// attacker can pre-place content there. A pid+nanosecond suffix with a
+/// short retry loop keeps concurrent attempts from colliding; the `Drop`
+/// impl below removes a leftover file so a failed read can never wedge
+/// the next save.
 fn staged_file(path: &Path) -> Result<StagedFile, ConfigError> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let staged_path = path.with_file_name(format!(".{name}-{}", std::process::id()));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&staged_path)
-        .map_err(|error| ConfigError::Invalid(format!("{}: {error}", staged_path.display())))?;
-    Ok(StagedFile { file, path: staged_path })
+    // Retry on collision: create_new refuses an existing name, and a
+    // second writer sharing the same pid+nanosecond suffix must still
+    // find a free name.
+    let suffix = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.subsec_nanos())
+            .unwrap_or_default()
+    };
+    let mut attempt = 0u32;
+    let (staged_path, file) = loop {
+        let candidate = path.with_file_name(format!(
+            ".{name}-{}-{}",
+            std::process::id(),
+            suffix() + attempt
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(_) if attempt < 8 => attempt += 1,
+            Err(error) => {
+                return Err(ConfigError::Invalid(format!(
+                    "{}: {error}",
+                    candidate.display()
+                )))
+            }
+        }
+    };
+    Ok(StagedFile {
+        file,
+        path: staged_path,
+        published: false,
+    })
 }
 
 struct StagedFile {
     file: fs::File,
     path: PathBuf,
+    /// Set once rename publishes the file; the drop cleanup then skips it.
+    published: bool,
 }
 
 impl StagedFile {
     fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn mark_published(&mut self) {
+        self.published = true;
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -429,7 +488,10 @@ impl StagedFile {
 /// Mode adjustment failures abort the update instead of silently writing
 /// a replacement readable by other users.
 fn write_staged(staged: &mut StagedFile, content: &[u8], mode: u32) -> Result<(), String> {
-    staged.file.write_all(content).map_err(|error| error.to_string())?;
+    staged
+        .file
+        .write_all(content)
+        .map_err(|error| error.to_string())?;
     staged
         .file
         .set_permissions(fs::Permissions::from_mode(mode))

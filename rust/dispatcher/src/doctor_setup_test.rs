@@ -77,19 +77,25 @@ fn token_matches_the_legacy_python_encoder() {
 
 #[test]
 fn token_binds_the_real_worktree_path_after_resolution() {
-    // A directory created by the test itself resolves on every platform;
-    // the token must use the canonical path, not the passed symlink path.
+    // A symlink to the same directory must hash to the canonical token:
+    // fs::canonicalize is what binds the token to the worktree identity.
     let base = std::env::temp_dir().join(format!("makevn-token-{}", std::process::id()));
     fs::create_dir_all(&base).expect("temp repo");
     let repo = base.join("café");
     fs::create_dir_all(&repo).expect("accent dir");
+    let link = base.join("link-to-repo");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&repo, &link).expect("symlink");
     let questions = sample_questions();
     let direct = setup_token(&repo, &questions, b"");
-    let through_tmp = setup_token(&base.parent().unwrap().join("café"), &questions, b"");
-    if base.starts_with(std::env::temp_dir().join("makevn-token")) {
-        // Only assert what the platform guarantees: both spellings of the
-        // same existing directory hash identically after canonicalization.
-        assert_eq!(direct, through_tmp);
+    #[cfg(unix)]
+    {
+        let through_link = setup_token(&link, &questions, b"");
+        assert_eq!(direct, through_link);
+    }
+    #[cfg(not(unix))]
+    {
+        assert_eq!(direct, setup_token(&repo, &questions, b""));
     }
     fs::remove_dir_all(&base).expect("cleanup");
 }
@@ -354,14 +360,8 @@ fn compose_ports_require_a_validating_proposal() {
     )
     .expect_err("port range");
     assert!(error.message().contains("1 to 65535"));
-    let error = super::apply_answers(
-        &snapshot,
-        "supported",
-        "",
-        &token,
-        &alone,
-    )
-    .expect_err("valid proposal awaits the integration layer");
+    let error = super::apply_answers(&snapshot, "supported", "", &token, &alone)
+        .expect_err("valid proposal awaits the integration layer");
     assert!(error.message().contains("not wired into this build layer"));
 }
 
@@ -379,7 +379,10 @@ fn compose_port_block_rewrite_keeps_the_rest() {
     ports2.insert(String::from("BOOT_PORT"), json!(7070));
     let second = compose_ports_file_text(&updated, &ports2).expect("second rewrite");
     assert_eq!(
-        second.lines().filter(|line| *line == "# BEGIN MAKEVN COMPOSE PORTS").count(),
+        second
+            .lines()
+            .filter(|line| *line == "# BEGIN MAKEVN COMPOSE PORTS")
+            .count(),
         1
     );
     assert!(second.contains("BOOT_PORT=7070\nKARATE_PORT=8081"));

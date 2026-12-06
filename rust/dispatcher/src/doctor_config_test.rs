@@ -47,6 +47,45 @@ fn double_quotes_reject_unescaped_expansions_and_trailing_content() {
 }
 
 #[test]
+fn unquote_value_reads_the_bash_fallback_q_syntax() {
+    // Captured from the legacy fallback writer (printf %q): a path with
+    // spaces emits MAKEVN_X=dir\\ con\\ espacios/compose.yml and an
+    // interior quote emits MAKEVN_X=quote\\'d/\\ path.
+    assert_eq!(
+        unquote_value("dir\\ con\\ espacios/compose.yml").as_deref(),
+        Some("dir con espacios/compose.yml")
+    );
+    assert_eq!(
+        unquote_value("quote\\'d/\\ path").as_deref(),
+        Some("quote'd/ path")
+    );
+    // Unescaped expansions stay rejected mid-value; escaped ones are data.
+    assert_eq!(unquote_value("mid$EXPAND"), None);
+    assert_eq!(
+        unquote_value("escaped\\$EXPAND").as_deref(),
+        Some("escaped$EXPAND")
+    );
+    // %q escapes EVERY following char, so a backslash-quote pair is data.
+    assert_eq!(unquote_value("dangling\\\"").as_deref(), Some("dangling\""),);
+    // But a backslash at end of value escapes nothing and is rejected.
+    assert_eq!(unquote_value("dangling\\"), None);
+}
+#[test]
+fn parsed_bash_fallback_output_stays_readable_by_bash() {
+    // The escaped-space form the fallback writer emits parses to the true
+    // path and re-quotes back to the identical assignment bytes.
+    let original = "MAKEVN_COMPOSE_FILE=dir\\ con\\ espacios/compose.yml\n";
+    let parsed = parse_state_text(original, "config").expect("parse");
+    assert_eq!(parsed[0].key, "MAKEVN_COMPOSE_FILE");
+    assert_eq!(parsed[0].value, "dir con espacios/compose.yml");
+    // quote_value keeps shlex quoting (different but equivalent to %q);
+    // the round-trip contract is that re-parsing restores the value.
+    let requoted = quote_value(&parsed[0].value);
+    let reparsed =
+        parse_state_text(&format!("MAKEVN_COMPOSE_FILE={requoted}\n"), "config").expect("reparse");
+    assert_eq!(reparsed[0].value, "dir con espacios/compose.yml");
+}
+#[test]
 fn parse_rejects_executable_constructs_with_paths() {
     let error = parse_state_text("$CMD", "config").expect_err("expansion");
     let ConfigError::Invalid(message) = &error else {
@@ -139,6 +178,40 @@ fn update_rejects_unsupported_syntax_and_invalid_utf8_byte_for_byte() {
     assert_eq!(fs::read(&path).expect("intact2"), invalid);
 }
 
+#[test]
+fn a_failed_attempt_does_not_wedge_the_next_save() {
+    let repo = temp_state_dir("wedge");
+    fs::create_dir_all(repo.join(".makevn")).expect("state dir");
+    let path = repo.join(".makevn/config");
+    fs::write(&path, "MAKEVN_COMPOSE_FILE='one.yml'\n").expect("config");
+    // A stale expectation fails the first attempt; the second attempt in
+    // the same process must still find a free staged name and succeed.
+    let error = update_settings(
+        &path,
+        &[("MAKEVN_COMPOSE_FILE", String::from("two.yml"))],
+        Some(b"unexpected bytes".as_slice()),
+    )
+    .err()
+    .expect("stale expectation aborts");
+    assert!(error.is_stale());
+    update_settings(
+        &path,
+        &[("MAKEVN_COMPOSE_FILE", String::from("two.yml"))],
+        None,
+    )
+    .expect("second attempt succeeds");
+    assert_eq!(
+        fs::read_to_string(&path).expect("final"),
+        "MAKEVN_COMPOSE_FILE=two.yml\n"
+    );
+    // No staged leftovers remain beside the config.
+    let leftovers = fs::read_dir(repo.join(".makevn"))
+        .expect("state dir")
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".config-"))
+        .count();
+    assert_eq!(leftovers, 0);
+}
 #[test]
 fn update_rejects_stale_bytes_without_writing() {
     let repo = temp_state_dir("stale");
