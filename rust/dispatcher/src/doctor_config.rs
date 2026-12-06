@@ -1,0 +1,427 @@
+//! Parsing, validation, and atomic persistence of MakeVN state files.
+//!
+//! Config files are shell-assignable `KEY=value` documents. Values arrive as
+//! repository data and are parsed without evaluating shell commands: any
+//! executable construct is rejected with a diagnostic naming the file and
+//! line. Writers keep unrelated assignments and comments intact and replace
+//! the file atomically under an advisory lock on the `.config.lock` sidecar
+//! so concurrent Bash and Rust writers serialize.
+
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+/// True for every state key owned by MakeVN's persisted settings.
+pub(crate) fn is_managed_setting(key: &str) -> bool {
+    key.starts_with("MAKEVN_")
+}
+
+#[derive(Debug)]
+pub(crate) enum ConfigError {
+    /// The file changed after it was read; the caller re-reads and restarts.
+    Stale,
+    Invalid(String),
+}
+
+impl ConfigError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            ConfigError::Stale => "configuration changed while updating".to_string(),
+            ConfigError::Invalid(message) => message.clone(),
+        }
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        matches!(self, ConfigError::Stale)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Assignment {
+    pub(crate) key: String,
+    pub(crate) value: String,
+}
+
+pub(crate) fn is_key_char(char: char) -> bool {
+    char.is_ascii_alphanumeric() || char == '_'
+}
+
+enum LineRole<'a> {
+    Assignment(&'a str),
+    Ignorable,
+    Unsupported(String),
+}
+
+fn classify_line(line: &str) -> LineRole<'_> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return LineRole::Ignorable;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if !chars[0].is_ascii_alphabetic() && chars[0] != '_' {
+        return LineRole::Unsupported("expected a setting name".to_string());
+    }
+    let mut index = 1;
+    while index < chars.len() && is_key_char(chars[index]) {
+        index += 1;
+    }
+    // Work directly on the original slice: the key ends at `index` within
+    // `trimmed`, so everything after '=' is the value payload.
+    let key_len = chars[..index].iter().collect::<String>().chars().count();
+    let after_key = &trimmed[key_len..];
+    let value_part = after_key.trim_start();
+    let Some(payload) = value_part.strip_prefix('=') else {
+        return LineRole::Unsupported(
+            "expected KEY=value; unsupported shell construct".to_string(),
+        );
+    };
+    let value = payload.trim_start();
+    if let Some(marker) = value
+        .chars()
+        .next()
+        .filter(|char| matches!(char, '$' | '<' | '>' | '|' | '&' | ';' | '(' | '{' | '`'))
+    {
+        return LineRole::Unsupported(format!("{marker:?} begins an unsupported shell construct"));
+    }
+    if value.trim_end().ends_with('\\') {
+        return LineRole::Unsupported("line continuations are not supported".to_string());
+    }
+    LineRole::Assignment(value.trim_end())
+}
+
+/// Parse every assignment in a state file's text without evaluating it.
+///
+/// Comments and blank lines are ignorable; unknown plain keys still parse as
+/// assignments so writers can preserve them. Unterminated quotes and
+/// unsupported shell constructs abort the whole parse with the offending
+/// line number.
+pub(crate) fn parse_state_text(text: &str, label: &str) -> Result<Vec<Assignment>, ConfigError> {
+    let mut assignments = Vec::new();
+    let total_chunks = text.split('\n').count();
+    for (offset, line) in text.split('\n').enumerate() {
+        let line_number = offset + 1;
+        let trailing_chunk = line.is_empty() && offset + 1 == total_chunks;
+        if trailing_chunk {
+            continue;
+        }
+        if ends_inside_quote(line) {
+            return Err(ConfigError::Invalid(format!(
+                "{label} line {line_number}: unterminated quoted value; multiline values are not supported"
+            )));
+        }
+        match classify_line(line) {
+            LineRole::Ignorable => {}
+            LineRole::Unsupported(reason) => {
+                return Err(ConfigError::Invalid(format!(
+                    "{label} line {line_number}: {reason}"
+                )));
+            }
+            LineRole::Assignment(payload) => {
+                let (key, value) = split_assignment(line, payload).map_err(|reason| {
+                    ConfigError::Invalid(format!("{label} line {line_number}: {reason}"))
+                })?;
+                assignments.push(Assignment { key, value });
+            }
+        }
+    }
+    Ok(assignments)
+}
+
+/// Split one confirmed single-line assignment into its key and value.
+pub(crate) fn split_assignment(line: &str, payload: &str) -> Result<(String, String), String> {
+    let equals = line
+        .find('=')
+        .ok_or_else(|| String::from("assignment without '='"))?;
+    let key: String = line[..equals].trim().to_string();
+    let first_ok = key
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
+    if !first_ok || !key.chars().all(is_key_char) {
+        return Err(format!("unsupported setting name: {key}"));
+    }
+    let Some(value) = unquote_value(payload) else {
+        return Err(format!("unsupported quoting in value for {key}"));
+    };
+    Ok((key, value))
+}
+
+/// Unquote a value payload written in any supported state-file form.
+///
+/// Supported forms: single-quoted strings with the shlex doubling for
+/// interior quotes, double-quoted strings with backslash escapes, and bare
+/// safe characters. Returns None for payloads this parser must reject
+/// instead of guessing: expansions, concatenations after a closing quote,
+/// or unmatched quotes.
+pub(crate) fn unquote_value(payload: &str) -> Option<String> {
+    let chars: Vec<char> = payload.chars().collect();
+    match chars.first() {
+        Some('\'') => unquote_single(&chars),
+        Some('"') => unquote_double(&chars),
+        _ => {
+            if payload.is_empty() {
+                return Some(String::new());
+            }
+            let allowed = chars.iter().all(|char| {
+                char.is_ascii_alphanumeric()
+                    || matches!(
+                        char,
+                        '_' | '-' | '.' | '/' | ':' | '@' | '%' | '+' | '=' | ','
+                    )
+            });
+            if allowed {
+                Some(payload.to_string())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Read a single-quoted value, accepting the shlex continuation sequence
+/// close, escaped quote, reopen that encodes each interior quote.
+fn unquote_single(chars: &[char]) -> Option<String> {
+    let quote: char = '\'';
+    let escape: char = '\\';
+    let mut value = String::new();
+    let mut rest = &chars[1..];
+    if rest.is_empty() {
+        return None;
+    }
+    loop {
+        let Some(position) = rest.iter().position(|char| *char == quote) else {
+            return None;
+        };
+        value.extend(rest[..position].iter());
+        let tail = &rest[position + 1..];
+        if tail.is_empty() {
+            return Some(value);
+        }
+        // The only accepted continuation is backslash-quote-backslash
+        // followed by the reopened quote run (Python shlex.quote form).
+        if tail.len() >= 3 && tail[0] == escape && tail[1] == quote && tail[2] == quote {
+            value.push(quote);
+            rest = &tail[3..];
+            continue;
+        }
+        return None;
+    }
+}
+
+/// Read a double-quoted value with backslash escapes.
+fn unquote_double(chars: &[char]) -> Option<String> {
+    let mut value = String::new();
+    let mut index = 1;
+    while index < chars.len() {
+        let char = chars[index];
+        if char == '"' {
+            return if index + 1 == chars.len() {
+                Some(value)
+            } else {
+                None
+            };
+        }
+        if char != '\\' {
+            value.push(char);
+            index += 1;
+            continue;
+        }
+        let escaped = chars.get(index + 1)?;
+        match escaped {
+            'n' => value.push('\n'),
+            't' => value.push('\t'),
+            'r' => value.push('\r'),
+            'a' => value.push('\u{7}'),
+            'b' => value.push('\u{8}'),
+            'f' => value.push('\u{c}'),
+            'v' => value.push('\u{b}'),
+            other => value.push(*other),
+        }
+        index += 2;
+    }
+    None
+}
+
+/// Detect a value whose closing quote is missing on this physical line.
+pub(crate) fn ends_inside_quote(line: &str) -> bool {
+    let Some((_, payload)) = line.split_once('=') else {
+        return false;
+    };
+    let value_line = payload.trim_start();
+    let chars: Vec<char> = value_line.chars().collect();
+    match chars.first() {
+        Some('\'') => unquote_single(&chars).is_none(),
+        Some('"') => unquote_double(&chars).is_none(),
+        _ => false,
+    }
+}
+
+/// Quote a value with Python shlex.quote semantics so Rust-written settings
+/// stay readable by the legacy Bash consumers and vice versa.
+pub(crate) fn quote_value(value: &str) -> String {
+    if value.is_empty() {
+        return String::from("''");
+    }
+    let safe = value.chars().all(|char| {
+        char.is_ascii_alphanumeric()
+            || matches!(
+                char,
+                '_' | '-' | '.' | '/' | ':' | '@' | '%' | '+' | '=' | ','
+            )
+    });
+    if safe {
+        return value.to_string();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn sidecar_lock_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut lock_name = String::from(".");
+    lock_name.push_str(&file_name);
+    lock_name.push_str(".lock");
+    path.with_file_name(lock_name)
+}
+
+/// Acquire an exclusive advisory lock on the sidecar next to `path`.
+///
+/// The lock file name is stable across atomic replacements, matching the
+/// Python `config_lock` contract of `.makevn/.config.lock`.
+pub(crate) fn hold_exclusive_lock(path: &Path) -> Result<LockGuard, String> {
+    let lock_path = sidecar_lock_path(path);
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&lock_path)
+        .map_err(|error| format!("{}: {error}", lock_path.display()))?;
+    LockGuard::acquire(file, lock_path)
+}
+
+pub(crate) struct LockGuard {
+    #[allow(dead_code)]
+    file: Option<fs::File>,
+    #[allow(dead_code)]
+    path: PathBuf,
+}
+
+impl LockGuard {
+    fn acquire(file: fs::File, path: PathBuf) -> Result<LockGuard, String> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+            if result != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+        Ok(LockGuard {
+            file: Some(file),
+            path,
+        })
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        self.file.take();
+        // Dropping the handle releases the advisory flock.
+    }
+}
+
+/// Replace only the listed settings in a locked state file.
+///
+/// When `expect` is set, the on-disk bytes must still equal it before the
+/// replacement is published; any concurrent change aborts with `Stale` and
+/// leaves the original untouched. Unrelated assignments and comments are
+/// preserved verbatim; updated values are appended in shlex.quote form.
+pub(crate) fn update_settings(
+    path: &Path,
+    updates: &[(&str, String)],
+    expect: Option<&[u8]>,
+) -> Result<(), ConfigError> {
+    let _lock = hold_exclusive_lock(path).map_err(ConfigError::Invalid)?;
+    let original = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    if let Some(expected) = expect {
+        if original.as_slice() != expected {
+            return Err(ConfigError::Stale);
+        }
+    }
+    let text = String::from_utf8_lossy(&original).into_owned();
+    let content = compose_update(&text, updates);
+    let mode = fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions().mode());
+    let staged = staged_path(path);
+    fs::write(&staged, content.as_bytes())
+        .map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    if let Some(mode) = mode {
+        let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(mode));
+    }
+    let current = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    if current.as_slice() != original.as_slice() {
+        let _ = fs::remove_file(&staged);
+        return Err(ConfigError::Stale);
+    }
+    if let Err(error) = fs::rename(&staged, path) {
+        let _ = fs::remove_file(&staged);
+        return Err(ConfigError::Invalid(error.to_string()));
+    }
+    Ok(())
+}
+
+fn staged_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(".{name}-{}", std::process::id()))
+}
+
+/// Rebuild the file text with the listed assignments replaced in place.
+pub(crate) fn compose_update(text: &str, updates: &[(&str, String)]) -> String {
+    let mut content = String::new();
+    for line in text.split_inclusive('\n') {
+        let updated = updates.iter().any(|(key, _)| {
+            line.strip_prefix(*key)
+                .and_then(|rest| rest.strip_prefix('='))
+                .is_some()
+        });
+        if !updated {
+            content.push_str(line);
+        }
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    for (key, value) in updates {
+        content.push_str(key);
+        content.push('=');
+        content.push_str(&quote_value(value));
+        content.push('\n');
+    }
+    content
+}
+
+/// Read every assignment from a state file, or None when it is absent.
+pub(crate) fn read_assignments(
+    path: &Path,
+    label: &str,
+) -> Result<Option<Vec<Assignment>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            parse_state_text(&text, label)
+                .map(Some)
+                .map_err(|error| error.message())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[path = "doctor_config_test.rs"]
+mod tests;

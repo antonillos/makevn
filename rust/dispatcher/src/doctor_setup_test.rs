@@ -1,0 +1,359 @@
+use crate::doctor_config::update_settings;
+use crate::doctor_setup::{
+    answer_updates, collect_questions, compose_ports_file_text, parse_kafka_endpoints, setup_token,
+    valid_health_url, valid_profiles, OptionValue, Question, QuestionInputs, QuestionKind,
+};
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::PathBuf;
+
+fn temp_repo(name: &str) -> PathBuf {
+    let stamp = format!("makevn-doctor-{}-{}", name, std::process::id());
+    let path = std::env::temp_dir().join(stamp);
+    fs::create_dir_all(&path).expect("temp repo");
+    path
+}
+
+fn write_config(repo: &std::path::Path, text: &str) {
+    fs::create_dir_all(repo.join(".makevn")).expect("state dir");
+    fs::write(repo.join(".makevn/config"), text).expect("config");
+}
+
+fn sample_questions() -> Vec<Question> {
+    vec![
+        Question {
+            id: String::from("boot_compose"),
+            prompt: String::from("Which Docker Compose file should boot tests use?"),
+            kind: QuestionKind::Choice,
+            options: vec![
+                OptionValue::Text(String::from("a/b.yml")),
+                OptionValue::Text(String::from("none")),
+            ],
+            suggested: None,
+        },
+        Question {
+            id: String::from("use_mvnd"),
+            prompt: String::from("Use Maven Daemon?"),
+            kind: QuestionKind::Boolean,
+            options: vec![OptionValue::Boolean(true), OptionValue::Boolean(false)],
+            suggested: None,
+        },
+    ]
+}
+
+#[test]
+fn token_matches_the_legacy_python_encoder() {
+    // Vectors produced by libexec/makevn/common/doctor_setup.py setup_token
+    // with question() objects serialized through json.dumps(sort_keys=True).
+    let repo = PathBuf::from("/private/tmp/repo with spaces");
+    let token = setup_token(
+        &repo,
+        &sample_questions(),
+        b"MAKEVN_COMPOSE_ENV_FILE=/x\npayload \"quotes\" are ok\n",
+    );
+    assert_eq!(
+        token,
+        "039fc9cbca4da1502e687fdde82833e4077a44b5f6bf035b0aa23620c9d61929"
+    );
+    let accent = Question {
+        id: String::from("p"),
+        prompt: String::from("señal ñ 漢字"),
+        kind: QuestionKind::String,
+        options: Vec::new(),
+        suggested: None,
+    };
+    let token = setup_token(&PathBuf::from("/tmp/café"), &[accent], b"");
+    assert_eq!(
+        token,
+        "fda6d1108b0d09b9820be60d56b0ad8460f71e964ef980174432440fff26a30a"
+    );
+}
+
+#[test]
+fn update_preserves_unrelated_settings_and_comments() {
+    let repo = temp_repo("preserve");
+    write_config(
+        &repo,
+        "# header comment\nMAKEVN_COMPOSE_FILE='one.yml'\nMAKEVN_CRAP_THRESHOLD=\"8\"\nMAKEVN_RUN_CMD=mvn\n",
+    );
+    let original = fs::read(repo.join(".makevn/config")).expect("read");
+    update_settings(
+        &repo.join(".makevn/config"),
+        &[("MAKEVN_COMPOSE_FILE", String::from("two.yml"))],
+        Some(&original),
+    )
+    .expect("update");
+    let text = fs::read_to_string(repo.join(".makevn/config")).expect("reread");
+    assert_eq!(
+        text,
+        "# header comment\nMAKEVN_CRAP_THRESHOLD=\"8\"\nMAKEVN_RUN_CMD=mvn\nMAKEVN_COMPOSE_FILE=two.yml\n"
+    );
+}
+
+#[test]
+fn update_rejects_stale_bytes_without_writing() {
+    let repo = temp_repo("stale");
+    write_config(&repo, "MAKEVN_COMPOSE_FILE='one.yml'\n");
+    let original = fs::read(repo.join(".makevn/config")).expect("read");
+    fs::write(
+        repo.join(".makevn/config"),
+        "MAKEVN_COMPOSE_FILE='changed.yml'\n",
+    )
+    .expect("mutate");
+    let error = update_settings(
+        &repo.join(".makevn/config"),
+        &[("MAKEVN_COMPOSE_FILE", String::from("two.yml"))],
+        Some(&original),
+    )
+    .expect_err("stale");
+    assert!(error.is_stale());
+    assert_eq!(
+        fs::read_to_string(repo.join(".makevn/config")).expect("intact"),
+        "MAKEVN_COMPOSE_FILE='changed.yml'\n"
+    );
+}
+
+#[test]
+fn collected_questions_match_the_legacy_order_and_texts() {
+    let inputs = QuestionInputs {
+        boot_compose_candidates: "docker-compose.yml\ndocker-compose.test.yml",
+        e2e_compose_candidates: "",
+        suggested_health_url: "http://localhost:8080/actuator/health",
+        karate_profile_candidates: "dev,qa",
+        local_containers_pending: true,
+        health_pending: true,
+        profiles_pending: true,
+        java_homes: "",
+        java_recommended: "",
+        java_details: "",
+        mvnd_pending: true,
+        mvnd_pin: "Maven Wrapper (mvnw): mvnw 3.9",
+        karate_profiles_status: "missing",
+        karate_profiles_value: "",
+    };
+    let questions = collect_questions(&inputs);
+    let ids: Vec<&str> = questions
+        .iter()
+        .map(|question| question.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "boot_compose",
+            "local_containers",
+            "app_health_url",
+            "karate_app_profiles",
+            "use_mvnd"
+        ]
+    );
+    let boot = questions.first().expect("boot question");
+    assert_eq!(boot.kind, QuestionKind::Choice);
+    assert_eq!(
+        boot.options,
+        vec![
+            OptionValue::Text(String::from("docker-compose.yml")),
+            OptionValue::Text(String::from("docker-compose.test.yml")),
+            OptionValue::Text(String::from("none")),
+        ]
+    );
+    let profiles = questions
+        .iter()
+        .find(|question| question.id == "karate_app_profiles")
+        .expect("profiles question");
+    assert_eq!(
+        profiles.options,
+        vec![OptionValue::Text(String::from("@auto"))]
+    );
+}
+
+#[test]
+fn answers_require_pending_questions_or_preferences() {
+    let repo = temp_repo("answers");
+    let inputs = QuestionInputs {
+        boot_compose_candidates: "docker-compose.yml",
+        e2e_compose_candidates: "",
+        suggested_health_url: "http://localhost:8080/actuator/health",
+        karate_profile_candidates: "",
+        local_containers_pending: false,
+        health_pending: false,
+        profiles_pending: false,
+        java_homes: "",
+        java_recommended: "",
+        java_details: "",
+        mvnd_pending: false,
+        mvnd_pin: "",
+        karate_profiles_status: "ambiguous",
+        karate_profiles_value: "",
+    };
+    let questions = collect_questions(&inputs);
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("boot_compose"),
+        Value::String(String::from("none")),
+    );
+    let updates = answer_updates(&repo, &questions, &answers).expect("updates");
+    assert_eq!(updates, vec![("MAKEVN_COMPOSE_FILE", String::from("none"))]);
+    answers.clear();
+    answers.insert(String::from("use_mvnd"), Value::Bool(false));
+    let error = answer_updates(&repo, &questions, &answers).expect_err("unknown");
+    assert!(error.message().contains("unknown or no longer pending"));
+    answers.clear();
+    answers.insert(
+        String::from("compose_project_scope"),
+        Value::String(String::from("worktree")),
+    );
+    let updates = answer_updates(&repo, &questions, &answers).expect("preference");
+    assert_eq!(
+        updates,
+        vec![("MAKEVN_COMPOSE_PROJECT_SCOPE", String::from("worktree"))]
+    );
+}
+
+#[test]
+fn preference_answers_validate_content() {
+    let repo = temp_repo("preference-validation");
+    fs::create_dir_all(&repo).expect("dir");
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("compose_env_file"),
+        Value::String(String::from("missing.env")),
+    );
+    let error = answer_updates(&repo, &[], &answers).expect_err("missing env file");
+    assert!(error.message().contains("must be an existing file"));
+    answers.clear();
+    answers.insert(
+        String::from("kafka_bootstrap_servers"),
+        Value::String(String::from("kafka:9092,other:bad")),
+    );
+    assert!(answer_updates(&repo, &[], &answers).is_err());
+    assert!(parse_kafka_endpoints("host:9092,[::1]:9093").is_ok());
+    assert!(valid_health_url("https://host/health"));
+    assert!(!valid_health_url("https://ho st/health"));
+    assert!(valid_profiles("dev,qa"));
+    assert!(!valid_profiles("dev q a"));
+}
+
+#[test]
+fn apply_refuses_unsupported_repos_and_init_recommendations() {
+    let repo = temp_repo("apply-guards");
+    write_config(&repo, "");
+    let questions = sample_questions();
+    let snapshot = super::SetupSnapshot::collect(&repo, questions);
+    let token = snapshot.token();
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("boot_compose"),
+        Value::String(String::from("none")),
+    );
+    let error = super::apply_answers(&snapshot, "unsupported", "", &token, &answers)
+        .expect_err("unsupported");
+    assert!(error.message().contains("No Maven project detected"));
+    let error = super::apply_answers(&snapshot, "supported", "makevn init", &token, &answers)
+        .expect_err("init pending");
+    assert!(error.message().contains("initialization recommendation"));
+}
+
+#[test]
+fn stale_request_token_blocks_answers_without_writes() {
+    let repo = temp_repo("stale-token");
+    write_config(&repo, "MAKEVN_COMPOSE_FILE='one.yml'\n");
+    let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("boot_compose"),
+        Value::String(String::from("none")),
+    );
+    let error =
+        super::apply_answers(&snapshot, "supported", "", "deadbeef", &answers).expect_err("stale");
+    assert!(error.is_stale());
+    assert!(error.message().contains("ask the updated questions"));
+    assert_eq!(
+        fs::read_to_string(repo.join(".makevn/config")).expect("intact"),
+        "MAKEVN_COMPOSE_FILE='one.yml'\n"
+    );
+}
+
+#[test]
+fn apply_saves_answers_and_refreshes_the_token() {
+    let repo = temp_repo("apply");
+    write_config(&repo, "MAKEVN_COMPOSE_FILE='one.yml'\n# keep me\n");
+    let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("boot_compose"),
+        Value::String(String::from("none")),
+    );
+    let token = snapshot.token();
+    super::apply_answers(&snapshot, "supported", "", &token, &answers).expect("apply");
+    let text = fs::read_to_string(repo.join(".makevn/config")).expect("reread");
+    assert_eq!(text, "# keep me\nMAKEVN_COMPOSE_FILE=none\n");
+    let refreshed = super::SetupSnapshot::collect(&repo, sample_questions());
+    assert_ne!(token, refreshed.token());
+}
+
+#[test]
+fn compose_ports_require_a_validating_proposal() {
+    let repo = temp_repo("ports");
+    write_config(&repo, "");
+    let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
+    let token = snapshot.token();
+    let mut alone = Map::new();
+    alone.insert(String::from("compose_ports"), json!({"BOOT_PORT": 8080}));
+    let mut mixed = Map::new();
+    mixed.insert(String::from("compose_ports"), json!({"BOOT_PORT": 8080}));
+    mixed.insert(
+        String::from("boot_compose"),
+        Value::String(String::from("none")),
+    );
+    let error =
+        super::apply_answers(&snapshot, "supported", "", &token, &mixed).expect_err("mixed");
+    assert!(error.message().contains("separately"));
+    let error = super::apply_answers(
+        &snapshot,
+        "supported",
+        "",
+        &token,
+        &Map::from_iter([(
+            String::from("compose_ports"),
+            json!({"1BAD": 8080, "PORT": 70000}),
+        )]),
+    )
+    .expect_err("invalid names");
+    assert!(error.message().contains("Invalid Compose port proposal"));
+    let error = super::apply_answers(
+        &snapshot,
+        "supported",
+        "",
+        &token,
+        &Map::from_iter([(String::from("compose_ports"), json!({"BOOT_PORT": 0}))]),
+    )
+    .expect_err("port range");
+    assert!(error.message().contains("1 to 65535"));
+    let error = super::apply_answers(
+        &snapshot,
+        "supported",
+        "",
+        &token,
+        &alone,
+    )
+    .expect_err("valid proposal awaits the integration layer");
+    assert!(error.message().contains("not wired into this build layer"));
+}
+
+#[test]
+fn compose_port_block_rewrite_keeps_the_rest() {
+    let original = "SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=8080\n# END MAKEVN COMPOSE PORTS\n";
+    let mut ports = Map::new();
+    ports.insert(String::from("BOOT_PORT"), json!(9090));
+    ports.insert(String::from("KARATE_PORT"), json!(8081));
+    let updated = compose_ports_file_text(original, &ports).expect("rewrite");
+    assert!(updated.starts_with("# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=9090\nKARATE_PORT=8081\n# END MAKEVN COMPOSE PORTS\n"));
+    assert!(updated.contains("SERVICE_TOKEN=abc"));
+    assert!(compose_ports_file_text("HEADER=ok", &ports).is_err());
+}
+
+#[test]
+fn line_feed_splits_are_rejected_for_continuations() {
+    let text = "A=1 \\\nB=2\n";
+    assert!(crate::doctor_config::parse_state_text(text, "config").is_err());
+}
