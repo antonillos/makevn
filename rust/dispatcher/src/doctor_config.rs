@@ -8,7 +8,8 @@
 //! so concurrent Bash and Rust writers serialize.
 
 use std::fs::{self, OpenOptions};
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// True for every state key owned by MakeVN's persisted settings.
@@ -189,9 +190,7 @@ fn unquote_single(chars: &[char]) -> Option<String> {
         return None;
     }
     loop {
-        let Some(position) = rest.iter().position(|char| *char == quote) else {
-            return None;
-        };
+        let position = rest.iter().position(|char| *char == quote)?;
         value.extend(rest[..position].iter());
         let tail = &rest[position + 1..];
         if tail.is_empty() {
@@ -209,6 +208,12 @@ fn unquote_single(chars: &[char]) -> Option<String> {
 }
 
 /// Read a double-quoted value with backslash escapes.
+/// Read a double-quoted value with Bash inside-quote semantics: a
+/// backslash is literal unless it escapes '$', backtick, '"', '\\', or a
+/// line break. Unescaped expansions are rejected, never interpreted.
+///
+/// The trailing content after the closing quote must be empty; anything
+/// else (concatenation, comment) is unsupported repository state.
 fn unquote_double(chars: &[char]) -> Option<String> {
     let mut value = String::new();
     let mut index = 1;
@@ -222,22 +227,35 @@ fn unquote_double(chars: &[char]) -> Option<String> {
             };
         }
         if char != '\\' {
+            if char == '$' || char == '`' {
+                // The supported generators never emit unescaped expansion
+                // inside double quotes; reject instead of evaluating.
+                return None;
+            }
             value.push(char);
             index += 1;
             continue;
         }
-        let escaped = chars.get(index + 1)?;
+        let Some(escaped) = chars.get(index + 1) else {
+            // A trailing backslash inside double quotes is a literal or a
+            // line continuation; both are outside the generated forms.
+            return None;
+        };
         match escaped {
-            'n' => value.push('\n'),
-            't' => value.push('\t'),
-            'r' => value.push('\r'),
-            'a' => value.push('\u{7}'),
-            'b' => value.push('\u{8}'),
-            'f' => value.push('\u{c}'),
-            'v' => value.push('\u{b}'),
-            other => value.push(*other),
+            '$' | '`' | '"' | '\\' => {
+                value.push(*escaped);
+                index += 2;
+            }
+            '\n' => {
+                value.push('\n');
+                index += 2;
+            }
+            // Bash keeps the backslash before any other character.
+            _ => {
+                value.push('\\');
+                index += 1;
+            }
         }
-        index += 2;
     }
     None
 }
@@ -349,35 +367,73 @@ pub(crate) fn update_settings(
             return Err(ConfigError::Stale);
         }
     }
-    let text = String::from_utf8_lossy(&original).into_owned();
+    // Validate the complete file before changing anything: invalid UTF-8 or
+    // unsupported shell syntax anywhere aborts the update byte-for-byte.
+    let text = std::str::from_utf8(&original)
+        .map_err(|error| ConfigError::Invalid(format!("config is not valid UTF-8: {error}")))?
+        .to_string();
+    parse_state_text(&text, &path.display().to_string())?;
     let content = compose_update(&text, updates);
     let mode = fs::metadata(path)
-        .ok()
-        .map(|metadata| metadata.permissions().mode());
-    let staged = staged_path(path);
-    fs::write(&staged, content.as_bytes())
+        .map(|metadata| metadata.permissions().mode())
         .map_err(|error| ConfigError::Invalid(error.to_string()))?;
-    if let Some(mode) = mode {
-        let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(mode));
+    let mut staged = staged_file(path)?;
+    if let Err(error) = write_staged(&mut staged, content.as_bytes(), mode) {
+        let _ = fs::remove_file(staged.path());
+        return Err(ConfigError::Invalid(error));
     }
     let current = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
     if current.as_slice() != original.as_slice() {
-        let _ = fs::remove_file(&staged);
+        let _ = fs::remove_file(staged.path());
         return Err(ConfigError::Stale);
     }
-    if let Err(error) = fs::rename(&staged, path) {
-        let _ = fs::remove_file(&staged);
+    if let Err(error) = fs::rename(staged.path(), path) {
+        let _ = fs::remove_file(staged.path());
         return Err(ConfigError::Invalid(error.to_string()));
     }
     Ok(())
 }
 
-fn staged_path(path: &Path) -> PathBuf {
+/// Create an exclusive staged file next to `path` with owner-only mode.
+///
+/// `create_new` guarantees the name was free, so no concurrent writer or
+/// attacker can pre-place content at the predictable pid-based name.
+fn staged_file(path: &Path) -> Result<StagedFile, ConfigError> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    path.with_file_name(format!(".{name}-{}", std::process::id()))
+    let staged_path = path.with_file_name(format!(".{name}-{}", std::process::id()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged_path)
+        .map_err(|error| ConfigError::Invalid(format!("{}: {error}", staged_path.display())))?;
+    Ok(StagedFile { file, path: staged_path })
+}
+
+struct StagedFile {
+    file: fs::File,
+    path: PathBuf,
+}
+
+impl StagedFile {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Write the staged content and apply the original file's permissions.
+///
+/// Mode adjustment failures abort the update instead of silently writing
+/// a replacement readable by other users.
+fn write_staged(staged: &mut StagedFile, content: &[u8], mode: u32) -> Result<(), String> {
+    staged.file.write_all(content).map_err(|error| error.to_string())?;
+    staged
+        .file
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|error| error.to_string())
 }
 
 /// Rebuild the file text with the listed assignments replaced in place.

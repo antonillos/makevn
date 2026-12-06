@@ -809,17 +809,17 @@ pub(crate) fn compose_ports_file_text(
 ) -> Result<String, SetupError> {
     const HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
     const FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
-    let lines: Vec<&str> = original.lines().collect();
+    let lines: Vec<&str> = original.split_inclusive('\n').collect();
     let header_lines: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.trim_end_matches('\r') == HEADER)
+        .filter(|(_, line)| line.trim_end_matches(['\r', '\n']) == HEADER)
         .map(|(index, _)| index)
         .collect();
     let footer_lines: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.trim_end_matches('\r') == FOOTER)
+        .filter(|(_, line)| line.trim_end_matches(['\r', '\n']) == FOOTER)
         .map(|(index, _)| index)
         .collect();
     if header_lines.len() != 1 || footer_lines.len() != 1 || footer_lines[0] <= header_lines[0] {
@@ -829,6 +829,7 @@ pub(crate) fn compose_ports_file_text(
     }
     let mut managed: Vec<(String, String)> = Vec::new();
     for line in &lines[header_lines[0] + 1..footer_lines[0]] {
+        let line = line.trim_end_matches(['\r', '\n']);
         let Some((key, value)) = line.split_once('=') else {
             return Err(SetupError::Invalid(
                 "The MakeVN Compose port block in the environment file is malformed.".to_string(),
@@ -847,7 +848,14 @@ pub(crate) fn compose_ports_file_text(
         managed.push((name.clone(), port.to_string()));
     }
     managed.sort();
+    // Replace the managed block in place: everything before the header,
+    // the regenerated block, and everything after the footer. Re-appending
+    // the whole original would duplicate the previous block and fail the
+    // exactly-one-block rule on the next update.
+    let before: Vec<&str> = lines[..header_lines[0]].to_vec();
+    let after: Vec<&str> = lines[footer_lines[0] + 1..].to_vec();
     let mut output = String::new();
+    output.push_str(before.concat().as_str());
     output.push_str(HEADER);
     output.push('\n');
     for (key, value) in &managed {
@@ -858,7 +866,7 @@ pub(crate) fn compose_ports_file_text(
     }
     output.push_str(FOOTER);
     output.push('\n');
-    output.push_str(original);
+    output.push_str(after.concat().as_str());
     Ok(output)
 }
 

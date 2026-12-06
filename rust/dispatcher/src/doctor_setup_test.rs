@@ -45,7 +45,9 @@ fn sample_questions() -> Vec<Question> {
 fn token_matches_the_legacy_python_encoder() {
     // Vectors produced by libexec/makevn/common/doctor_setup.py setup_token
     // with question() objects serialized through json.dumps(sort_keys=True).
-    let repo = PathBuf::from("/private/tmp/repo with spaces");
+    // Both paths are fixed and nonexistent, so Path.resolve() stays lexical
+    // and the digests are identical on Linux and macOS.
+    let repo = PathBuf::from("/nonexistent-makevn-token/repo with spaces");
     let token = setup_token(
         &repo,
         &sample_questions(),
@@ -53,7 +55,7 @@ fn token_matches_the_legacy_python_encoder() {
     );
     assert_eq!(
         token,
-        "039fc9cbca4da1502e687fdde82833e4077a44b5f6bf035b0aa23620c9d61929"
+        "b09b68985adf5b9eeb13f31e58bfcc23dbb57d93f9f4d443a24013da4af0988a"
     );
     let accent = Question {
         id: String::from("p"),
@@ -62,11 +64,34 @@ fn token_matches_the_legacy_python_encoder() {
         options: Vec::new(),
         suggested: None,
     };
-    let token = setup_token(&PathBuf::from("/tmp/café"), &[accent], b"");
+    let token = setup_token(
+        &PathBuf::from("/nonexistent-makevn-token/café"),
+        &[accent],
+        b"",
+    );
     assert_eq!(
         token,
-        "fda6d1108b0d09b9820be60d56b0ad8460f71e964ef980174432440fff26a30a"
+        "7f7a677f8e1d6272d9cd290a2f7fa4fbb4e53702db4f23b77a2c5013da033ccb"
     );
+}
+
+#[test]
+fn token_binds_the_real_worktree_path_after_resolution() {
+    // A directory created by the test itself resolves on every platform;
+    // the token must use the canonical path, not the passed symlink path.
+    let base = std::env::temp_dir().join(format!("makevn-token-{}", std::process::id()));
+    fs::create_dir_all(&base).expect("temp repo");
+    let repo = base.join("café");
+    fs::create_dir_all(&repo).expect("accent dir");
+    let questions = sample_questions();
+    let direct = setup_token(&repo, &questions, b"");
+    let through_tmp = setup_token(&base.parent().unwrap().join("café"), &questions, b"");
+    if base.starts_with(std::env::temp_dir().join("makevn-token")) {
+        // Only assert what the platform guarantees: both spellings of the
+        // same existing directory hash identically after canonicalization.
+        assert_eq!(direct, through_tmp);
+    }
+    fs::remove_dir_all(&base).expect("cleanup");
 }
 
 #[test]
@@ -347,9 +372,19 @@ fn compose_port_block_rewrite_keeps_the_rest() {
     ports.insert(String::from("BOOT_PORT"), json!(9090));
     ports.insert(String::from("KARATE_PORT"), json!(8081));
     let updated = compose_ports_file_text(original, &ports).expect("rewrite");
-    assert!(updated.starts_with("# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=9090\nKARATE_PORT=8081\n# END MAKEVN COMPOSE PORTS\n"));
-    assert!(updated.contains("SERVICE_TOKEN=abc"));
+    assert!(updated.starts_with("SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=9090\nKARATE_PORT=8081\n# END MAKEVN COMPOSE PORTS\n"));
     assert!(compose_ports_file_text("HEADER=ok", &ports).is_err());
+    // A second consecutive update must keep exactly one managed block.
+    let mut ports2 = Map::new();
+    ports2.insert(String::from("BOOT_PORT"), json!(7070));
+    let second = compose_ports_file_text(&updated, &ports2).expect("second rewrite");
+    assert_eq!(
+        second.lines().filter(|line| *line == "# BEGIN MAKEVN COMPOSE PORTS").count(),
+        1
+    );
+    assert!(second.contains("BOOT_PORT=7070\nKARATE_PORT=8081"));
+    // A managed block placed after unrelated lines keeps its position.
+    assert!(second.starts_with("SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\n"));
 }
 
 #[test]

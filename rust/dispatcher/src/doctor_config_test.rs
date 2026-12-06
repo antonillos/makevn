@@ -25,13 +25,25 @@ fn quote_value_uses_shlex_rules() {
 #[test]
 fn unquote_value_reads_both_quote_styles() {
     assert_eq!(unquote_value("'a b/c'").as_deref(), Some("a b/c"));
+    // Inside double quotes Bash keeps an unescaped backslash literal:
+    // \t stays backslash-t. Only $, backtick, ", backslash, and newline
+    // are escapable there.
     assert_eq!(
         unquote_value("\"tab\\tnl\\n\"").as_deref(),
-        Some("tab\tnl\n")
+        Some("tab\\tnl\\n")
     );
+    assert_eq!(unquote_value("\"a\\\"b\"").as_deref(), Some("a\"b"));
     assert_eq!(unquote_value("bare").as_deref(), Some("bare"));
     assert_eq!(unquote_value("'unterm"), None);
     assert_eq!(unquote_value("'don''t'"), None);
+}
+
+#[test]
+fn double_quotes_reject_unescaped_expansions_and_trailing_content() {
+    assert_eq!(unquote_value("\"$EXPAND\""), None);
+    assert_eq!(unquote_value("\"`tick\""), None);
+    assert_eq!(unquote_value("\"closed\"trailing\""), None);
+    assert_eq!(unquote_value("\"open\\\""), None);
 }
 
 #[test]
@@ -91,6 +103,40 @@ fn update_preserves_unrelated_settings_and_comments() {
             .any(|assignment| assignment.key == "MAKEVN_COMPOSE_FILE"
                 && assignment.value == "two.yml")
     );
+}
+
+#[test]
+fn update_rejects_unsupported_syntax_and_invalid_utf8_byte_for_byte() {
+    let repo = temp_state_dir("guard");
+    fs::create_dir_all(repo.join(".makevn")).expect("state dir");
+    let path = repo.join(".makevn/config");
+    // An unescaped expansion inside double quotes aborts the whole
+    // update before any write happens (valid UTF-8, rejected syntax).
+    let original = b"MAKEVN_A=\"path $CMD text\"\n#.keep unrelated\n".to_vec();
+    fs::write(&path, &original).expect("config");
+    let error = update_settings(
+        &path,
+        &[("MAKEVN_COMPOSE_FILE", String::from("two.yml"))],
+        None,
+    )
+    .err()
+    .expect("unsupported syntax aborts the update");
+    assert!(error.message().contains("line 1"), "{error:?}");
+    assert_eq!(fs::read(&path).expect("intact"), original);
+    // Now a clean file where only the comment holds invalid UTF-8 bytes:
+    // from_utf8_lossy would silently replace them; the strict read must abort.
+    let mut invalid = b"MakeVN_OK=1\n# caf".to_vec();
+    invalid.push(0xe9);
+    fs::write(&path, &invalid).expect("config2");
+    let reject = update_settings(
+        &path,
+        &[("MAKEVN_COMPOSE_FILE", String::from("two.yml"))],
+        None,
+    )
+    .err()
+    .expect("invalid utf8 aborts the update");
+    assert!(reject.message().contains("UTF-8"), "{reject:?}");
+    assert_eq!(fs::read(&path).expect("intact2"), invalid);
 }
 
 #[test]
