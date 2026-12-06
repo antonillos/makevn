@@ -252,11 +252,9 @@ fn unquote_bare(chars: &[char]) -> Option<String> {
     Some(value)
 }
 
-/// Read a single-quoted value, accepting the shlex continuation sequence
-/// close, escaped quote, reopen that encodes each interior quote.
+/// Read a single-quoted value with either writer's literal apostrophe splice.
 fn unquote_single(chars: &[char]) -> Option<String> {
     let quote: char = '\'';
-    let escape: char = '\\';
     let mut value = String::new();
     let mut rest = &chars[1..];
     if rest.is_empty() {
@@ -269,14 +267,11 @@ fn unquote_single(chars: &[char]) -> Option<String> {
         if tail.is_empty() {
             return Some(value);
         }
-        // The only accepted continuation is backslash-quote-backslash
-        // followed by the reopened quote run (Python shlex.quote form).
-        if tail.len() >= 3 && tail[0] == escape && tail[1] == quote && tail[2] == quote {
-            value.push(quote);
-            rest = &tail[3..];
-            continue;
-        }
-        return None;
+        rest = match tail {
+            ['\\', '\'', '\'', rest @ ..] | ['"', '\'', '"', '\'', rest @ ..] => rest,
+            _ => return None,
+        };
+        value.push(quote);
     }
 }
 

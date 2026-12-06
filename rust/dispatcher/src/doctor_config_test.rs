@@ -39,6 +39,40 @@ fn unquote_value_reads_both_quote_styles() {
 }
 
 #[test]
+fn update_accepts_apostrophes_from_python_shlex_quote() {
+    let dir = temp_state_dir("shlex-apostrophe");
+    let config = dir.join("config");
+    let value = "O'Reilly's /compose.yml";
+    let quoted = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import shlex, sys; print(shlex.quote(sys.argv[1]))",
+            value,
+        ])
+        .output()
+        .expect("Python shlex.quote");
+    assert!(quoted.status.success());
+    let original = format!(
+        "MAKEVN_COMPOSE_FILE={}",
+        std::str::from_utf8(&quoted.stdout).expect("Python output")
+    );
+    fs::write(&config, &original).expect("config");
+
+    update_settings(
+        &config,
+        &[("MAKEVN_CRAP_THRESHOLD", "8".into())],
+        Some(original.as_bytes()),
+    )
+    .expect("save unrelated setting");
+
+    let saved = fs::read_to_string(&config).expect("saved config");
+    assert_eq!(saved, format!("{original}MAKEVN_CRAP_THRESHOLD=8\n"));
+    let parsed = parse_state_text(&saved, "config").expect("parse saved config");
+    assert_eq!(parsed[0].value, value);
+    assert_eq!(unquote_value(&quote_value(value)).as_deref(), Some(value));
+}
+
+#[test]
 fn double_quotes_reject_unescaped_expansions_and_trailing_content() {
     assert_eq!(unquote_value("\"$EXPAND\""), None);
     assert_eq!(unquote_value("\"`tick\""), None);
