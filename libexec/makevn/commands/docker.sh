@@ -166,7 +166,7 @@ cmd_docker_ps_required() {
   local wait_seconds=0
   local compose_file=""
   local compose_override_file=""
-  local docker_compose_cmd="" arg=""
+  local docker_compose_cmd="" arg="" collected_args=""
   local -a command_words=() compose_args=()
 
   shift
@@ -207,7 +207,8 @@ cmd_docker_ps_required() {
   makevn_publish_compose_resources "${repo_root}" "${docker_compose_cmd}" "${compose_file}" "${compose_override_file}"
 
   read -r -a command_words <<< "${docker_compose_cmd}"
-  while IFS= read -r arg; do compose_args+=("${arg}"); done < <(makevn_collect_compose_args "${compose_file}" "${compose_override_file}" "${repo_root}")
+  collected_args="$(makevn_collect_compose_args "${compose_file}" "${compose_override_file}" "${repo_root}")" || return $?
+  while IFS= read -r arg; do compose_args+=("${arg}"); done <<< "${collected_args}"
   if [[ "${compose_kind}" == karate && -n "${PROFILE:-}" ]]; then
     compose_args+=(--profile "${PROFILE}")
   fi
@@ -226,7 +227,7 @@ cmd_docker_ps_required() {
 makevn_run_docker_lifecycle() {
   local repo_root="$1" compose_kind="$2" action="$3"
   local title="docker-${action}"
-  local compose_file="" compose_override_file="" docker_compose_cmd="" arg=""
+  local compose_file="" compose_override_file="" docker_compose_cmd="" arg="" collected_args=""
   local -a docker_compose=() compose_args=()
 
   shift 3
@@ -265,9 +266,8 @@ makevn_run_docker_lifecycle() {
     makevn_die "Neither docker-compose nor 'docker compose' is available."
   fi
   read -r -a docker_compose <<< "${docker_compose_cmd}"
-  while IFS= read -r arg; do
-    compose_args+=("${arg}")
-  done < <(makevn_collect_compose_args "${compose_file}" "${compose_override_file}" "${repo_root}")
+  collected_args="$(makevn_collect_compose_args "${compose_file}" "${compose_override_file}" "${repo_root}")" || return $?
+  while IFS= read -r arg; do compose_args+=("${arg}"); done <<< "${collected_args}"
   if [[ "${compose_kind}" == karate && -n "${PROFILE:-}" ]]; then
     compose_args+=(--profile "${PROFILE}")
   fi
@@ -311,14 +311,15 @@ makevn_run_docker_lifecycle() {
 makevn_docker_log_query() {
   local repo_root="$1" compose_kind="$2" mode="$3"
   shift 3
-  local compose_file="" override_file="" compose_command=""
+  local compose_file="" override_file="" compose_command="" arg="" collected_args=""
   local -a command_words=() compose_args=()
   compose_file="$(makevn_docker_compose_file_for_kind "${repo_root}" "${compose_kind}")" || return 1
   override_file="$(makevn_docker_compose_override_file_for_kind "${repo_root}" "${compose_kind}")" || return 1
   [[ -f "${compose_file}" ]] || makevn_die "Docker compose file not found for ${compose_kind}"
   compose_command="$(makevn_resolve_docker_compose_command)" || return 1
   read -r -a command_words <<< "${compose_command}"
-  while IFS= read -r arg; do compose_args+=("${arg}"); done < <(makevn_collect_compose_args "${compose_file}" "${override_file}" "${repo_root}")
+  collected_args="$(makevn_collect_compose_args "${compose_file}" "${override_file}" "${repo_root}")" || return $?
+  while IFS= read -r arg; do compose_args+=("${arg}"); done <<< "${collected_args}"
   if [[ "${compose_kind}" == karate && -n "${PROFILE:-}" ]]; then
     compose_args+=(--profile "${PROFILE}")
   fi

@@ -230,6 +230,18 @@ Local edits to managed skills are backed up before replacement. Foreign skills,
 extra resources and linked paths still block replacement. Agent selection remains
 model-dependent.
 
+### Sharing a Compose environment file
+
+After initialization, use `makevn doctor --compose-env-file PATH` in a terminal.
+In MCP, pass the user-authorized `compose_env_file` answer to `doctor_configure`
+with the latest setup token, even when setup has no pending questions. MakeVN
+saves the path for Boot and Karate. Use an empty answer to restore Compose
+discovery. See the [Docker skill](../makevn-docker/SKILL.md#sharing-one-environment-file-across-compose-stacks).
+
+When proposing new host ports, submit the `compose_ports` answer on its own
+and let MakeVN validate and save the values. Follow the
+[Docker skill](../makevn-docker/SKILL.md#proposing-host-ports-for-makevn-to-check-and-save).
+
 ### Disabling Compose discovery
 
 Compose answers also accept an absolute path to an existing file outside the

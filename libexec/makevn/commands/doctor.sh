@@ -56,6 +56,7 @@ print_doctor() {
   local repo_root="$1"
   local reset_config=false
   local reset_backup=""
+  local -a setup_args=()
 
   shift
   while [[ $# -gt 0 ]]; do
@@ -63,6 +64,12 @@ print_doctor() {
       --reset-config)
         reset_config=true
         shift
+        ;;
+      --compose-env-file|--compose-ports)
+        [[ $# -ge 2 && "$2" != --* ]] || makevn_die "$1 requires a value."
+        [[ ! ${setup_args[0]+x} ]] || makevn_die "Use one Compose configuration option per doctor invocation."
+        setup_args=("apply-${1#--}" "${repo_root}" "$2")
+        shift 2
         ;;
       --compact)
         makevn_enable_compact_output
@@ -75,16 +82,23 @@ print_doctor() {
   done
 
   if [[ "${reset_config}" == true ]]; then
+    [[ ! ${setup_args[0]+x} ]] || makevn_die "--reset-config cannot be combined with a Compose configuration option."
     makevn_doctor_reset_config "${repo_root}"
   fi
-  print_command_intro "${repo_root}" doctor
-  makevn_collect_doctor_snapshot "${repo_root}"
-  local setup_rc=0
   if [[ -n "${MAKEVN_MCP_DOCTOR_ANSWERS:-}" ]]; then
-    makevn_print_doctor_json | python3 "${MAKEVN_LIBEXEC_DIR}/common/doctor_setup.py" apply "${repo_root}" "${MAKEVN_MCP_DOCTOR_ANSWERS}" || setup_rc=$?
+    setup_args=(apply "${repo_root}" "${MAKEVN_MCP_DOCTOR_ANSWERS}")
+  fi
+
+  print_command_intro "${repo_root}" doctor
+  local setup_rc=0
+  if [[ ${setup_args[0]+x} ]]; then
+    MAKEVN_COMPACT_OUTPUT=1 makevn_collect_doctor_snapshot "${repo_root}"
+    makevn_print_doctor_json | python3 "${MAKEVN_LIBEXEC_DIR}/common/doctor_setup.py" "${setup_args[@]}" || setup_rc=$?
     if [[ "${setup_rc}" == 0 ]]; then
-      makevn_collect_doctor_snapshot "${repo_root}"
+      MAKEVN_COMPACT_OUTPUT=1 makevn_collect_doctor_snapshot "${repo_root}"
     fi
+  else
+    makevn_collect_doctor_snapshot "${repo_root}"
   fi
   makevn_refresh_impact "${repo_root}" "" doctor
   if [[ -n "${MAKEVN_MCP_DOCTOR_METADATA_OUT:-}" ]]; then
@@ -102,7 +116,8 @@ print_doctor() {
   local diagnostic_line
   while IFS= read -r diagnostic_line; do
     makevn_print_detail_line "${diagnostic_line}"
-  done < <(python3 "${MAKEVN_LIBEXEC_DIR}/common/doctor_summary.py" "${MAKEVN_DOCTOR_TEST_PROCESSES}" "${MAKEVN_DOCTOR_BIND_MOUNTS}")
+  done < <(python3 "${MAKEVN_LIBEXEC_DIR}/common/doctor_summary.py" "${MAKEVN_DOCTOR_TEST_PROCESSES}" "${MAKEVN_DOCTOR_BIND_MOUNTS}" "${MAKEVN_DOCTOR_E2E_COMPOSE}")
+  makevn_print_item "Compose environment file" "${MAKEVN_COMPOSE_ENV_FILE:-Compose default discovery}"
   makevn_print_doctor_init_recommendation
 
   if [[ "${MAKEVN_DOCTOR_REPO_SUPPORT_STATUS}" == supported && -n "${MAKEVN_MVND_STATUS:-}" ]]; then

@@ -5,9 +5,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/compose_args.sh"
 selected_args=()
 if [[ -n "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" ]]; then
   [[ "${MAKEVN_EXECUTION_COMPOSE_FILE}" != none ]] || { printf 'ERR: Compose is disabled\n' >&2; exit 1; }
-  while IFS= read -r arg; do
-    selected_args+=("${arg}")
-  done < <(makevn_collect_compose_args "${MAKEVN_EXECUTION_COMPOSE_FILE}" "$(dirname "${MAKEVN_EXECUTION_COMPOSE_FILE}")/docker-compose.override.yml")
+  collected_args="$(makevn_collect_compose_args "${MAKEVN_EXECUTION_COMPOSE_FILE}" "$(dirname "${MAKEVN_EXECUTION_COMPOSE_FILE}")/docker-compose.override.yml")"
+  while IFS= read -r arg; do selected_args+=("${arg}"); done <<< "${collected_args}"
 fi
 
 if ! command -v docker >/dev/null 2>&1; then

@@ -748,6 +748,7 @@ makevn_print_doctor_json() {
   printf '  "docker_bind_mounts": %s,\n' "${MAKEVN_DOCTOR_BIND_MOUNTS}"
   printf '  "docker_e2e_compose": %s,\n' "${MAKEVN_DOCTOR_E2E_COMPOSE:-null}"
   printf '  "compose_project_scope": "%s",\n' "$(makevn_json_escape "${MAKEVN_COMPOSE_PROJECT_SCOPE:-compose}")"
+  printf '  "compose_env_file": "%s",\n' "$(makevn_json_escape "${MAKEVN_COMPOSE_ENV_FILE:-}")"
   printf '  "command": "doctor",\n'
   printf '  "test_processes": %s,\n' "${MAKEVN_DOCTOR_TEST_PROCESSES}"
   printf '  "analysis_status": "completed",\n'
@@ -759,6 +760,8 @@ makevn_print_doctor_json() {
   printf '  },\n'
   printf '  "repository_analysis": {\n'
   printf '    "repo_root": "%s",\n' "$(makevn_json_escape "${MAKEVN_DOCTOR_REPO_ROOT}")"
+  printf '    "docker_compose_file": "%s",\n' "$(makevn_json_escape "${MAKEVN_DOCTOR_COMPOSE_FILE}")"
+  printf '    "docker_e2e_compose_file": "%s",\n' "$(makevn_json_escape "${MAKEVN_DOCTOR_E2E_COMPOSE_FILE}")"
   printf '    "java_maven_repo": "%s",\n' "$(makevn_json_escape "${MAKEVN_DOCTOR_JAVA_MAVEN_REPO}")"
   printf '    "maven_base_path": "%s",\n' "$(makevn_json_escape "${MAKEVN_DOCTOR_MAVEN_BASE_PATH}")"
   printf '    "existing_makevn": "%s",\n' "$(makevn_json_escape "${MAKEVN_DOCTOR_EXISTING_STATE_DIR}")"

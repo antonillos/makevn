@@ -18,6 +18,18 @@ fn doctor_exposes_questions_and_configure_in_the_mcp_contract() {
     assert_eq!(configure["inputSchema"]["properties"]["answers"]["properties"]["karate_app_profiles"]["type"], "string");
     assert!(configure["inputSchema"]["properties"]["answers"]["properties"]["karate_app_profiles"]["description"]
         .as_str().is_some_and(|description| description.contains("@auto")));
+    assert_eq!(
+        configure["inputSchema"]["properties"]["answers"]["properties"]["compose_env_file"]["type"],
+        "string"
+    );
+    assert_eq!(
+        configure["outputSchema"]["properties"]["compose_env_file"]["type"],
+        "string"
+    );
+    let ports = &configure["inputSchema"]["properties"]["answers"]["properties"]["compose_ports"];
+    assert_eq!(ports["type"], "object");
+    assert_eq!(ports["additionalProperties"]["minimum"], 1);
+    assert_eq!(ports["additionalProperties"]["maximum"], 65535);
     assert_eq!(configure["outputSchema"]["properties"]["interactive_setup"], super::setup_schema());
     assert!(!crate::mcp_execution::inspection("doctor_configure"));
 }

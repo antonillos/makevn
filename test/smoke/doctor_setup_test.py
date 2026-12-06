@@ -41,9 +41,9 @@ class DoctorSetupTests(unittest.TestCase):
         custom = self.repo / "custom compose.yaml"
         custom.write_text("services: {}\n")
         self.assertEqual({"MAKEVN_COMPOSE_FILE": str(custom)},
-                         setup.answer_updates(self.details, {"boot_compose": str(custom)}))
+                         setup.answer_updates(self.repo, self.details, {"boot_compose": str(custom)}))
         with self.assertRaises(ValueError):
-            setup.answer_updates(self.details, {"boot_compose": str(custom) + ".missing"})
+            setup.answer_updates(self.repo, self.details, {"boot_compose": str(custom) + ".missing"})
 
     def test_compose_none_is_an_explicit_choice(self):
         for identifier in ("boot_compose", "e2e_compose"):
@@ -52,7 +52,7 @@ class DoctorSetupTests(unittest.TestCase):
             item = next(q for q in details["questions"] if q["id"] == identifier)
             self.assertIn("none", item["options"])
             self.assertEqual({setup.SETTINGS[identifier]: "none"},
-                             setup.answer_updates(details, {identifier: "none"}))
+                             setup.answer_updates(self.repo, details, {identifier: "none"}))
 
 
     def setUp(self):
@@ -111,6 +111,34 @@ class DoctorSetupTests(unittest.TestCase):
         self.assertFalse((self.repo / "SENTINEL").exists())
         self.assertIn("# Keep this comment", self.path.read_text())
         self.assertEqual(self.path.read_text().count("MAKEVN_COMPOSE_FILE="), 1)
+
+    def test_compose_env_file_accepts_relative_absolute_and_empty_paths(self):
+        env_file = self.repo / "ports 'local'.env"
+        env_file.write_text("KAFKA_PORT=61010\n")
+        for value in (env_file.name, str(env_file), ""):
+            with self.subTest(value=value):
+                self.refresh_setup()
+                self.apply({"compose_env_file": value})
+                result = subprocess.run(
+                    ["bash", "-c", 'source "$1"; printf "%s" "$MAKEVN_COMPOSE_ENV_FILE"', "bash", str(self.path)],
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout, value)
+                self.assertIn('OTHER="keep"', self.path.read_text())
+                self.assertEqual(env_file.read_text(), "KAFKA_PORT=61010\n")
+
+    def refresh_setup(self):
+        self.details = setup.collect_questions(
+            [str(self.repo), "", "", "", "", "false", "false", "false"])
+        self.snapshot["interactive_setup"] = self.details
+
+    def test_invalid_compose_env_file_leaves_all_settings_intact(self):
+        self.path.with_name("directory.env").mkdir()
+        before = self.path.read_bytes()
+        for value in ("missing.env", ".makevn/directory.env", "some\nfile", True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.apply({"compose_env_file": value, "local_containers": True})
+            self.assertEqual(self.path.read_bytes(), before)
 
     def test_partial_answer_only_changes_answered_setting(self):
         self.apply({"local_containers": True})

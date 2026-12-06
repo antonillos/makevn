@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 
+from compose_args import compose_args
 from logs import fixed_port_requests
 from project_scope import project_args
 
@@ -17,7 +18,7 @@ def query(argv, cwd):
         return None
 
 
-def compose_command(repo, compose, override):
+def compose_command(repo, compose, override, env_file=None):
     # Match commands/docker.sh: standalone first, then an available plugin.
     if shutil.which("docker-compose"):
         command = ["docker-compose"]
@@ -26,11 +27,7 @@ def compose_command(repo, compose, override):
         if version is None or version.returncode:
             return None
         command = ["docker", "compose"]
-    command += project_args(repo, compose)
-    command += ["-f", str(Path(compose).resolve())]
-    if override and Path(override).is_file():
-        command += ["-f", str(Path(override).resolve())]
-    return command
+    return command + compose_args(repo, compose, override, env_file)
 
 
 def source_samples(source):
@@ -49,7 +46,10 @@ def source_samples(source):
 def diagnostics(mode, repo, compose, override="", profile=""):
     if not compose or not Path(compose).is_file():
         return {"status": "unavailable", "checks": []}
-    command = compose_command(repo, compose, override)
+    try:
+        command = compose_command(repo, compose, override)
+    except ValueError as error:
+        return {"status": "unavailable", "checks": [], "note": str(error)}
     if command is None:
         return {"status": "unavailable", "checks": [], "note": "No usable Docker Compose command found."}
     if profile:

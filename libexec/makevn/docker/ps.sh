@@ -4,9 +4,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/compose_args.sh"
 selected_args=()
 if [[ -n "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" && "${MAKEVN_EXECUTION_COMPOSE_FILE}" != none ]]; then
-  while IFS= read -r arg; do
-    selected_args+=("${arg}")
-  done < <(makevn_collect_compose_args "${MAKEVN_EXECUTION_COMPOSE_FILE}" "$(dirname "${MAKEVN_EXECUTION_COMPOSE_FILE}")/docker-compose.override.yml")
+  collected_args="$(makevn_collect_compose_args "${MAKEVN_EXECUTION_COMPOSE_FILE}" "$(dirname "${MAKEVN_EXECUTION_COMPOSE_FILE}")/docker-compose.override.yml")"
+  while IFS= read -r arg; do selected_args+=("${arg}"); done <<< "${collected_args}"
 fi
 
 compose_args="${COMPOSE_ARGS:-}"

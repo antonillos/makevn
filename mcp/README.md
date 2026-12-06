@@ -695,6 +695,31 @@ and `logPaths` if cleanup fails. After success, retry the original test or
 verification with the same scope and Maven properties, without `fast`. Cleanup
 success does not establish test success.
 
+### Selecting a shared Compose environment file
+
+After initialization, call `doctor_configure` with the latest
+`interactive_setup.setupToken`, the same `repo` and
+`answers: {"compose_env_file":".env"}`. Use an existing file selected by the user,
+with a path relative to the worktree root or an absolute path. This optional
+setting is accepted even when no setup question is pending. An empty string
+restores Compose's default environment file discovery.
+
+MakeVN stores the selection for both Boot and Karate in `.makevn/config`.
+The fresh diagnosis reports `compose_env_file` plus the resolved published
+ports, when available, under `docker_bind_mounts` and `docker_e2e_compose`.
+The terminal equivalent is `makevn doctor --compose-env-file PATH`.
+
+To configure ports, send a standalone answer such as
+`{"compose_ports":{"POSTGRES_HOST_PORT":15432}}` with the same setup token flow.
+The variable must be part of the checkout's Compose port configuration.
+MakeVN checks the resulting published ports against Docker and the local host.
+On approval, it saves the values in the selected file, or selects and uses the
+worktree root `.env` if no file is configured. A rejected proposal leaves the
+file untouched. Port conflicts appear in `untrustedData.composePortResult`
+with the port, protocol and any available Docker service, project, worktree or
+host process information. The terminal equivalent is
+`makevn doctor --compose-ports '{"POSTGRES_HOST_PORT":15432}'`.
+
 ### Disabling Compose discovery
 
 Compose answers also accept an absolute path to an existing file outside the
