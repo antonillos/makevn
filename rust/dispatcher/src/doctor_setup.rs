@@ -537,8 +537,6 @@ fn explicit_worktree_setting(answer_id: &str, value: &str) -> Result<String, Set
 ///
 /// Question-backed answers must still be pending; the three preference
 /// answers may be saved at any time. Booleans persist TRUE/FALSE, health
-/// URLs and Karate profiles are revalidated, and compose selections accept
-/// any offered option or an absolute existing file.
 pub(crate) fn answer_updates(
     repo: &Path,
     questions: &[Question],
@@ -557,11 +555,7 @@ pub(crate) fn answer_updates(
             ));
         }
         if answer_id == "compose_env_file" {
-            let value = value
-                .as_str()
-                .ok_or_else(|| value_error(answer_id, "single-line string"))?;
-            let value = compose_env_file(repo, value)?;
-            updates.push((setting_for(answer_id).unwrap(), value));
+            updates.push(compose_env_file_update(repo, answer_id, value)?);
             continue;
         }
         if matches!(
@@ -575,75 +569,120 @@ pub(crate) fn answer_updates(
             updates.push((setting_for(answer_id).unwrap(), value));
             continue;
         }
-        let setting = answer_setting(answer_id)?;
-        let question = questions.iter().find(|question| question.id == *answer_id);
-        let Some(question) = question else {
-            return Err(unknown_answer(answer_id));
-        };
-        let persisted = match question.kind {
-            QuestionKind::Boolean => {
-                let Value::Bool(flag) = value else {
-                    return Err(SetupError::Invalid(format!(
-                        "{answer_id} requires a boolean answer."
-                    )));
-                };
-                if *flag {
-                    "TRUE".to_string()
-                } else if answer_id == "use_mvnd" {
-                    "FALSE".to_string()
-                } else {
-                    String::new()
-                }
-            }
-            QuestionKind::Choice | QuestionKind::String => {
-                let Value::String(text) = value else {
-                    return Err(SetupError::Invalid(format!(
-                        "{answer_id} requires a single-line string answer."
-                    )));
-                };
-                if text.chars().any(|char| matches!(char, '\0' | '\n' | '\r')) {
-                    return Err(SetupError::Invalid(format!(
-                        "{answer_id} requires a single-line string answer."
-                    )));
-                }
-                let offered = question
-                    .options
-                    .iter()
-                    .any(|option| option == &OptionValue::Text(text.clone()));
-                if question.kind == QuestionKind::Choice && !offered {
-                    match answer_id.as_str() {
-                        "boot_compose" | "e2e_compose" => {
-                            if !Path::new(text).is_absolute() || !Path::new(text).is_file() {
-                                return Err(SetupError::Invalid(
-                                    format!(
-                                        "{answer_id} requires an absolute path to an existing Compose file or none."
-                                    ),
-                                ));
-                            }
-                        }
-                        _ => {
-                            return Err(SetupError::Invalid(format!(
-                                "{answer_id} must select a currently available option."
-                            )));
-                        }
-                    }
-                }
-                if answer_id == "app_health_url" && !valid_health_url(text) {
-                    return Err(SetupError::Invalid(
-                        "Use an HTTP(S) health URL without whitespace.".to_string(),
-                    ));
-                }
-                if answer_id == "karate_app_profiles" && !offered && !valid_profiles(text) {
-                    return Err(SetupError::Invalid(
-                        "Use a comma-separated list of literal Spring profile names.".to_string(),
-                    ));
-                }
-                text.clone()
-            }
-        };
-        updates.push((setting, persisted));
+        let persisted = question_answer_update(questions, answer_id, value)?;
+        updates.push((answer_setting(answer_id)?, persisted));
     }
     Ok(updates)
+}
+
+/// Validate one compose environment-file answer resolved against the repo.
+fn compose_env_file_update(
+    repo: &Path,
+    answer_id: &str,
+    value: &Value,
+) -> Result<(&'static str, String), SetupError> {
+    let value = value
+        .as_str()
+        .ok_or_else(|| value_error(answer_id, "single-line string"))?;
+    let value = compose_env_file(repo, value)?;
+    Ok((setting_for(answer_id).unwrap(), value))
+}
+
+/// Validate one answer that must still be a pending question.
+fn question_answer_update(
+    questions: &[Question],
+    answer_id: &str,
+    value: &Value,
+) -> Result<String, SetupError> {
+    let question = questions
+        .iter()
+        .find(|question| question.id == answer_id)
+        .ok_or_else(|| unknown_answer(answer_id))?;
+    match question.kind {
+        QuestionKind::Boolean => boolean_answer_update(answer_id, value),
+        QuestionKind::Choice => choice_answer_update(question, answer_id, value),
+        QuestionKind::String => string_answer_update(question, answer_id, value),
+    }
+}
+
+/// Persist a boolean answer: TRUE, FALSE for mvnd, or empty otherwise.
+fn boolean_answer_update(answer_id: &str, value: &Value) -> Result<String, SetupError> {
+    let Value::Bool(flag) = value else {
+        return Err(SetupError::Invalid(format!(
+            "{answer_id} requires a boolean answer."
+        )));
+    };
+    if *flag {
+        return Ok(String::from("TRUE"));
+    }
+    Ok(if answer_id == "use_mvnd" {
+        String::from("FALSE")
+    } else {
+        String::new()
+    })
+}
+
+/// Validate a choice answer against its offered options, allowing an
+/// absolute existing Compose file when the question offers compose paths.
+fn choice_answer_update(
+    question: &Question,
+    answer_id: &str,
+    value: &Value,
+) -> Result<String, SetupError> {
+    let text = line_answer_text(answer_id, value)?.to_string();
+    let offered = question
+        .options
+        .iter()
+        .any(|option| option == &OptionValue::Text(text.clone()));
+    if offered {
+        return Ok(text);
+    }
+    if matches!(answer_id, "boot_compose" | "e2e_compose") {
+        if Path::new(&text).is_absolute() && Path::new(&text).is_file() {
+            return Ok(text);
+        }
+        return Err(SetupError::Invalid(format!(
+            "{answer_id} requires an absolute path to an existing Compose file or none."
+        )));
+    }
+    Err(SetupError::Invalid(format!(
+        "{answer_id} must select a currently available option."
+    )))
+}
+
+/// Validate a string answer: single line plus the per-answer content rule.
+fn string_answer_update(
+    question: &Question,
+    answer_id: &str,
+    value: &Value,
+) -> Result<String, SetupError> {
+    let text = line_answer_text(answer_id, value)?.to_string();
+    let offered = question
+        .options
+        .iter()
+        .any(|option| option == &OptionValue::Text(text.clone()));
+    if answer_id == "app_health_url" && !valid_health_url(&text) {
+        return Err(SetupError::Invalid(
+            "Use an HTTP(S) health URL without whitespace.".to_string(),
+        ));
+    }
+    if answer_id == "karate_app_profiles" && !offered && !valid_profiles(&text) {
+        return Err(SetupError::Invalid(
+            "Use a comma-separated list of literal Spring profile names.".to_string(),
+        ));
+    }
+    Ok(text)
+}
+
+/// Require a single-line string payload for the answer.
+fn line_answer_text<'a>(answer_id: &str, value: &'a Value) -> Result<&'a str, SetupError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| value_error(answer_id, "single-line string"))?;
+    if text.chars().any(|char| matches!(char, '\0' | '\n' | '\r')) {
+        return Err(value_error(answer_id, "single-line string"));
+    }
+    Ok(text)
 }
 
 fn value_error(answer_id: &str, requirement: &str) -> SetupError {

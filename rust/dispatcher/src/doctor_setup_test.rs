@@ -399,6 +399,34 @@ fn compose_ports_require_a_validating_proposal() {
 }
 
 #[test]
+fn boolean_answers_persist_true_false_or_empty() {
+    let repo = temp_repo("boolean-persistence");
+    fs::create_dir_all(&repo).expect("dir");
+    let mut answers = Map::new();
+    answers.insert(String::from("local_containers"), Value::Bool(false));
+    let questions = vec![Question {
+        id: String::from("local_containers"),
+        prompt: String::from("use local containers?"),
+        kind: crate::doctor_setup::QuestionKind::Boolean,
+        options: vec![OptionValue::Boolean(true), OptionValue::Boolean(false)],
+        suggested: None,
+    }];
+    let updates = answer_updates(&repo, &questions, &answers).expect("false answer");
+    assert_eq!(updates, vec![("MAKEVN_LOCAL_CONTAINERS", String::new())]);
+    answers.clear();
+    answers.insert(String::from("use_mvnd"), Value::Bool(false));
+    let mvnd = vec![Question {
+        id: String::from("use_mvnd"),
+        prompt: String::from("use mvnd?"),
+        kind: crate::doctor_setup::QuestionKind::Boolean,
+        options: vec![OptionValue::Boolean(true), OptionValue::Boolean(false)],
+        suggested: None,
+    }];
+    let updates = answer_updates(&repo, &mvnd, &answers).expect("mvnd false");
+    assert_eq!(updates, vec![("MAKEVN_USE_MVND", String::from("FALSE"))]);
+}
+
+#[test]
 fn compose_port_block_rewrite_keeps_the_rest() {
     let original = "SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=8080\n# END MAKEVN COMPOSE PORTS\n";
     let mut ports = Map::new();

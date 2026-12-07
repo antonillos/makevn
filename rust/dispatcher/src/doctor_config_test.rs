@@ -228,6 +228,62 @@ fn parse_ignores_quotes_inside_comments() {
 }
 
 #[test]
+fn ansi_c_escapes_cover_the_bash_named_and_octal_forms() {
+    // Named escapes Bash printf %q can emit inside $'...' values.
+    assert_eq!(
+        unquote_value("$'tab\\there'"),
+        Some(String::from("tab\there"))
+    );
+    assert_eq!(
+        unquote_value("$'nl\\nline'"),
+        Some(String::from("nl\nline"))
+    );
+    assert_eq!(
+        unquote_value("$'cr\\rfn\\fvt\\v'"),
+        Some(String::from("cr\rfn\u{c}vt\u{b}"))
+    );
+    assert_eq!(
+        unquote_value("$'esc\\e[0m'"),
+        Some(String::from("esc\u{1b}[0m"))
+    );
+    assert_eq!(
+        unquote_value("$'bell\\aback\\b'"),
+        Some(String::from("bell\u{7}back\u{8}"))
+    );
+    // Octal escapes: \0NN form emitted for control bytes, three digits.
+    assert_eq!(
+        unquote_value("$'ctl\\001x'"),
+        Some(String::from("ctl\u{1}x"))
+    );
+    // Real bash form for a non-ASCII char: the first byte is emitted raw
+    // (byte 0xe2) and the continuation bytes are octal escapes. The payload
+    // carries raw bytes, so build it from a byte literal.
+    let payload = std::str::from_utf8(b"$'wide\\342\\200\\213'").expect("utf8");
+    let raw = unquote_value(payload);
+    assert_ne!(raw, None);
+    assert_eq!(raw.expect("wide decoded"), "wide\u{200b}");
+    // Malformed forms stay rejected.
+    assert_eq!(unquote_value("$'short\\1'"), None);
+    assert_eq!(unquote_value("$'unknown\\q'"), None);
+    assert_eq!(unquote_value("$'virtual\\000'"), None);
+}
+
+#[test]
+fn read_assignments_reads_flat_files_and_reports_errors() {
+    let dir = temp_state_dir("read-assignments");
+    let path = dir.join("config");
+    assert_eq!(super::read_assignments(&path, "config"), Ok(None));
+    fs::write(&path, "A=1\nB='two words'\n# keep\n").expect("config");
+    let parsed = super::read_assignments(&path, "config")
+        .expect("parse")
+        .expect("some");
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[1].value, "two words");
+    fs::write(&path, "A=`broken\n").expect("config2");
+    assert!(super::read_assignments(&path, "config").is_err());
+}
+
+#[test]
 fn compose_update_preserves_unrelated_lines() {
     let updated = compose_update(
         "# header\nA='one'\nB=2\nA=two\n",
