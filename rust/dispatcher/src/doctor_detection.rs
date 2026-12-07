@@ -172,92 +172,36 @@ pub(crate) struct ProfileHit {
 /// Extract `SPRING_PROFILES_ACTIVE`/`--spring.profiles.active` values from a
 /// line, mirroring the PATTERN/VALID rules of karate_profiles.py.
 pub(crate) fn profile_hits(line: &str) -> Vec<ProfileHit> {
-    let mut hits = Vec::new();
-    for segment in collect_value_segments(line) {
-        if let Some(after) = extract_activation_value(&segment) {
-            for value in after.split(' ').map(|raw| raw.trim()) {
-                if value.is_empty() {
-                    continue;
-                }
-                let valid = is_valid_profile_list(value);
-                hits.push(ProfileHit {
-                    value: value.to_owned(),
-                    valid,
-                });
-            }
-        }
-    }
-    hits
-}
+    use regex::Regex;
+    use std::sync::LazyLock;
 
-fn extract_activation_value(segment: &str) -> Option<String> {
-    for key in ACTIVATION_KEYS {
-        if let Some(position) = locate_key(segment, key) {
-            let rest = &segment[position + key.len()..];
-            if let Some(value) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('=')) {
-                if !value.is_empty() {
-                    return Some(value.to_owned());
-                }
-            }
-        }
-    }
-    segment
-        .find("--spring.profiles.active=")
-        .map(|marker| segment[marker + "--spring.profiles.active=".len()..].to_owned())
-}
-
-const ACTIVATION_KEYS: &[&str] = &["SPRING_PROFILES_ACTIVE", "spring.profiles.active"];
-
-fn locate_key(haystack: &str, key: &str) -> Option<usize> {
-    let bytes = haystack.as_bytes();
-    let search = haystack.find(key)?;
-    // The Python regex anchors the key, so reject prefixes like
-    // NOT_SPRING_PROFILES_ACTIVE that merely contain it.
-    if search > 0 {
-        let previous = bytes[search - 1] as char;
-        if previous.is_ascii_alphanumeric() || previous == '_' {
-            return None;
-        }
-    }
-    Some(search)
-}
-
-fn collect_value_segments(line: &str) -> Vec<String> {
-    let without_comment = line.split('#').next().unwrap_or(line);
-    let mut segments = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    for character in without_comment.chars() {
-        if let Some(open) = quote {
-            if character == open {
-                quote = None;
-            } else {
-                current.push(character);
-            }
-            continue;
-        }
-        match character {
-            '"' | '\'' => {
-                segments.push(std::mem::take(&mut current));
-                quote = Some(character);
-            }
-            _ => current.push(character),
-        }
-    }
-    segments.push(current);
-    segments.retain(|segment| {
-        segment.contains("SPRING_PROFILES_ACTIVE") || segment.contains("spring.profiles.active")
+    static ACTIVATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r##"(?:\bSPRING_PROFILES_ACTIVE\s*[:=]\s*|\bspring\.profiles\.active\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'#]+))"##,
+        )
+        .expect("valid Spring profile expression")
     });
-    segments
+    let line = line.split('#').next().unwrap_or(line);
+    ACTIVATION
+        .captures_iter(line)
+        .filter_map(|capture| capture.iter().skip(1).flatten().next())
+        .map(|value| {
+            let value = value.as_str().trim();
+            ProfileHit {
+                value: value.to_owned(),
+                valid: is_valid_profile_list(value),
+            }
+        })
+        .collect()
 }
 
 fn is_valid_profile_list(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ',' | '.' | '-'))
-        && !value.starts_with(',')
-        && !value.ends_with(',')
+    value.split(',').all(|profile| {
+        !profile.is_empty()
+            && profile
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+    })
 }
 
 /// Whether the karate token appears as a word, mirroring KARATE_TOKEN.

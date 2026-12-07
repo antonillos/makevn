@@ -98,6 +98,27 @@ fn inactive_profiles_do_not_add_dependencies() {
 }
 
 #[test]
+fn detects_only_direct_dependencies_of_applicable_sections() {
+    let repo = temp_repo("dependency-sections");
+    let web = "<dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>";
+    for body in [
+        format!("<dependencyManagement>{web}</dependencyManagement>"),
+        format!("<build><plugins><plugin>{web}</plugin></plugins></build>"),
+        format!("<profiles><profile><activation><activeByDefault>true</activeByDefault></activation><dependencyManagement>{web}</dependencyManagement></profile></profiles>"),
+        format!("<dependencyManagement>{}</dependencyManagement>{web}", web.replace("</dependency>", "<scope>test</scope></dependency>")),
+    ] {
+        write_pom(&repo, "", &format!("<project>{body}</project>"));
+        assert!(!has_http_server(&repo, false), "{body}");
+    }
+
+    write_pom(&repo, "", &format!(
+        "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><profiles><profile><activation><activeByDefault> true </activeByDefault></activation>{web}</profile></profiles></project>"
+    ));
+    assert!(has_http_server(&repo, false));
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn missing_poms_are_reported_as_serverless() {
     let repo = temp_repo("empty");
     assert!(!has_http_server(&repo, false));

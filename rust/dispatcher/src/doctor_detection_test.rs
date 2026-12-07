@@ -108,6 +108,16 @@ fn profile_values_parse_and_validate() {
     assert_eq!(hits[0].value, "local,standalone");
     assert!(hits[0].valid);
 
+    for line in [
+        "SPRING_PROFILES_ACTIVE: 'local'",
+        "SPRING_PROFILES_ACTIVE: \"local\"",
+        "SPRING_PROFILES_ACTIVE = local # workflow comment",
+    ] {
+        let quoted = profile_hits(line);
+        assert_eq!(quoted.len(), 1, "{line}");
+        assert_eq!(quoted[0].value, "local");
+        assert!(quoted[0].valid);
+    }
     let quoted = profile_hits("run: ./mvnw test '--spring.profiles.active=it'");
     assert!(quoted.iter().any(|hit| hit.value == "it"));
 

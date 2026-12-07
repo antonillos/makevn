@@ -214,13 +214,54 @@ fn ambiguous_note(candidates: &[PathBuf]) -> String {
     )
 }
 
-/// The startup hint for the health URL suggestion, mirroring
-/// makevn_detect_app_port's default.
-fn suggested_health_url(base: &Path) -> String {
+fn health_url(base: &Path, path: &str) -> String {
     let port = detect_app_port(base);
-    let context = detect_context_path(base).map(|path| format!("/{path}"));
-    let context = context.unwrap_or_default().trim_end_matches('/').to_owned();
-    format!("http://localhost:{port}{context}/health")
+    let context = detect_context_path(base).unwrap_or_default();
+    let context = context.trim_matches('/');
+    let origin = if context.is_empty() {
+        format!("http://localhost:{port}")
+    } else {
+        format!("http://localhost:{port}/{context}")
+    };
+    format!("{origin}/{path}", path = path.trim_start_matches('/'))
+}
+
+fn detected_health_path(base: &Path) -> Option<String> {
+    app_config_files(base)
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .find_map(|config| management_health_path(&config))
+        .or_else(|| has_http_server(base, true).then(|| "/actuator/health".to_owned()))
+}
+
+fn management_health_path(config: &str) -> Option<String> {
+    config
+        .lines()
+        .find_map(management_base_path)
+        .map(|path| format!("{}/health", path.trim_end_matches('/')))
+        .or_else(|| {
+            config
+                .lines()
+                .any(management_health_enabled)
+                .then(|| "/actuator/health".to_owned())
+        })
+}
+
+fn management_base_path(line: &str) -> Option<&str> {
+    let value = line
+        .trim_start()
+        .strip_prefix("management.endpoints.web.base-path")?;
+    let value = value.trim_start().strip_prefix(['=', ':'])?.trim_start();
+    value
+        .split(['#', ' ', '\t'])
+        .next()
+        .filter(|value| !value.is_empty())
+}
+
+fn management_health_enabled(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("management.endpoint.health.")
+        || (line.starts_with("management.endpoints.web.exposure.include") && line.contains("health"))
 }
 
 fn detect_app_port(base: &Path) -> String {
@@ -567,7 +608,7 @@ impl DoctorDiagnosis {
             karate_candidates: questions.karate_candidates,
             karate_profiles_status: questions.karate_status,
             karate_profiles_value: questions.karate_value,
-            app_health_url: config_value(&config, "MAKEVN_APP_HEALTH_URL"),
+            app_health_url: questions.app_health_url,
             app_runnable: questions.app_runnable,
         })
     }
@@ -664,6 +705,7 @@ impl DoctorDiagnosis {
 
 /// The pending-decision verdicts derived from the repository state.
 struct DiagnosisQuestions {
+    app_health_url: String,
     health_pending: bool,
     suggested_health_url: String,
     profiles_pending: bool,
@@ -682,13 +724,26 @@ impl DiagnosisQuestions {
         supported: bool,
     ) -> DiagnosisQuestions {
         let evidence = PendingEvidence::collect(repo_root, base, config, supported);
+        let configured_url = effective_health_url(
+            config,
+            std::env::var("MAKEVN_APP_HEALTH_URL").ok().as_deref(),
+        );
+        let health_path = detected_health_path(base);
+        let suggestion = health_url(base, health_path.as_deref().unwrap_or("/health"));
         DiagnosisQuestions {
-            suggested_health_url: suggested_health_url(base),
+            health_pending: health_pending(
+                &configured_url,
+                base,
+                supported,
+                evidence.runnable,
+                &evidence.status,
+            ),
+            app_health_url: reported_health_url(configured_url, health_path.as_deref(), &suggestion),
+            suggested_health_url: suggestion,
             karate_candidates: evidence.candidates,
             karate_status: evidence.status,
             karate_value: evidence.configured,
             profiles_pending: evidence.profiles,
-            health_pending: evidence.health,
             local_containers_pending: evidence.containers,
             app_runnable: evidence.runnable,
         }
@@ -701,7 +756,6 @@ struct PendingEvidence {
     candidates: String,
     configured: String,
     profiles: bool,
-    health: bool,
     containers: bool,
     runnable: bool,
 }
@@ -728,7 +782,6 @@ impl PendingEvidence {
             } else {
                 configured
             },
-            health: health_pending(config, base, supported, runnable, &profile_evidence.status),
             containers: containers_pending(config, base, supported),
             runnable,
         }
@@ -762,19 +815,29 @@ fn env_exported(name: &str) -> bool {
     std::env::var(name).is_ok()
 }
 
-fn unset_setting(config: &[Assignment], key: &str) -> bool {
-    config_value(config, key).is_empty()
+fn effective_health_url(config: &[Assignment], exported: Option<&str>) -> String {
+    exported
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| config_value(config, "MAKEVN_APP_HEALTH_URL"))
+}
+
+fn reported_health_url(configured: String, detected: Option<&str>, suggestion: &str) -> String {
+    if configured.is_empty() && detected.is_some() {
+        return suggestion.to_owned();
+    }
+    configured
 }
 
 fn health_pending(
-    config: &[Assignment],
+    configured_url: &str,
     base: &Path,
     supported: bool,
     runnable: bool,
     karate_status: &str,
 ) -> bool {
     supported
-        && unset_setting(config, "MAKEVN_APP_HEALTH_URL")
+        && configured_url.is_empty()
         && (has_http_server(base, false) || (runnable && karate_status == "resolved"))
 }
 
