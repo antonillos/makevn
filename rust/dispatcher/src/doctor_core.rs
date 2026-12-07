@@ -1,0 +1,1077 @@
+//! Native doctor diagnosis for the MCP doctor tools.
+//!
+//! Replaces the Bash snapshot for the fields the MCP result contract consumes:
+//! repository and Maven project detection, initialization status, Compose
+//! discovery, pending setup questions and their content-derived token, and the
+//! suggested next step. External tools (mvn, git, docker) remain invocable where
+//! the diagnosis needs them; the Bash/Python doctor snapshot does not run.
+
+use crate::doctor_config::{read_assignments, Assignment};
+use crate::doctor_detection::{find_compose_files, ComposeKind};
+use crate::doctor_setup::{collect_questions, Question, QuestionInputs, SetupSnapshot};
+use crate::karate_workflow::karate_scope_lines;
+use crate::pom_scan::has_http_server;
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(crate) const MAKEVN_VERSION: &str = match option_env!("MAKEVN_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// The consumed snapshot fields, collected natively.
+pub(crate) struct DoctorDiagnosis {
+    pub(crate) repo_root: PathBuf,
+    pub(crate) supported: bool,
+    pub(crate) maven_base_path: String,
+    pub(crate) init_status: String,
+    pub(crate) compose_file: String,
+    pub(crate) e2e_compose_file: String,
+    pub(crate) compose_env_file: String,
+    pub(crate) compose_project_scope: String,
+    pub(crate) questions: Vec<Question>,
+    pub(crate) suggested_next: String,
+    pub(crate) suggested_note: String,
+    pub(crate) suggested_optional: String,
+    pub(crate) setup_required: bool,
+    pub(crate) setup_blockers: String,
+    pub(crate) local_containers_default: String,
+    health_pending: bool,
+    suggested_health_url: String,
+    boot_candidates: String,
+    e2e_candidates: String,
+    profiles_pending: bool,
+    local_containers_pending: bool,
+    karate_candidates: String,
+    karate_profiles_status: String,
+    karate_profiles_value: String,
+    app_health_url: String,
+    app_runnable: bool,
+}
+
+fn config_value(config: &[Assignment], key: &str) -> String {
+    config
+        .iter()
+        .find(|assignment| assignment.key == key)
+        .map(|assignment| assignment.value.clone())
+        .unwrap_or_default()
+}
+
+/// Resolve the unambiguous outer Maven project, mirroring
+/// libexec/makevn/common/maven_project.py.
+pub(crate) fn detect_maven_base_path(root: &Path) -> Result<Option<PathBuf>, String> {
+    for preferred in [root.to_path_buf(), root.join("code")] {
+        if preferred.join("pom.xml").is_file() {
+            return Ok(Some(preferred));
+        }
+    }
+    match maven_project_candidates(root) {
+        0 => Ok(None),
+        1 => Ok(Some(project_candidate(root))),
+        count => Err(ambiguous_maven_message(root, count)),
+    }
+}
+
+fn maven_project_candidates(root: &Path) -> usize {
+    let mut candidates = Vec::new();
+    let _ = discover_maven_projects(root, root, &mut candidates);
+    candidates.len()
+}
+
+fn project_candidate(root: &Path) -> PathBuf {
+    let mut candidates = Vec::new();
+    let _ = discover_maven_projects(root, root, &mut candidates);
+    candidates.remove(0)
+}
+
+fn ambiguous_maven_message(root: &Path, count: usize) -> String {
+    let mut candidates = Vec::new();
+    let _ = discover_maven_projects(root, root, &mut candidates);
+    let names: Vec<String> = candidates
+        .iter()
+        .filter_map(|path| path.strip_prefix(root).ok())
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .collect();
+    format!(
+        "Ambiguous Maven projects ({} found: {}): use an isolated checkout containing the intended Maven project.",
+        count,
+        names.join(", ")
+    )
+}
+
+fn discover_maven_projects(
+    root: &Path,
+    directory: &Path,
+    candidates: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(directory).map_err(|error| error.to_string())?;
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| not_ignored_dir(path))
+        .collect();
+    children.sort();
+    if children.iter().any(is_pom_path) {
+        if directory != root {
+            candidates.push(directory.to_path_buf());
+        }
+        return Ok(());
+    }
+    for child in children {
+        if child.is_dir() {
+            discover_maven_projects(root, &child, candidates)?;
+        }
+    }
+    Ok(())
+}
+
+fn not_ignored_dir(path: &Path) -> bool {
+    path.file_name()
+        .map(|name| {
+            let name = name.to_string_lossy();
+            !matches!(
+                name.as_ref(),
+                ".git" | ".makevn" | "target" | "node_modules"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn is_pom_path(path: &PathBuf) -> bool {
+    path.file_name().is_some_and(|name| name == "pom.xml")
+}
+
+/// Initialization state from the four state files and the manifest version.
+fn initialization_status(repo_root: &Path) -> Result<(bool, String), String> {
+    let state_dir = repo_root.join(".makevn");
+    if !state_dir.exists() {
+        return Ok((false, String::from("not initialized")));
+    }
+    let reach = state_reach(&state_dir);
+    let complete = reach.config && reach.profile && reach.state;
+    if !complete {
+        return Ok((true, String::from("incomplete")));
+    }
+    if manifest_matches(&reach.manifest) {
+        return Ok((true, String::from("initialized")));
+    }
+    Ok((true, String::from("stale")))
+}
+
+struct StateReach {
+    manifest: Option<String>,
+    config: bool,
+    profile: bool,
+    state: bool,
+}
+
+fn state_reach(state_dir: &Path) -> StateReach {
+    StateReach {
+        manifest: fs::read_to_string(state_dir.join("manifest"))
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("makevn_version="))
+                    .map(|value| value.trim().to_owned())
+            }),
+        config: state_dir.join("config").is_file(),
+        profile: state_dir.join("profile.env").is_file(),
+        state: state_dir.join("state.json").is_file(),
+    }
+}
+
+fn manifest_matches(manifest: &Option<String>) -> bool {
+    manifest
+        .as_deref()
+        .is_some_and(|version| version == MAKEVN_VERSION)
+}
+
+/// Render one compose selection like the Bash snapshot: an explicit config
+/// value wins; one candidate auto-selects; several candidates are ambiguous.
+fn resolve_compose_setting(configured: &str, candidates: &[PathBuf]) -> (String, String) {
+    if configured == "none" {
+        return (String::from("none"), String::from("none"));
+    }
+    if !configured.is_empty() {
+        return (configured.to_string(), String::new());
+    }
+    match candidates.len() {
+        0 => (String::from("not found"), String::new()),
+        1 => (single_candidate(candidates), String::new()),
+        _ => (ambiguous_note(candidates), String::new()),
+    }
+}
+
+fn single_candidate(candidates: &[PathBuf]) -> String {
+    candidates[0].to_string_lossy().into_owned()
+}
+
+fn ambiguous_note(candidates: &[PathBuf]) -> String {
+    format!(
+        "ambiguous ({} files found; set MAKEVN_COMPOSE_FILE in .makevn/config)",
+        candidates.len()
+    )
+}
+
+fn health_url(base: &Path, path: &str) -> String {
+    let port = detect_app_port(base);
+    let context = detect_context_path(base).unwrap_or_default();
+    let context = context.trim_matches('/');
+    let origin = if context.is_empty() {
+        format!("http://localhost:{port}")
+    } else {
+        format!("http://localhost:{port}/{context}")
+    };
+    format!("{origin}/{path}", path = path.trim_start_matches('/'))
+}
+
+fn detected_health_path(base: &Path) -> Option<String> {
+    app_config_files(base)
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .find_map(|config| management_health_path(&config))
+        .or_else(|| has_http_server(base, true).then(|| "/actuator/health".to_owned()))
+}
+
+fn management_health_path(config: &str) -> Option<String> {
+    config
+        .lines()
+        .find_map(management_base_path)
+        .map(|path| format!("{}/health", path.trim_end_matches('/')))
+        .or_else(|| {
+            config
+                .lines()
+                .any(management_health_enabled)
+                .then(|| "/actuator/health".to_owned())
+        })
+}
+
+fn management_base_path(line: &str) -> Option<&str> {
+    let value = line
+        .trim_start()
+        .strip_prefix("management.endpoints.web.base-path")?;
+    let value = value.trim_start().strip_prefix(['=', ':'])?.trim_start();
+    value
+        .split(['#', ' ', '\t'])
+        .next()
+        .filter(|value| !value.is_empty())
+}
+
+fn management_health_enabled(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("management.endpoint.health.")
+        || (line.starts_with("management.endpoints.web.exposure.include") && line.contains("health"))
+}
+
+fn detect_app_port(base: &Path) -> String {
+    for config in app_config_files(base) {
+        if let Some(port) = properties_port(&config) {
+            return port;
+        }
+        if let Some(port) = yaml_port(&config) {
+            return port;
+        }
+    }
+    String::from("8080")
+}
+
+fn properties_port(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    text.lines().find_map(properties_port_line)
+}
+
+fn properties_port_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    for marker in PORT_MARKERS {
+        if let Some(rest) = strip_config_prefix(trimmed, marker) {
+            return digits_prefix(rest.trim());
+        }
+    }
+    None
+}
+
+const PORT_MARKERS: &[&str] = &["server.port:", "server.port="];
+
+fn strip_config_prefix<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    if line.starts_with(marker) {
+        line.get(marker.len()..)
+    } else {
+        None
+    }
+}
+
+fn digits_prefix(value: &str) -> Option<String> {
+    let digits: String = value.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+fn yaml_port(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    server_block_port(&text)
+}
+
+fn server_block_port(text: &str) -> Option<String> {
+    let mut context = ServerContext::fresh();
+    for line in text.lines() {
+        if let Some(port) = context.consume(line) {
+            return Some(port);
+        }
+    }
+    None
+}
+
+struct ServerContext {
+    active: bool,
+    indent: usize,
+}
+
+impl ServerContext {
+    fn fresh() -> ServerContext {
+        ServerContext {
+            active: false,
+            indent: 0,
+        }
+    }
+
+    fn consume(&mut self, line: &str) -> Option<String> {
+        let trimmed = line.trim();
+        if is_yaml_server_block(line, false) {
+            self.active = true;
+            self.indent = indentation(line);
+            return None;
+        }
+        if self.active && !trimmed.is_empty() && indentation(line) <= self.indent {
+            self.active = false;
+        }
+        self.port_in_block(trimmed)
+    }
+
+    fn port_in_block(&self, trimmed: &str) -> Option<String> {
+        if !self.active {
+            return None;
+        }
+        trimmed
+            .strip_prefix("port:")
+            .and_then(|rest| digits_prefix(rest.trim()))
+    }
+}
+
+fn indentation(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+fn detect_context_path(base: &Path) -> Option<String> {
+    let configs: Vec<_> = app_config_files(base)
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .collect();
+    configs
+        .iter()
+        .find_map(|text| text.lines().find_map(context_path_from_line))
+        .or_else(|| {
+            [false, true].into_iter().find_map(|nested| {
+                configs.iter().find_map(|text| yaml_context_path(text, nested))
+            })
+        })
+}
+
+fn yaml_context_path(text: &str, nested: bool) -> Option<String> {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let indent = indentation(line);
+        if is_yaml_server_block(line, nested) {
+            let path = lines
+                .clone()
+                .filter(|line| is_yaml_content(line))
+                .take_while(|line| indentation(line) > indent)
+                .find_map(yaml_context_value);
+            if path.is_some() {
+                return path;
+            }
+        }
+    }
+    None
+}
+
+fn is_yaml_server_block(line: &str, nested: bool) -> bool {
+    line.split('#').next().is_some_and(|key| key.trim() == "server:")
+        && (indentation(line) > 0) == nested
+}
+
+fn is_yaml_content(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with('#')
+}
+
+fn yaml_context_value(line: &str) -> Option<String> {
+    let value = line.trim_start().strip_prefix("context-path:")?;
+    let value = value.split('#').next()?.trim().trim_matches(['\'', '"']);
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn context_path_from_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    for marker in CONTEXT_MARKERS {
+        if let Some(rest) = strip_config_prefix(trimmed, marker) {
+            let value = rest.split_whitespace().next().unwrap_or("");
+            if !value.is_empty() {
+                return Some(value.trim_end_matches('#').trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+const CONTEXT_MARKERS: &[&str] = &[
+    "server.servlet.context-path:",
+    "server.context-path:",
+    "server.servlet.context-path=",
+    "server.context-path=",
+];
+
+/// application*.properties/yml ordered paths, mirroring makevn_app_config_files.
+fn app_config_files(base: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in walk_directories(base) {
+        if let Some(path) = config_candidate(&entry) {
+            files.push(path);
+        }
+    }
+    files.sort_unstable_by(|a, b| {
+        config_priority(a).cmp(&config_priority(b)).then_with(|| a.cmp(b))
+    });
+    files
+}
+
+fn config_priority(path: &Path) -> u8 {
+    match path.file_stem().and_then(|stem| stem.to_str()) {
+        Some("application-standalone") => 0,
+        Some("application-local") => 1,
+        Some("application") => 2,
+        _ => 3,
+    }
+}
+
+fn config_candidate(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy();
+    let in_resources = path.to_string_lossy().contains("src/main/resources");
+    let recognized = in_resources
+        && name.starts_with("application")
+        && matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("properties") | Some("yml") | Some("yaml")
+        );
+    recognized.then(|| path.to_path_buf())
+}
+
+fn walk_directories(base: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut pending = vec![base.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(std::result::Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Whether Testcontainers appears in the project POMs, mirroring
+/// makevn_detect_testcontainers_from_repo.
+fn testcontainers_signal(base: &Path) -> bool {
+    has_http_server(base, true) && false || pom_mentions_testcontainers(base)
+}
+
+fn pom_mentions_testcontainers(base: &Path) -> bool {
+    walk_directories(base)
+        .iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "pom.xml"))
+        .any(|pom| {
+            fs::read_to_string(pom)
+                .map(|text| text.contains("<groupId>org.testcontainers</groupId>"))
+                .unwrap_or(false)
+        })
+}
+
+/// Aggregate the Spring profile evidence from .github/workflows into the
+/// legacy status shape: resolved single value, ambiguous otherwise.
+struct KarateProfileEvidence {
+    status: String,
+    profiles_value: String,
+    candidates: String,
+}
+
+fn karate_profile_evidence(repo_root: &Path) -> KarateProfileEvidence {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+    for path in workflow_files(repo_root) {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        scan_workflow(&path, repo_root, &text, &mut found, &mut unresolved);
+    }
+    evidence_from(found, unresolved)
+}
+
+fn workflow_files(repo_root: &Path) -> Vec<PathBuf> {
+    let workflows = repo_root.join(".github/workflows");
+    let mut files = Vec::new();
+    let Ok(entries) = fs::read_dir(&workflows) else {
+        return files;
+    };
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let path = entry.path();
+        let extension = path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if path.is_file() && (extension == "yml" || extension == "yaml") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn scan_workflow(
+    path: &Path,
+    repo_root: &Path,
+    text: &str,
+    found: &mut Vec<(String, String)>,
+    unresolved: &mut Vec<String>,
+) {
+    let relative = path
+        .strip_prefix(repo_root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    for (number, line) in karate_scope_lines(text) {
+        for hit in crate::doctor_detection::profile_hits(&line) {
+            let source = format!("{relative}:{number}");
+            if hit.valid {
+                found.push((hit.value, source));
+            } else {
+                unresolved.push(source);
+            }
+        }
+    }
+}
+
+fn evidence_from(found: Vec<(String, String)>, unresolved: Vec<String>) -> KarateProfileEvidence {
+    if found.is_empty() && unresolved.is_empty() {
+        return KarateProfileEvidence {
+            status: String::from("missing"),
+            profiles_value: String::new(),
+            candidates: String::new(),
+        };
+    }
+    let unique_values: Vec<String> = unique_values(&found);
+    if unique_values.len() == 1 && unresolved.is_empty() {
+        let value = unique_values[0].clone();
+        KarateProfileEvidence {
+            status: String::from("resolved"),
+            profiles_value: value.clone(),
+            candidates: candidate_line(&value, &found),
+        }
+    } else {
+        KarateProfileEvidence {
+            status: String::from("ambiguous"),
+            profiles_value: String::new(),
+            candidates: ambiguous_candidates(&found, &unresolved),
+        }
+    }
+}
+
+fn unique_values(found: &[(String, String)]) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    for (value, _) in found {
+        if !values.contains(value) {
+            values.push(value.clone());
+        }
+    }
+    values
+}
+
+fn candidate_line(value: &str, found: &[(String, String)]) -> String {
+    let locations: Vec<String> = found
+        .iter()
+        .filter(|(candidate, _)| candidate == value)
+        .map(|(_, source)| source.clone())
+        .collect();
+    format!("{value} ({})", locations.join(", "))
+}
+
+fn ambiguous_candidates(found: &[(String, String)], unresolved: &[String]) -> String {
+    let mut candidates = Vec::new();
+    for value in unique_values(found) {
+        candidates.push(candidate_line(&value, found));
+    }
+    for source in unresolved {
+        candidates.push(format!("dynamic/unrecognized value ({source})"));
+    }
+    candidates.join("; ")
+}
+
+impl DoctorDiagnosis {
+    /// Collect the diagnosis fields the MCP result contract consumes.
+    pub(crate) fn collect(repo_root: &Path) -> Result<DoctorDiagnosis, String> {
+        let config =
+            read_assignments(&repo_root.join(".makevn/config"), "config")?.unwrap_or_default();
+        let (_initialized, init_status) = initialization_status(repo_root)?;
+        let maven_base_path = detect_maven_base_path(repo_root)?;
+        let supported = maven_base_path.is_some();
+        let base = maven_base_path.unwrap_or_else(|| repo_root.to_path_buf());
+        let questions = DiagnosisQuestions::derive(repo_root, &base, &config, supported);
+        let init = InitializationRecommendation::derive(init_status.clone(), supported);
+        let compose = ComposeVerdict::derive(repo_root, &config);
+        let required = supported && setup_verdict(&compose, &questions);
+        Ok(DoctorDiagnosis {
+            repo_root: repo_root.to_path_buf(),
+            supported,
+            maven_base_path: base.to_string_lossy().into_owned(),
+            init_status,
+            compose_file: compose.boot,
+            e2e_compose_file: compose.e2e,
+            compose_env_file: config_value(&config, "MAKEVN_COMPOSE_ENV_FILE"),
+            compose_project_scope: compose_scope(&config),
+            questions: Vec::new(),
+            suggested_next: init.next,
+            suggested_note: init.note,
+            suggested_optional: String::new(),
+            setup_required: required,
+            setup_blockers: String::from(if required { "answers_unresolved" } else { "" }),
+            local_containers_default: String::from("unset"),
+            health_pending: questions.health_pending,
+            suggested_health_url: questions.suggested_health_url,
+            boot_candidates: compose.boot_candidates,
+            e2e_candidates: compose.e2e_candidates,
+            profiles_pending: questions.profiles_pending,
+            local_containers_pending: questions.local_containers_pending,
+            karate_candidates: questions.karate_candidates,
+            karate_profiles_status: questions.karate_status,
+            karate_profiles_value: questions.karate_value,
+            app_health_url: questions.app_health_url,
+            app_runnable: questions.app_runnable,
+        })
+    }
+
+    /// Build the pending setup questions and token against current config.
+    pub(crate) fn interactive_setup(&mut self) -> (Value, bool) {
+        let inputs = QuestionInputs {
+            boot_compose_candidates: &self.boot_candidates,
+            e2e_compose_candidates: &self.e2e_candidates,
+            suggested_health_url: &self.suggested_health_url,
+            karate_profile_candidates: &self.karate_candidates,
+            local_containers_pending: self.local_containers_pending,
+            health_pending: self.health_pending,
+            profiles_pending: self.profiles_pending,
+            java_homes: "",
+            java_recommended: "",
+            java_details: "",
+            mvnd_pending: false,
+            mvnd_pin: "",
+            karate_profiles_status: &self.karate_profiles_status,
+            karate_profiles_value: &self.karate_profiles_value,
+        };
+        let questions = collect_questions(&inputs);
+        self.questions = questions.clone();
+        let snapshot = SetupSnapshot::collect(&self.repo_root, questions);
+        let token = snapshot.token();
+        let setup = json!({
+            "required": self.setup_required,
+            "status": if self.setup_required { "pending" } else { "ready" },
+            "blockers": self.setup_blockers,
+            "command": "makevn doctor",
+            "requires_tty": false,
+            "questions": self.questions.iter().map(|q| q.to_value()).collect::<Vec<_>>(),
+            "setupToken": Value::String(token),
+            "available": self.supported,
+        });
+        (setup, self.supported)
+    }
+
+    /// Serialize the consumed snapshot fields with the legacy JSON shape.
+    pub(crate) fn to_snapshot_json(&mut self) -> Value {
+        let (setup, _) = self.interactive_setup();
+        json!({
+            "mvnd": json!({
+                "available": false, "executor": "maven", "preference": "automatic",
+                "status": "missing", "warning": ""
+            }),
+            "version": 1,
+            "docker_bind_mounts": {"checks": [], "status": "unavailable"},
+            "docker_e2e_compose": {"checks": [], "status": "unavailable"},
+            "compose_project_scope": self.compose_project_scope,
+            "compose_env_file": self.compose_env_file,
+            "command": "doctor",
+            "test_processes": {"processes": [], "status": "unavailable"},
+            "analysis_status": "completed",
+            "interactive_setup": setup,
+            "doctor_build": {
+                "current_version": MAKEVN_VERSION,
+                "previous_version": "",
+                "status": "unknown",
+            },
+            "repository_analysis": self.repository_analysis(),
+            "suggested_next_step": self.suggested_next_step(),
+        })
+    }
+
+    fn repository_analysis(&self) -> Value {
+        json!({
+            "repo_root": self.repo_root.to_string_lossy(),
+            "docker_compose_file": self.compose_file,
+            "docker_e2e_compose_file": self.e2e_compose_file,
+            "java_maven_repo": if self.supported { "yes" } else { "no" },
+            "maven_base_path": self.maven_base_path,
+            "existing_makevn": if self.repo_root.join(".makevn").is_dir() { "yes" } else { "no" },
+            "current_makevn_status": self.init_status,
+            "karate_app_profiles": self.karate_profiles_value,
+            "karate_app_profiles_candidates": self.karate_candidates,
+            "karate_app_profiles_source": "",
+            "detected_app_health_url": self.app_health_url,
+            "local_containers_default": self.local_containers_default,
+            "application_runnable": if self.app_runnable { "yes" } else { "no" },
+            "repository_support_status": if self.supported { "supported" } else { "unsupported" },
+        })
+    }
+
+    fn suggested_next_step(&self) -> Value {
+        json!({
+            "next": self.suggested_next,
+            "optional": self.suggested_optional,
+            "note": self.suggested_note,
+        })
+    }
+}
+
+/// The pending-decision verdicts derived from the repository state.
+struct DiagnosisQuestions {
+    app_health_url: String,
+    health_pending: bool,
+    suggested_health_url: String,
+    profiles_pending: bool,
+    local_containers_pending: bool,
+    karate_candidates: String,
+    karate_status: String,
+    karate_value: String,
+    app_runnable: bool,
+}
+
+impl DiagnosisQuestions {
+    fn derive(
+        repo_root: &Path,
+        base: &Path,
+        config: &[Assignment],
+        supported: bool,
+    ) -> DiagnosisQuestions {
+        let evidence = PendingEvidence::collect(repo_root, base, config, supported);
+        let configured_url = effective_health_url(
+            config,
+            std::env::var("MAKEVN_APP_HEALTH_URL").ok().as_deref(),
+        );
+        let health_path = detected_health_path(base);
+        let suggestion = health_url(base, health_path.as_deref().unwrap_or("/health"));
+        DiagnosisQuestions {
+            health_pending: health_pending(
+                &configured_url,
+                base,
+                health_path.is_some(),
+                supported,
+                evidence.runnable,
+                &evidence.status,
+            ),
+            app_health_url: reported_health_url(configured_url, health_path.as_deref(), &suggestion),
+            suggested_health_url: suggestion,
+            karate_candidates: evidence.candidates,
+            karate_status: evidence.status,
+            karate_value: evidence.configured,
+            profiles_pending: evidence.profiles,
+            local_containers_pending: evidence.containers,
+            app_runnable: evidence.runnable,
+        }
+    }
+}
+
+/// The raw pending signals derived once per diagnosis.
+struct PendingEvidence {
+    status: String,
+    candidates: String,
+    configured: String,
+    profiles: bool,
+    containers: bool,
+    runnable: bool,
+}
+
+impl PendingEvidence {
+    fn collect(
+        repo_root: &Path,
+        base: &Path,
+        config: &[Assignment],
+        supported: bool,
+    ) -> PendingEvidence {
+        let profile_evidence = karate_profile_evidence(repo_root);
+        let configured = config_value(config, "MAKEVN_KARATE_APP_PROFILES");
+        let profiles = supported
+            && environment_allows_profiles()
+            && profile_choice_pending(&configured, &profile_evidence.status);
+        let runnable = supported && app_runnable_signal(repo_root, base);
+        PendingEvidence {
+            profiles,
+            status: profile_evidence.status.clone(),
+            candidates: profile_evidence.candidates,
+            configured: if configured.is_empty() || configured == "@auto" {
+                profile_evidence.profiles_value
+            } else {
+                configured
+            },
+            containers: containers_pending(config, base, supported),
+            runnable,
+        }
+    }
+}
+
+fn profile_choice_pending(configured: &str, status: &str) -> bool {
+    match status {
+        "resolved" => configured.is_empty(),
+        "ambiguous" => configured.is_empty() || configured == "@auto",
+        _ => false,
+    }
+}
+
+/// An exported SPRING_PROFILES_ACTIVE decides the profiles without asking,
+/// even when empty; MAKEVN_KARATE_APP_PROFILES must be unset or explicitly
+/// `@auto`, mirroring the legacy pending rule.
+fn environment_allows_profiles() -> bool {
+    if env_exported("SPRING_PROFILES_ACTIVE") {
+        return false;
+    }
+    match std::env::var("MAKEVN_KARATE_APP_PROFILES") {
+        Err(_) => true,
+        Ok(value) => value == "@auto",
+    }
+}
+
+/// Whether a variable is exported at all (even to the empty string), matching
+/// the legacy `${VAR+x}` presence test.
+fn env_exported(name: &str) -> bool {
+    std::env::var(name).is_ok()
+}
+
+fn effective_health_url(config: &[Assignment], exported: Option<&str>) -> String {
+    exported
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| config_value(config, "MAKEVN_APP_HEALTH_URL"))
+}
+
+fn reported_health_url(configured: String, detected: Option<&str>, suggestion: &str) -> String {
+    if configured.is_empty() && detected.is_some() {
+        return suggestion.to_owned();
+    }
+    configured
+}
+
+fn health_pending(
+    configured_url: &str,
+    base: &Path,
+    detected_endpoint: bool,
+    supported: bool,
+    runnable: bool,
+    karate_status: &str,
+) -> bool {
+    supported
+        && configured_url.is_empty()
+        && (detected_endpoint || has_http_server(base, false) || (runnable && karate_status == "resolved"))
+}
+
+fn containers_pending(config: &[Assignment], base: &Path, supported: bool) -> bool {
+    supported
+        && !config.iter().any(|entry| entry.key == "MAKEVN_LOCAL_CONTAINERS")
+        && !env_exported("LOCAL_CONTAINERS")
+        && testcontainers_signal(base)
+}
+
+/// Whether setup is pending: any unresolved compose choice, pending question
+/// for a supported repository.
+fn setup_verdict(compose: &ComposeVerdict, questions: &DiagnosisQuestions) -> bool {
+    compose.ambiguous
+        || questions.health_pending
+        || questions.profiles_pending
+        || questions.local_containers_pending
+}
+
+/// The runnable-application signals of makevn_detect_app_runnable.
+fn app_runnable_signal(repo_root: &Path, base: &Path) -> bool {
+    packaging_signal(base) || main_source_signal(repo_root, base)
+}
+
+fn packaging_signal(base: &Path) -> bool {
+    walk_directories(base)
+        .iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "pom.xml"))
+        .any(|pom| {
+            fs::read_to_string(pom)
+                .map(|text| crate::doctor_detection::pom_has_app_packaging_signal(&text))
+                .unwrap_or(false)
+        })
+}
+
+fn main_source_signal(repo_root: &Path, base: &Path) -> bool {
+    ["src/main/java", "code/boot/src/main/java"]
+        .iter()
+        .any(|relative| has_main_class(&repo_root.join(relative)))
+        || has_main_class(&base.join("src/main/java"))
+}
+
+fn has_main_class(source: &Path) -> bool {
+    source.is_dir()
+        && walk_directories(source)
+            .iter()
+            .filter(|path| path.extension().map(|e| e == "java").unwrap_or(false))
+            .any(|file| {
+                fs::read_to_string(file)
+                    .map(|text| {
+                        text.contains("@SpringBootApplication")
+                            || text.contains("public static void main(")
+                    })
+                    .unwrap_or(false)
+            })
+}
+
+struct InitializationRecommendation {
+    next: String,
+    note: String,
+}
+
+impl InitializationRecommendation {
+    fn derive(init_status: String, supported: bool) -> InitializationRecommendation {
+        let next = recommendation_next(&init_status, supported);
+        let note = if supported {
+            String::new()
+        } else {
+            String::from("no automatic recommendation: Maven repository signals were not detected")
+        };
+        InitializationRecommendation {
+            next,
+            note,
+        }
+    }
+}
+
+fn recommendation_next(init_status: &str, supported: bool) -> String {
+    if !supported {
+        return String::new();
+    }
+    match init_status {
+        "not initialized" => String::from("makevn init"),
+        "initialized" => String::new(),
+        _ => String::from("makevn init --force"),
+    }
+}
+
+struct ComposeVerdict {
+    boot: String,
+    e2e: String,
+    boot_candidates: String,
+    e2e_candidates: String,
+    ambiguous: bool,
+}
+
+impl ComposeVerdict {
+    fn derive(repo_root: &Path, config: &[Assignment]) -> ComposeVerdict {
+        let boot_found = find_compose_files(repo_root, ComposeKind::Boot);
+        let e2e_found = find_compose_files(repo_root, ComposeKind::E2e);
+        let (boot, _) =
+            resolve_compose_setting(&config_value(config, "MAKEVN_COMPOSE_FILE"), &boot_found);
+        let (e2e, _) =
+            resolve_compose_setting(&config_value(config, "MAKEVN_E2E_COMPOSE_FILE"), &e2e_found);
+        let ambiguous = boot.starts_with("ambiguous") || e2e.starts_with("ambiguous");
+        ComposeVerdict {
+            boot: boot.clone(),
+            e2e: e2e.clone(),
+            boot_candidates: ambiguity_candidates(boot, &boot_found),
+            e2e_candidates: ambiguity_candidates(e2e, &e2e_found),
+            ambiguous,
+        }
+    }
+}
+
+fn ambiguity_candidates(setting: String, found: &[PathBuf]) -> String {
+    if !setting.starts_with("ambiguous") {
+        return String::new();
+    }
+    join_candidates(found)
+}
+
+fn join_candidates(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn compose_scope(config: &[Assignment]) -> String {
+    match config_value(config, "MAKEVN_COMPOSE_PROJECT_SCOPE") {
+        value if value.is_empty() => String::from("compose"),
+        value => value,
+    }
+}
+
+/// Compose one doctor MCP result natively: diagnosis, questions, token.
+pub(crate) fn native_doctor_snapshot(repo_root: &Path) -> Result<Value, String> {
+    let mut diagnosis = DoctorDiagnosis::collect(repo_root)?;
+    Ok(diagnosis.to_snapshot_json())
+}
+
+/// Apply MCP doctor_configure answers through the shared setup core.
+///
+/// The questions and token are those the pending diagnosis exposes; the token
+/// must match the current config bytes or the answers are rejected without
+/// writing. `apply_answers` enforces the legacy requirement order: supported
+/// repository, no pending initialization recommendation, token match, and a
+/// compose_ports answer submitted alone.
+pub(crate) fn native_doctor_configure(
+    repo_root: &Path,
+    token: &str,
+    answers: &Map<String, Value>,
+) -> Result<(Value, i32), String> {
+    let mut diagnosis = DoctorDiagnosis::collect(repo_root)?;
+    let (_, _available) = diagnosis.interactive_setup();
+    let snapshot = SetupSnapshot::collect(repo_root, diagnosis.questions.clone());
+    let outcome = crate::doctor_setup::apply_answers(
+        &snapshot,
+        if diagnosis.supported {
+            "supported"
+        } else {
+            "unsupported"
+        },
+        &diagnosis.suggested_next,
+        token,
+        answers,
+    );
+    let mut updated = native_doctor_snapshot(repo_root)?;
+    match outcome {
+        Ok(_) => Ok((updated, 0)),
+        Err(error) => {
+            updated["message"] = json!(error.message());
+            if error.is_stale() {
+                updated["errorCode"] = json!(crate::mcp_doctor::STALE_SETUP_TOKEN);
+            }
+            Ok((updated, 2))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "doctor_core_test.rs"]
+mod tests;

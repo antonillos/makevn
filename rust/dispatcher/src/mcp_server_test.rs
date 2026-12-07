@@ -21,8 +21,12 @@ fn successful_release_results_advertise_and_attach_preview_evidence() {
         ("compile", 0, output, false),
     ] {
         let result = super::ToolCallResult {
-            output: output.to_owned(), exit_code, duration_ms: 0,
-            doctor_snapshot: None, next_suggestion: None, test_failures: None,
+            output: output.to_owned(),
+            exit_code,
+            duration_ms: 0,
+            doctor_snapshot: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": tool}));
         let body = &response["structuredContent"];
@@ -30,7 +34,10 @@ fn successful_release_results_advertise_and_attach_preview_evidence() {
         if includes_summary {
             assert_eq!(data["releasePreview"], json!({"tag": "1.0"}));
             assert_eq!(data["output"], "Preview ready");
-            assert!(body["nextSuggestion"].as_str().unwrap().contains("releasePreview"));
+            assert!(body["nextSuggestion"]
+                .as_str()
+                .unwrap()
+                .contains("releasePreview"));
         } else {
             assert!(data.get("releasePreview").is_none());
         }
@@ -48,11 +55,17 @@ fn release_preflight_fails_with_specific_guidance_in_direct_and_workflow_calls()
         ("credential-unavailable", "unavailable settings variable"),
         ("unknown", "correct the reported prerequisite or failure"),
     ] {
-        fs::write(bin.path(), format!(r#"#!/bin/sh
+        fs::write(
+            bin.path(),
+            format!(
+                r#"#!/bin/sh
 printf '%s' '{diagnosis}' > "$MAKEVN_MCP_RELEASE_PREFLIGHT_OUT"
 printf '%s\n' 'dirty-worktree credential-unavailable'
 exit 1
-"#)).unwrap();
+"#
+            ),
+        )
+        .unwrap();
         fs::set_permissions(bin.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let result = super::handle_tool_call(bin.path(), &direct).unwrap();
         let response = super::standard_tool_result(&result, &direct);
@@ -75,7 +88,10 @@ fn mixed_compose_approval_requires_a_valid_scoped_down_call() {
     assert_eq!(approval["arguments"]["owned-only"], true);
     assert!(approval["question"].as_str().unwrap().contains("/worktree"));
     let karate = suggestion.replace("docker_down", "karate_docker_down");
-    assert_eq!(super::docker_down_approval(&karate).unwrap()["tool"], "karate_docker_down");
+    assert_eq!(
+        super::docker_down_approval(&karate).unwrap()["tool"],
+        "karate_docker_down"
+    );
     for invalid in [
         "unrelated",
         "Only after approval, call docker_reset with arguments {}",
@@ -104,19 +120,47 @@ fn managed_application_tools_forward_the_app_timezone() {
 
 #[test]
 fn docker_logs_validates_selectors_and_forwards_repeated_services() {
-    let spec = TOOL_SPECS.iter().find(|spec| spec.name == "docker_logs").unwrap();
+    let spec = TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "docker_logs")
+        .unwrap();
     let mut flags = Vec::new();
-    push_tool_flags(&mut flags, spec, &serde_json::from_value(json!({
-        "compose": "karate", "services": ["app", "db"], "tail": 50
-    })).unwrap()).unwrap();
-    assert_eq!(flags, ["--compose", "karate", "--service", "app", "--service", "db", "--tail", "50"]);
+    push_tool_flags(
+        &mut flags,
+        spec,
+        &serde_json::from_value(json!({
+            "compose": "karate", "services": ["app", "db"], "tail": 50
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        flags,
+        [
+            "--compose",
+            "karate",
+            "--service",
+            "app",
+            "--service",
+            "db",
+            "--tail",
+            "50"
+        ]
+    );
     for arguments in [
         json!({"service": "app", "services": ["db"]}),
-        json!({"services": []}), json!({"services": [1]}),
-        json!({"tail": 0}), json!({"tail": 1001}), json!({"tail": 1.5}),
+        json!({"services": []}),
+        json!({"services": [1]}),
+        json!({"tail": 0}),
+        json!({"tail": 1001}),
+        json!({"tail": 1.5}),
     ] {
-        assert!(push_tool_flags(&mut Vec::new(), spec,
-            &serde_json::from_value(arguments).unwrap()).is_err());
+        assert!(push_tool_flags(
+            &mut Vec::new(),
+            spec,
+            &serde_json::from_value(arguments).unwrap()
+        )
+        .is_err());
     }
 }
 
@@ -139,7 +183,8 @@ fn docker_logs_result_preserves_structured_evidence_and_renders_each_container()
         exit_code: 0,
         duration_ms: 1,
         doctor_snapshot: None,
-        next_suggestion: None, test_failures: None,
+        next_suggestion: None,
+        test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "docker_logs"}));
     let structured = &response["structuredContent"];
@@ -281,9 +326,17 @@ fn crap_changes_tool_has_typed_schema_and_forwards_base() {
 
 #[test]
 fn changed_code_tools_share_typed_base_and_forward_it_before_mode() {
-    for name in ["verify_changes_preview", "verify_changes", "coverage_changes", "crap_changes"] {
+    for name in [
+        "verify_changes_preview",
+        "verify_changes",
+        "coverage_changes",
+        "crap_changes",
+    ] {
         let spec = TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
-        assert_eq!(super::tool(spec)["inputSchema"]["properties"]["base"]["type"], "string");
+        assert_eq!(
+            super::tool(spec)["inputSchema"]["properties"]["base"]["type"],
+            "string"
+        );
         let mut args = Map::new();
         args.insert("base".into(), json!("origin/develop"));
         let verification = matches!(name, "verify_changes_preview" | "verify_changes");
@@ -308,23 +361,38 @@ fn changed_code_composite_preserves_each_steps_base_and_repository() {
         {"tool":"coverage_changes", "arguments":{"base":"origin/develop"}},
         {"tool":"crap_changes", "arguments":{"base":"origin/develop"}}
     ]});
-    let output = super::handle_composite_run(Path::new("/bin/echo"), args.as_object().unwrap()).unwrap();
+    let output =
+        super::handle_composite_run(Path::new("/bin/echo"), args.as_object().unwrap()).unwrap();
     let summary: serde_json::Value = serde_json::from_str(&output).unwrap();
     assert_eq!(summary["executedSteps"], 4);
     assert_eq!(summary["exitCode"], 0);
-    for (index, command) in ["verify-changes-preview", "verify-changes", "coverage-changes", "crap-changes"].iter().enumerate() {
+    for (index, command) in [
+        "verify-changes-preview",
+        "verify-changes",
+        "coverage-changes",
+        "crap-changes",
+    ]
+    .iter()
+    .enumerate()
+    {
         let repo = if index == 0 { "/review" } else { "/global" };
-        assert_eq!(summary["steps"][index]["output"],
-                   format!("--repo {repo} --compact {command} --base origin/develop"));
+        assert_eq!(
+            summary["steps"][index]["output"],
+            format!("--repo {repo} --compact {command} --base origin/develop")
+        );
     }
 }
 
 #[test]
 fn workflow_step_rejects_missing_or_unknown_tool_before_starting_process() {
     let missing_binary = Path::new("/missing-makevn-binary");
-    let error = super::execute_single_step(missing_binary, &json!({}), None, false).err().unwrap();
+    let error = super::execute_single_step(missing_binary, &json!({}), None, false)
+        .err()
+        .unwrap();
     assert_eq!(error, "each step must have a 'tool' field");
-    let error = super::execute_single_step(missing_binary, &json!({"tool":"unknown"}), None, false).err().unwrap();
+    let error = super::execute_single_step(missing_binary, &json!({"tool":"unknown"}), None, false)
+        .err()
+        .unwrap();
     assert_eq!(error, "unknown makevn tool in step: unknown");
 }
 
@@ -422,26 +490,28 @@ fn tool_call_validates_name_and_composite_steps() {
 
 #[test]
 fn composite_stops_for_pending_setup_even_without_fail_fast() {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("makevn-pending-{}-{nonce}", process::id()));
-    fs::create_dir(&dir).unwrap();
-    let bin = dir.join("makevn");
-    fs::write(&bin, r##"#!/bin/sh
-printf '%s' '{"interactive_setup":{"required":true,"status":"pending","questions":[{"id":"use_mvnd"}],"setupToken":"token"},"suggested_next_step":{"next":""}}' > "$MAKEVN_MCP_DOCTOR_METADATA_OUT"
-"##).unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-    for tool in ["doctor", "init"] {
-        let args = json!({"repo": dir.to_str().unwrap(), "fail-fast": false,
-                          "steps": [{"tool": tool}, {"tool": "validate"}]});
-        let output = super::handle_composite_run(&bin, args.as_object().unwrap()).unwrap();
-        let workflow: serde_json::Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(workflow["setupPending"], true);
-        assert_eq!(workflow["exitCode"], 1);
-        assert_eq!(workflow["executedSteps"], 1);
-        assert_eq!(workflow["steps"][0]["interactive_setup"]["questions"][0]["id"], "use_mvnd");
-        assert_eq!(workflow["steps"][0]["interactive_setup"]["setupToken"], "token");
-    }
-    fs::remove_dir_all(dir).unwrap();
+    let _guard = env_sensitive_lock().lock().unwrap();
+    let repo = native_doctor_repo("pending-composite");
+    let args = json!({"repo": repo.to_str().unwrap(), "fail-fast": false,
+                      "steps": [{"tool": "doctor"}, {"tool": "validate"}]});
+    let output =
+        super::handle_composite_run(Path::new("unused"), args.as_object().unwrap()).unwrap();
+    let workflow: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(workflow["setupPending"], true);
+    assert_eq!(workflow["exitCode"], 1);
+    assert_eq!(workflow["executedSteps"], 1);
+    let setup = &workflow["steps"][0]["interactive_setup"];
+    assert_eq!(setup["required"], true);
+    assert_eq!(setup["status"], "pending");
+    let questions = setup["questions"].as_array().unwrap();
+    assert!(
+        questions.iter().any(|q| q["id"] == "app_health_url"),
+        "{questions:?}"
+    );
+    assert!(setup["setupToken"]
+        .as_str()
+        .is_some_and(|token| !token.is_empty()));
+    fs::remove_dir_all(&repo).unwrap();
 }
 
 #[test]
@@ -464,7 +534,7 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
     drop(script);
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let params = json!({"name": "doctor", "arguments": {"repo": "/tmp/example"}});
+    let params = json!({"name": "clean", "arguments": {"repo": "/tmp/example"}});
     let mut result = super::handle_tool_call(&bin, &params);
     // A concurrent test's fork can briefly inherit the fixture's write descriptor
     // before exec closes it. Linux rejects execution during that ETXTBSY window.
@@ -480,7 +550,7 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
     assert_eq!(result.exit_code, 7);
     assert!(result
         .output
-        .contains("--repo\n/tmp/example\n--compact\ndoctor"));
+        .contains("--repo\n/tmp/example\n--compact\nclean"));
     assert!(result.output.contains("diagnostic"));
     assert!(result.output.contains("exit code 7"));
 
@@ -492,11 +562,11 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
 fn tool_call_reports_success_and_unknown_tool_errors() {
     let result = super::handle_tool_call(
         Path::new("/bin/echo"),
-        &json!({"name": "doctor", "arguments": {"repo": ""}}),
+        &json!({"name": "clean", "arguments": {"repo": ""}}),
     )
     .unwrap();
     assert_eq!(result.exit_code, 0);
-    assert_eq!(result.output, "--compact doctor");
+    assert_eq!(result.output, "--compact clean");
 
     let error = super::handle_tool_call(
         Path::new("/bin/echo"),
@@ -509,7 +579,10 @@ fn tool_call_reports_success_and_unknown_tool_errors() {
 
 #[test]
 fn test_failure_evidence_is_returned_for_direct_calls_and_workflow_steps() {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!("makevn-failed-tests-{}-{nonce}", process::id()));
     fs::create_dir(&dir).unwrap();
     let bin = dir.join("makevn");
@@ -530,10 +603,17 @@ exit 7
         assert_eq!(result.exit_code, 7);
         let response = super::standard_tool_result(&result, &params);
         let data = &response["structuredContent"]["untrustedData"];
-        let evidence = if tool == "test" { data } else { &data["workflow"]["steps"][0] };
+        let evidence = if tool == "test" {
+            data
+        } else {
+            &data["workflow"]["steps"][0]
+        };
         assert_eq!(evidence["failedTests"][0]["methodName"], "fails");
         assert_eq!(evidence["failedTestsTruncated"], false);
-        assert!(evidence["output"].as_str().unwrap().contains("maven diagnostic"));
+        assert!(evidence["output"]
+            .as_str()
+            .unwrap()
+            .contains("maven diagnostic"));
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -545,14 +625,16 @@ fn composite_run_rejects_invalid_steps_even_when_fail_fast_is_disabled() {
             Path::new("/bin/echo"),
             &json!({"name":"composite_run", "arguments":{"fail-fast":fail_fast,
                 "steps":[{"tool":"clean"},{"tool":"unknown"}]}}),
-        ).err().unwrap();
+        )
+        .err()
+        .unwrap();
         assert!(error.contains("step 2: unknown makevn tool"));
     }
 }
 
 #[test]
 fn composite_run_stops_on_nonzero_exit_and_can_continue() {
-    let steps = json!([{"tool": "doctor"}, {"tool": "doctor"}]);
+    let steps = json!([{"tool": "clean"}, {"tool": "clean"}]);
     let stopped = super::handle_tool_call(
         Path::new("/usr/bin/false"),
         &json!({"name": "composite_run", "arguments": {"steps": steps}}),
@@ -580,7 +662,7 @@ fn parallel_run_reports_valid_steps_in_input_order() {
         Path::new("/bin/echo"),
         &json!({"name": "parallel_run", "arguments": {
             "repo": "/global",
-            "steps": [{"tool": "doctor"}, {"tool": "verify_ut"}]
+            "steps": [{"tool": "validate"}, {"tool": "verify_ut"}]
         }}),
     )
     .unwrap();
@@ -624,7 +706,15 @@ fn tool_option_dispatch_preserves_type_filtering_and_command_errors() {
         super::push_tool_option(&mut output, name, &json!("8")).unwrap();
         assert!(output.is_empty());
     }
-    for name in ["base", "compose", "compose-file", "jacoco-xml", "module", "name", "tag"] {
+    for name in [
+        "base",
+        "compose",
+        "compose-file",
+        "jacoco-xml",
+        "module",
+        "name",
+        "tag",
+    ] {
         super::push_tool_option(&mut output, name, &json!("value")).unwrap();
         assert_eq!(output, vec![format!("--{name}"), "value".to_owned()]);
         output.clear();
@@ -645,7 +735,8 @@ fn removed_exec_is_not_advertised_or_available_in_workflows() {
             Path::new("/bin/echo"),
             &json!({"name": tool, "arguments": {"steps": [{"tool": "exec"}]}}),
         )
-        .err().unwrap();
+        .err()
+        .unwrap();
         assert!(result.contains("unknown makevn tool in step: exec"));
     }
 }
@@ -684,7 +775,8 @@ fn structured_results_preserve_metadata_and_text_fallback() {
             exit_code,
             duration_ms: 42,
             doctor_snapshot: None,
-            next_suggestion: None, test_failures: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": "format"}));
         assert_eq!(response["isError"], exit_code != 0);
@@ -709,13 +801,31 @@ fn tools_advertise_only_applicable_output_extensions() {
         let name = spec.name;
         assert_eq!(properties["status"]["enum"], json!(["success", "error"]));
         assert_eq!(data["output"]["type"], "string");
-        assert_eq!(data.get("dockerLogs").is_some(), name == "docker_logs", "{name}");
-        assert_eq!(data.get("dockerDiagnosis").is_some(),
-            name.starts_with("docker_") || name.starts_with("karate_docker_"), "{name}");
-        assert_eq!(data.get("diagram").is_some(), name == "verify_changes_preview", "{name}");
-        assert_eq!(properties.get("graph").is_some(), name == "test_impact_preview", "{name}");
-        assert_eq!(properties.get("interactive_setup").is_some(),
-            matches!(name, "doctor" | "doctor_configure" | "init"), "{name}");
+        assert_eq!(
+            data.get("dockerLogs").is_some(),
+            name == "docker_logs",
+            "{name}"
+        );
+        assert_eq!(
+            data.get("dockerDiagnosis").is_some(),
+            name.starts_with("docker_") || name.starts_with("karate_docker_"),
+            "{name}"
+        );
+        assert_eq!(
+            data.get("diagram").is_some(),
+            name == "verify_changes_preview",
+            "{name}"
+        );
+        assert_eq!(
+            properties.get("graph").is_some(),
+            name == "test_impact_preview",
+            "{name}"
+        );
+        assert_eq!(
+            properties.get("interactive_setup").is_some(),
+            matches!(name, "doctor" | "doctor_configure" | "init"),
+            "{name}"
+        );
         if matches!(name, "composite_run" | "parallel_run") {
             let step = &data["workflow"]["properties"]["steps"]["items"]["properties"];
             assert_eq!(step["diagram"]["properties"]["markdown"]["type"], "string");
@@ -735,21 +845,28 @@ fn karate_reset_keeps_applied_reset_separate_from_readiness() {
     ] {
         let output = format!("Karate reset readiness: {state}");
         let result = super::ToolCallResult {
-            output, exit_code, duration_ms: 0, doctor_snapshot: None,
-            next_suggestion: None, test_failures: None,
+            output,
+            exit_code,
+            duration_ms: 0,
+            doctor_snapshot: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let response = super::standard_tool_result(&result, &params);
         assert_eq!(response["isError"], exit_code != 0);
         let structured = &response["structuredContent"];
         assert_eq!(structured["untrustedData"]["resetReadiness"], state);
-        assert!(structured["nextSuggestion"].as_str().unwrap().contains(guidance));
+        assert!(structured["nextSuggestion"]
+            .as_str()
+            .unwrap()
+            .contains(guidance));
     }
 }
 
 #[test]
 fn workflow_failure_reaches_outer_result_and_collects_logs() {
     for tool in ["composite_run", "parallel_run"] {
-        let params = json!({"name": tool, "arguments": {"steps": [{"tool": "doctor"}]}});
+        let params = json!({"name": tool, "arguments": {"steps": [{"tool": "validate"}]}});
         let result = super::handle_tool_call(Path::new("/usr/bin/false"), &params).unwrap();
         assert_eq!(result.exit_code, 1);
         let response = super::standard_tool_result(&result, &params);
@@ -764,7 +881,8 @@ fn workflow_failure_reaches_outer_result_and_collects_logs() {
         exit_code: 0,
         duration_ms: 5,
         doctor_snapshot: None,
-        next_suggestion: None, test_failures: None,
+        next_suggestion: None,
+        test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "parallel_run"}));
     assert_eq!(response["structuredContent"]["logPaths"], json!(["a", "b"]));
@@ -891,7 +1009,8 @@ fn log_headers_move_into_json_without_removing_diagnostics() {
             exit_code: 1,
             duration_ms: 42,
             doctor_snapshot: None,
-            next_suggestion: None, test_failures: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let content = super::standard_tool_result(
             &result,
@@ -956,9 +1075,15 @@ fn unknown_readiness_argument_returns_actionable_validation_error() {
     assert_eq!(structured["logPaths"], json!([]));
     assert_eq!(structured["nextSuggestion"],
         "Remove the unsupported argument identified in the argument field and retry docker_ps_required with its advertised arguments.");
-    assert_eq!(response["result"]["content"][0]["text"], structured.to_string());
+    assert_eq!(
+        response["result"]["content"][0]["text"],
+        structured.to_string()
+    );
 
-    params["arguments"].as_object_mut().unwrap().remove("compact");
+    params["arguments"]
+        .as_object_mut()
+        .unwrap()
+        .remove("compact");
     assert!(super::validate_call(&params).is_ok());
 
     params["arguments"]["wait-seconds"] = json!("30");
@@ -966,23 +1091,36 @@ fn unknown_readiness_argument_returns_actionable_validation_error() {
     let response = super::tool_validation_response(json!(2), &params, error);
     let structured = &response["result"]["structuredContent"];
     assert!(structured.get("errorCode").is_none());
-    assert_eq!(structured["untrustedData"]["output"],
-        "argument 'wait-seconds' for docker_ps_required must be number");
+    assert_eq!(
+        structured["untrustedData"]["output"],
+        "argument 'wait-seconds' for docker_ps_required must be number"
+    );
 }
 
 #[test]
 fn preview_completion_is_analysis_not_verification_success() {
     for exit_code in [0, 1] {
         let result = super::ToolCallResult {
-            output: "Preview diagnostics".into(), exit_code, duration_ms: 1,
-            doctor_snapshot: None, next_suggestion: None, test_failures: None,
+            output: "Preview diagnostics".into(),
+            exit_code,
+            duration_ms: 1,
+            doctor_snapshot: None,
+            next_suggestion: None,
+            test_failures: None,
         };
-        let response = super::standard_tool_result(&result, &json!({"name": "verify_changes_preview"}));
+        let response =
+            super::standard_tool_result(&result, &json!({"name": "verify_changes_preview"}));
         assert_eq!(response["isError"], exit_code != 0);
         let data = &response["structuredContent"];
         if exit_code == 0 {
-            assert!(data["message"].as_str().unwrap().contains("No tests were run"));
-            assert!(data["nextSuggestion"].as_str().unwrap().contains("focused: false"));
+            assert!(data["message"]
+                .as_str()
+                .unwrap()
+                .contains("No tests were run"));
+            assert!(data["nextSuggestion"]
+                .as_str()
+                .unwrap()
+                .contains("focused: false"));
             assert!(data["nextSuggestion"].as_str().unwrap().len() <= 160);
         } else {
             assert_eq!(data["status"], "error");
@@ -1011,7 +1149,8 @@ fn doctor_guidance_is_allowlisted_and_preserves_error_guidance() {
                 exit_code,
                 duration_ms: 1,
                 doctor_snapshot: None,
-                next_suggestion: Some(suggestion.into()), test_failures: None,
+                next_suggestion: Some(suggestion.into()),
+                test_failures: None,
             };
             let response = super::standard_tool_result(&result, &json!({"name": "doctor"}));
             let data = &response["structuredContent"];
@@ -1052,7 +1191,8 @@ fn docker_guidance_depends_on_tool_and_status_not_diagnostic_text() {
             exit_code,
             duration_ms: 665,
             doctor_snapshot: None,
-            next_suggestion: None, test_failures: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": tool}));
         let data = &response["structuredContent"];
@@ -1094,7 +1234,8 @@ fn verify_changes_failure_guidance_preserves_diagnostics_and_status() {
                 exit_code,
                 duration_ms: 337584,
                 doctor_snapshot: None,
-                next_suggestion: None, test_failures: None,
+                next_suggestion: None,
+                test_failures: None,
             };
             let response = super::standard_tool_result(&result, &json!({"name": "verify_changes"}));
             let data = &response["structuredContent"];
@@ -1148,7 +1289,8 @@ fn docker_tool_descriptions_require_readiness_and_authorized_setup() {
         exit_code: 0,
         duration_ms: 1,
         doctor_snapshot: None,
-        next_suggestion: None, test_failures: None,
+        next_suggestion: None,
+        test_failures: None,
     };
     let suggestion = super::tool_next_suggestion("docker_up", &result);
     assert!(suggestion.contains("compose: boot"));
@@ -1158,13 +1300,23 @@ fn docker_tool_descriptions_require_readiness_and_authorized_setup() {
 
 #[test]
 fn missing_services_guidance_reuses_startup_authorization_without_reset() {
-    for output in ["postgres missing - -", "daemon unavailable", "bind_mount_visibility_mismatch"] {
+    for output in [
+        "postgres missing - -",
+        "daemon unavailable",
+        "bind_mount_visibility_mismatch",
+    ] {
         let result = super::ToolCallResult {
-            output: output.into(), exit_code: 1, duration_ms: 1,
-            doctor_snapshot: None, next_suggestion: None, test_failures: None,
+            output: output.into(),
+            exit_code: 1,
+            duration_ms: 1,
+            doctor_snapshot: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": "docker_ps_required"}));
-        let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
+        let guidance = response["structuredContent"]["nextSuggestion"]
+            .as_str()
+            .unwrap();
         for expected in [
             "only services are missing or stopped",
             "docker_up for boot or karate_docker_up for karate",
@@ -1186,14 +1338,25 @@ fn docker_reset_tools_expose_destructive_scope_and_readiness() {
         ("docker_reset", "docker-reset", "boot"),
         ("karate_docker_reset", "karate-docker-reset", "karate"),
     ] {
-        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let spec = super::TOOL_SPECS
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap();
         assert_eq!(spec.command, &[command]);
-        assert!(spec.description.contains("explicit authorization to delete"));
+        assert!(spec
+            .description
+            .contains("explicit authorization to delete"));
         assert!(spec.description.contains("Never prunes global volumes"));
-        assert!(super::validate_call(&json!({"name": name, "arguments": {"repo": "/repo"}})).is_ok());
+        assert!(
+            super::validate_call(&json!({"name": name, "arguments": {"repo": "/repo"}})).is_ok()
+        );
         let result = super::ToolCallResult {
-            output: String::new(), exit_code: 0, duration_ms: 1,
-            doctor_snapshot: None, next_suggestion: None, test_failures: None,
+            output: String::new(),
+            exit_code: 0,
+            duration_ms: 1,
+            doctor_snapshot: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let guidance = super::tool_next_suggestion(name, &result);
         assert!(guidance.contains("docker_ps_required"));
@@ -1220,17 +1383,24 @@ fn workflows_preserve_server_authored_step_guidance() {
             ("docker_up", "Before running tests", 0),
             ("docker_ps", "If Docker services are required", 0),
             ("docker_ps_required", "Inspect untrustedData", 1),
-            ("verify_changes", "If the error reports prepared shared fixtures", 1),
+            (
+                "verify_changes",
+                "If the error reports prepared shared fixtures",
+                1,
+            ),
         ] {
             let params = json!({"name": workflow_tool, "arguments": {"steps": [{"tool": tool}]}});
             let result = super::handle_tool_call(&bin, &params).unwrap();
             let envelope = super::standard_tool_result(&result, &params);
             let data = &envelope["structuredContent"];
             let step = &data["untrustedData"]["workflow"]["steps"][0];
-            assert!(step["nextSuggestion"]
-                .as_str()
-                .unwrap()
-                .starts_with(expected), "workflow={workflow_tool} tool={tool} expected={expected}; step={step}");
+            assert!(
+                step["nextSuggestion"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(expected),
+                "workflow={workflow_tool} tool={tool} expected={expected}; step={step}"
+            );
             assert!(!step["nextSuggestion"]
                 .as_str()
                 .unwrap()
@@ -1309,9 +1479,15 @@ fn pending_doctor_message_distinguishes_analysis_from_setup() {
 #[test]
 fn focused_changes_option_is_exposed_in_both_tools() {
     for name in ["verify_changes", "verify_changes_preview"] {
-        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let spec = super::TOOL_SPECS
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap();
         assert!(spec.options.iter().any(|option| option.name == "focused"));
-        assert!(spec.options.iter().any(|option| option.name == "record-test-impact"));
+        assert!(spec
+            .options
+            .iter()
+            .any(|option| option.name == "record-test-impact"));
         assert!(spec.description.contains("focused"));
         assert!(spec.description.contains("gate"));
     }
@@ -1322,22 +1498,31 @@ fn test_impact_capture_flag_is_forwarded_without_changing_focused_mode() {
     let mut args = Vec::new();
     super::push_tool_option(&mut args, "record-test-impact", &json!(true)).unwrap();
     assert_eq!(args, ["--record-test-impact"]);
-    assert!(super::validate_workflow_step(&json!({"tool":"verify_changes", "arguments":{
-        "focused":true, "record-test-impact":true}})).is_ok());
+    assert!(
+        super::validate_workflow_step(&json!({"tool":"verify_changes", "arguments":{
+        "focused":true, "record-test-impact":true}}))
+        .is_ok()
+    );
 }
 
 #[test]
 fn focused_agent_guidance_is_visible_without_loading_the_skill() {
     let catalog = super::tools_list();
     let description = |name: &str| {
-        catalog.iter().find(|tool| tool["name"] == name).unwrap()["description"].as_str().unwrap()
+        catalog.iter().find(|tool| tool["name"] == name).unwrap()["description"]
+            .as_str()
+            .unwrap()
     };
     let preview = description("verify_changes_preview");
     for text in ["both preview and verify_changes", "required full gates"] {
         assert!(preview.contains(text));
     }
     let verification = description("verify_changes");
-    for text in ["SAME mode as preview", "complete selected module/dependency suites", "retain full gates"] {
+    for text in [
+        "SAME mode as preview",
+        "complete selected module/dependency suites",
+        "retain full gates",
+    ] {
         assert!(verification.contains(text));
     }
 }
@@ -1345,7 +1530,10 @@ fn focused_agent_guidance_is_visible_without_loading_the_skill() {
 #[test]
 fn changed_code_preview_requires_docker_readiness_before_execution() {
     for name in ["verify_changes_preview", "verify_changes", "composite_run"] {
-        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let spec = super::TOOL_SPECS
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap();
         assert!(spec.description.contains("doctor/config/profile"));
         assert!(spec.description.contains("first run docker_ps_required"));
         assert!(spec.description.contains("reuse healthy services"));
@@ -1357,11 +1545,17 @@ fn changed_code_preview_requires_docker_readiness_before_execution() {
 #[test]
 fn changed_verification_guidance_omits_metrics_without_jacoco() {
     let result = super::ToolCallResult {
-        output: String::new(), exit_code: 0, duration_ms: 1,
-        doctor_snapshot: None, next_suggestion: None, test_failures: None,
+        output: String::new(),
+        exit_code: 0,
+        duration_ms: 1,
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "verify_changes"}));
-    let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
+    let guidance = response["structuredContent"]["nextSuggestion"]
+        .as_str()
+        .unwrap();
     assert!(guidance.contains("only with effective JaCoCo instrumentation"));
 }
 
@@ -1369,14 +1563,24 @@ fn changed_verification_guidance_omits_metrics_without_jacoco() {
 fn incremental_gate_not_applicable_output_is_success_without_global_claim() {
     for tool in ["coverage_changes", "crap_changes"] {
         let result = super::ToolCallResult {
-            output: "Not applicable: no changed production classes; global gate was not evaluated.".to_owned(),
-            exit_code: 0, duration_ms: 1, doctor_snapshot: None, next_suggestion: None, test_failures: None,
+            output: "Not applicable: no changed production classes; global gate was not evaluated."
+                .to_owned(),
+            exit_code: 0,
+            duration_ms: 1,
+            doctor_snapshot: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let response = super::standard_tool_result(&result, &json!({"name": tool}));
         assert_eq!(response["isError"], false);
         assert_eq!(response["structuredContent"]["status"], "success");
-        assert_eq!(response["structuredContent"]["untrustedData"]["output"], result.output);
-        let guidance = response["structuredContent"]["nextSuggestion"].as_str().unwrap();
+        assert_eq!(
+            response["structuredContent"]["untrustedData"]["output"],
+            result.output
+        );
+        let guidance = response["structuredContent"]["nextSuggestion"]
+            .as_str()
+            .unwrap();
         assert!(guidance.contains("not applicable"));
         assert!(guidance.contains("not that global"));
         assert!(guidance.contains("Do not repeat tests"));
@@ -1393,23 +1597,31 @@ fn workflow_step_validation_rejects_silent_argument_loss() {
         json!({"tool":"verify_changes","arguments":{"focussed":true}}),
         json!({"tool":"test","arguments":{"name":42}}),
         json!({"tool":"doctor","extra":true}),
-        json!({"tool":"unknown"}), json!({"tool":"parallel_run"}),
-        json!({"tool":42}), json!(false),
+        json!({"tool":"unknown"}),
+        json!({"tool":"parallel_run"}),
+        json!({"tool":42}),
+        json!(false),
     ] {
         assert!(super::validate_workflow_step(&step).is_err(), "{step}");
     }
-    assert!(super::validate_workflow_step(&json!({"tool":"verify_changes","arguments":{"focused":true,"trace":false}})).is_ok());
+    assert!(super::validate_workflow_step(
+        &json!({"tool":"verify_changes","arguments":{"focused":true,"trace":false}})
+    )
+    .is_ok());
     assert!(super::validate_workflow_step(&json!({"tool":"clean"})).is_ok());
 }
 
 #[test]
 fn workflow_validation_happens_before_clean_or_parallel_execution() {
-    let args = json!({"steps":[{"tool":"clean"},{"tool":"verify_changes","args":{"focused":true}}]});
+    let args =
+        json!({"steps":[{"tool":"clean"},{"tool":"verify_changes","args":{"focused":true}}]});
     // This executable cannot run: a validated workflow would instead return
     // execution failures. Both handlers must reject step 2 before launching any step.
     let nonexistent = Path::new("/makevn-test-executable-that-does-not-exist");
-    for result in [super::handle_composite_run(nonexistent, args.as_object().unwrap()),
-                   super::handle_parallel_run(nonexistent, args.as_object().unwrap())] {
+    for result in [
+        super::handle_composite_run(nonexistent, args.as_object().unwrap()),
+        super::handle_parallel_run(nonexistent, args.as_object().unwrap()),
+    ] {
         let error = result.unwrap_err();
         assert!(error.starts_with("step 2:"));
         assert!(error.contains("use 'arguments', not 'args'"));
@@ -1425,20 +1637,35 @@ fn workflow_descriptions_and_schema_teach_arguments_not_args() {
         assert_eq!(step["additionalProperties"], false);
         assert!(step["properties"].get("arguments").is_some());
         assert!(step["properties"].get("args").is_none());
-        let description = schema["inputSchema"]["properties"]["steps"]["description"].as_str().unwrap();
+        let description = schema["inputSchema"]["properties"]["steps"]["description"]
+            .as_str()
+            .unwrap();
         assert!(description.contains("\"arguments\""));
         assert!(!description.contains("\"args\""));
     }
-    let composite = TOOL_SPECS.iter().find(|spec| spec.name == "composite_run").unwrap();
-    for text in ["focused=true", "preview", "Do not add clean", "fail-fast=true"] {
+    let composite = TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "composite_run")
+        .unwrap();
+    for text in [
+        "focused=true",
+        "preview",
+        "Do not add clean",
+        "fail-fast=true",
+    ] {
         assert!(composite.description.contains(text));
     }
 }
 
 #[test]
 fn step_option_types_match_all_supported_value_types() {
-    for (ty, value) in [("boolean",json!(false)),("string",json!("repo")),
-                        ("number",json!(1.5)),("integer",json!(2)),("array",json!([]))] {
+    for (ty, value) in [
+        ("boolean", json!(false)),
+        ("string", json!("repo")),
+        ("number", json!(1.5)),
+        ("integer", json!(2)),
+        ("array", json!([])),
+    ] {
         assert!(super::option_value_matches(ty, &value));
         assert!(!super::option_value_matches(ty, &json!(null)));
     }
@@ -1449,47 +1676,76 @@ fn step_option_types_match_all_supported_value_types() {
 
 #[test]
 fn valid_workflow_arguments_forward_focused_instead_of_defaulting() {
-    let result = super::handle_tool_call(Path::new("/bin/echo"), &json!({
-        "name":"composite_run", "arguments":{"steps":[
-            {"tool":"verify_changes","arguments":{"focused":true}}
-        ]}
-    })).unwrap();
+    let result = super::handle_tool_call(
+        Path::new("/bin/echo"),
+        &json!({
+            "name":"composite_run", "arguments":{"steps":[
+                {"tool":"verify_changes","arguments":{"focused":true}}
+            ]}
+        }),
+    )
+    .unwrap();
     let workflow: serde_json::Value = serde_json::from_str(&result.output).unwrap();
-    assert!(workflow["steps"][0]["output"].as_str().unwrap().contains("--focused"));
+    assert!(workflow["steps"][0]["output"]
+        .as_str()
+        .unwrap()
+        .contains("--focused"));
 }
 
 #[test]
 fn agent_templates_do_not_reintroduce_args_or_the_old_changes_pipeline() {
-    for document in [include_str!("../../../docs/agents.md"),
-                     include_str!("../../../skills/makevn/SKILL.md"),
-                     include_str!("../../../mcp/README.md")] {
+    for document in [
+        include_str!("../../../docs/agents.md"),
+        include_str!("../../../skills/makevn/SKILL.md"),
+        include_str!("../../../mcp/README.md"),
+    ] {
         assert!(!document.contains("\"args\":"));
     }
     let skill = include_str!("../../../skills/makevn-quality/SKILL.md");
-    let section = skill.split("### Changed-code checks").nth(1)
-        .expect("skill must document changed-code checks")
-        ;
-    let example = section.split("```json\n").nth(1)
+    let section = skill
+        .split("### Changed-code checks")
+        .nth(1)
+        .expect("skill must document changed-code checks");
+    let example = section
+        .split("```json\n")
+        .nth(1)
         .expect("changed-code checks must include a JSON workflow")
-        .split("```").next().unwrap();
-    let workflow: serde_json::Value = serde_json::from_str(example)
-        .expect("documented workflow must be valid JSON");
+        .split("```")
+        .next()
+        .unwrap();
+    let workflow: serde_json::Value =
+        serde_json::from_str(example).expect("documented workflow must be valid JSON");
     super::validate_call(&json!({"name": workflow["tool"], "arguments": workflow["arguments"]}))
         .expect("documented workflow must be accepted by MCP");
     assert_eq!(workflow["tool"], "composite_run");
     assert_eq!(workflow["arguments"]["fail-fast"], true);
     let steps = workflow["arguments"]["steps"].as_array().unwrap();
-    let tools: Vec<_> = steps.iter().map(|step| step["tool"].as_str().unwrap()).collect();
-    assert_eq!(tools, ["verify_changes", "coverage_changes", "crap_changes"]);
+    let tools: Vec<_> = steps
+        .iter()
+        .map(|step| step["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools,
+        ["verify_changes", "coverage_changes", "crap_changes"]
+    );
     assert_eq!(steps[0]["arguments"]["focused"], true);
 }
 
 #[test]
 fn focused_defaults_and_explicit_exhaustive_are_consistent() {
-    let spec = TOOL_SPECS.iter().find(|spec| spec.name == "verify_changes").unwrap();
-    assert_eq!(super::tool(spec)["inputSchema"]["properties"]["focused"]["default"], true);
-    for (arguments, expected) in [(json!({}),vec![]),(json!({"focused":true}),vec!["--focused"]),
-                                   (json!({"focused":false}),vec!["--exhaustive"])] {
+    let spec = TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "verify_changes")
+        .unwrap();
+    assert_eq!(
+        super::tool(spec)["inputSchema"]["properties"]["focused"]["default"],
+        true
+    );
+    for (arguments, expected) in [
+        (json!({}), vec![]),
+        (json!({"focused":true}), vec!["--focused"]),
+        (json!({"focused":false}), vec!["--exhaustive"]),
+    ] {
         let mut flags = vec![];
         push_tool_flags(&mut flags, spec, arguments.as_object().unwrap()).unwrap();
         assert_eq!(flags, expected);
@@ -1499,8 +1755,12 @@ fn focused_defaults_and_explicit_exhaustive_are_consistent() {
 
 #[test]
 fn valid_workflow_execution_errors_remain_failed_tool_results() {
-    let result = super::execute_workflow_step(Path::new("/makevn-missing-executable"),
-        &json!({"tool":"clean"}), None, false);
+    let result = super::execute_workflow_step(
+        Path::new("/makevn-missing-executable"),
+        &json!({"tool":"clean"}),
+        None,
+        false,
+    );
     assert_eq!(result.exit_code, -1);
     assert!(result.output.contains("failed to execute makevn"));
 }
@@ -1542,16 +1802,28 @@ fn catalog_advertises_skills_before_tool_arguments() {
         ("doctor", "the makevn skill"),
         ("execution_logs", "the makevn skill"),
         ("test", "the makevn and makevn-test skills"),
-        ("verify_changes_preview", "the makevn and makevn-test skills"),
+        (
+            "verify_changes_preview",
+            "the makevn and makevn-test skills",
+        ),
         ("verify_changes", "the makevn and makevn-test skills"),
         ("format", "the makevn and makevn-quality skills"),
-        ("coverage_changes", "the makevn, makevn-test and makevn-quality skills"),
+        (
+            "coverage_changes",
+            "the makevn, makevn-test and makevn-quality skills",
+        ),
         ("docker_ps_required", "the makevn and makevn-docker skills"),
         ("docker_logs", "the makevn and makevn-docker skills"),
         ("karate_docker_up", "the makevn and makevn-docker skills"),
         ("karate_test", "the makevn and makevn-karate skills"),
-        ("composite_run", "the makevn skill and the specialties advertised by the planned step tools"),
-        ("parallel_run", "the makevn skill and the specialties advertised by the planned step tools"),
+        (
+            "composite_run",
+            "the makevn skill and the specialties advertised by the planned step tools",
+        ),
+        (
+            "parallel_run",
+            "the makevn skill and the specialties advertised by the planned step tools",
+        ),
     ];
     let catalog = super::tools_list();
     assert!(catalog.iter().all(|tool| tool["description"]
@@ -1561,7 +1833,10 @@ fn catalog_advertises_skills_before_tool_arguments() {
     for (name, expected) in skills {
         let tool = catalog.iter().find(|tool| tool["name"] == name).unwrap();
         let description = tool["description"].as_str().unwrap();
-        assert!(description.starts_with(&format!("Before calling, load {expected} if available. ")), "{name}: {description}");
+        assert!(
+            description.starts_with(&format!("Before calling, load {expected} if available. ")),
+            "{name}: {description}"
+        );
         assert_eq!(description.matches("Before calling, load ").count(), 1);
     }
 }
@@ -1569,7 +1844,10 @@ fn catalog_advertises_skills_before_tool_arguments() {
 #[test]
 fn docker_up_forwards_service_recreation_without_allowing_an_empty_target() {
     for name in ["docker_up", "karate_docker_up"] {
-        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let spec = super::TOOL_SPECS
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap();
         let selected = json!({"recreate-service":"wiremock"});
         let mut flags = Vec::new();
         super::push_tool_flags(&mut flags, spec, selected.as_object().unwrap()).unwrap();
@@ -1608,7 +1886,8 @@ fn docker_interface_policy_covers_tools_and_workflow_results() {
                 exit_code,
                 duration_ms: 1,
                 doctor_snapshot: None,
-                next_suggestion: None, test_failures: None,
+                next_suggestion: None,
+                test_failures: None,
             };
             let response = super::standard_tool_result(&result, &json!({"name": name}));
             let step = super::step_tool_result(0, name, &result);
@@ -1643,8 +1922,12 @@ fn missing_required_jdk_is_diagnostic_success_with_blocking_guidance() {
     assert!(guidance.contains("Doctor completed its diagnosis"));
     assert!(guidance.contains("before builds or verification"));
     let result = super::ToolCallResult {
-        output: "Code JDK error: No usable JDK".into(), exit_code: 0, duration_ms: 1,
-        doctor_snapshot: Some(snapshot), next_suggestion: Some(guidance.into()), test_failures: None,
+        output: "Code JDK error: No usable JDK".into(),
+        exit_code: 0,
+        duration_ms: 1,
+        doctor_snapshot: Some(snapshot),
+        next_suggestion: Some(guidance.into()),
+        test_failures: None,
     };
     let response = super::standard_tool_result(&result, &json!({"name": "doctor"}));
     assert_eq!(response["isError"], false);
@@ -1655,39 +1938,70 @@ fn missing_required_jdk_is_diagnostic_success_with_blocking_guidance() {
 fn selected_test_properties_are_typed_and_forwarded_after_options() {
     let spec = TOOL_SPECS.iter().find(|spec| spec.name == "test").unwrap();
     let schema = super::tool(spec);
-    assert_eq!(schema["inputSchema"]["properties"]["properties"]["additionalProperties"],
-               json!({"type": "string"}));
+    assert_eq!(
+        schema["inputSchema"]["properties"]["properties"]["additionalProperties"],
+        json!({"type": "string"})
+    );
     let arguments = json!({"name": "ExampleTest", "properties": {
         "skipEnforceSnapshots": "false", "message": "literal $(echo unsafe) value"
     }});
     let mut command = vec!["test".into()];
     push_tool_flags(&mut command, spec, arguments.as_object().unwrap()).unwrap();
-    assert_eq!(command, vec!["test", "--name", "ExampleTest", "--",
-        "-Dmessage=literal $(echo unsafe) value", "-DskipEnforceSnapshots=false"]);
+    assert_eq!(
+        command,
+        vec![
+            "test",
+            "--name",
+            "ExampleTest",
+            "--",
+            "-Dmessage=literal $(echo unsafe) value",
+            "-DskipEnforceSnapshots=false"
+        ]
+    );
 }
 
 #[test]
 fn selected_test_rejects_invalid_properties_before_execution() {
     let spec = TOOL_SPECS.iter().find(|spec| spec.name == "test").unwrap();
-    for properties in [json!("bad"), json!({"": "false"}), json!({"skip=x": "false"}),
-                       json!({"skip": false}), json!({"skip": "\u{0}"})] {
+    for properties in [
+        json!("bad"),
+        json!({"": "false"}),
+        json!({"skip=x": "false"}),
+        json!({"skip": false}),
+        json!({"skip": "\u{0}"}),
+    ] {
         let arguments = json!({"properties": properties});
         assert!(push_tool_flags(&mut vec![], spec, arguments.as_object().unwrap()).is_err());
     }
     let mut command = vec!["test".into()];
-    push_tool_flags(&mut command, spec, json!({"properties": {}}).as_object().unwrap()).unwrap();
+    push_tool_flags(
+        &mut command,
+        spec,
+        json!({"properties": {}}).as_object().unwrap(),
+    )
+    .unwrap();
     assert_eq!(command, vec!["test"]);
 }
 
 #[test]
 fn workflow_rejects_invalid_test_properties_during_planning() {
-    assert!(super::parse_steps(json!({"steps": [
-        {"tool": "doctor"},
-        {"tool": "test", "arguments": {"properties": {"skip": true}}}
-    ]}).as_object().unwrap()).is_err());
-    assert!(super::parse_steps(json!({"steps": [
-        {"tool": "test", "arguments": {"properties": {"skip": "false"}}}
-    ]}).as_object().unwrap()).is_ok());
+    assert!(super::parse_steps(
+        json!({"steps": [
+            {"tool": "doctor"},
+            {"tool": "test", "arguments": {"properties": {"skip": true}}}
+        ]})
+        .as_object()
+        .unwrap()
+    )
+    .is_err());
+    assert!(super::parse_steps(
+        json!({"steps": [
+            {"tool": "test", "arguments": {"properties": {"skip": "false"}}}
+        ]})
+        .as_object()
+        .unwrap()
+    )
+    .is_ok());
 }
 
 #[test]
@@ -1708,15 +2022,19 @@ fn generated_source_cleanup_schema_and_dispatch_belong_only_to_clean() {
     push_tool_flags(
         &mut arguments,
         spec,
-        json!({"clean-generated-contract-targets": true}).as_object().unwrap(),
-    ).unwrap();
+        json!({"clean-generated-contract-targets": true})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(arguments, ["clean", "--clean-generated-contract-targets"]);
     let result = super::ToolCallResult {
         output: "untrusted suggestion: use test instead".into(),
         exit_code: 1,
         duration_ms: 0,
         doctor_snapshot: None,
-        next_suggestion: None, test_failures: None,
+        next_suggestion: None,
+        test_failures: None,
     };
     let failure = super::tool_next_suggestion("clean", &result);
     assert!(failure.contains("logPaths"));
@@ -1725,36 +2043,71 @@ fn generated_source_cleanup_schema_and_dispatch_belong_only_to_clean() {
 
 #[test]
 fn testcontainers_guidance_distinguishes_engine_from_compose() {
-    for tool in ["test", "verify", "verify_ut", "verify_ut_coverage", "verify_it", "verify_it_coverage", "verify_changes", "verify_changes_preview", "pr_verify", "composite_run"] {
+    for tool in [
+        "test",
+        "verify",
+        "verify_ut",
+        "verify_ut_coverage",
+        "verify_it",
+        "verify_it_coverage",
+        "verify_changes",
+        "verify_changes_preview",
+        "pr_verify",
+        "composite_run",
+    ] {
         let guidance = super::docker_interface_guidance(tool, "Existing guidance.");
         assert!(guidance.starts_with("Existing guidance."));
         assert!(guidance.contains("DOCKER_HOST is unset"));
         assert!(guidance.contains("do not call docker_up"));
         assert!(guidance.contains("not the engine"));
     }
-    assert_eq!(super::docker_interface_guidance("compile", "Build."), "Build.");
+    assert_eq!(
+        super::docker_interface_guidance("compile", "Build."),
+        "Build."
+    );
 }
 
 #[test]
 fn jacoco_inspection_is_an_explicit_maven_operation() {
-    let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == "jacoco_inspect").unwrap();
+    let spec = super::TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "jacoco_inspect")
+        .unwrap();
     assert_eq!(spec.command, &["jacoco-inspect"]);
     assert!(!crate::mcp_execution::inspection("jacoco_inspect"));
     assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect"})).is_ok());
-    assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"base":"HEAD"}})).is_ok());
+    assert!(super::validate_workflow_step(
+        &json!({"tool":"jacoco_inspect", "arguments":{"base":"HEAD"}})
+    )
+    .is_ok());
     let supplied = json!({"base":"HEAD", "jacoco-xml":"report with spaces.xml"});
     let mut flags = Vec::new();
     super::push_tool_flags(&mut flags, spec, supplied.as_object().unwrap()).unwrap();
-    assert_eq!(flags, ["--base", "HEAD", "--jacoco-xml", "report with spaces.xml"]);
-    assert!(super::validate_workflow_step(&json!({"tool":"jacoco_inspect", "arguments":{"unknown":true}})).is_err());
+    assert_eq!(
+        flags,
+        ["--base", "HEAD", "--jacoco-xml", "report with spaces.xml"]
+    );
+    assert!(super::validate_workflow_step(
+        &json!({"tool":"jacoco_inspect", "arguments":{"unknown":true}})
+    )
+    .is_err());
 }
 
 #[test]
 fn test_impact_initialization_tools_share_public_cli_contract() {
-    for (tool, command) in [("test_impact_preview", "test-impact-preview"), ("test_impact_init", "test-impact-init")] {
-        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == tool).unwrap();
+    for (tool, command) in [
+        ("test_impact_preview", "test-impact-preview"),
+        ("test_impact_init", "test-impact-init"),
+    ] {
+        let spec = super::TOOL_SPECS
+            .iter()
+            .find(|spec| spec.name == tool)
+            .unwrap();
         assert_eq!(spec.command, &[command]);
-        assert!(!spec.options.iter().any(|option| option.name == "record-test-impact"));
+        assert!(!spec
+            .options
+            .iter()
+            .any(|option| option.name == "record-test-impact"));
     }
     assert!(crate::mcp_execution::inspection("test_impact_preview"));
     assert!(!crate::mcp_execution::inspection("test_impact_init"));
@@ -1763,7 +2116,10 @@ fn test_impact_initialization_tools_share_public_cli_contract() {
 #[test]
 fn changed_tests_stage_forwards_scope_and_rejects_competing_modes() {
     for name in ["verify_changes_preview", "verify_changes"] {
-        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
+        let spec = super::TOOL_SPECS
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap();
         let arguments = json!({"changed-tests":true, "base":"HEAD"});
         let mut args = Vec::new();
         super::push_tool_flags(&mut args, spec, arguments.as_object().unwrap()).unwrap();
@@ -1779,14 +2135,22 @@ fn changed_tests_stage_forwards_scope_and_rejects_competing_modes() {
 #[test]
 fn deferred_global_coverage_is_explicit_and_limited_to_changed_verification() {
     for name in ["verify_changes", "verify_changes_preview"] {
-        let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == name).unwrap();
-        assert!(spec.options.iter().any(|option| option.name == "defer-global-coverage"));
+        let spec = super::TOOL_SPECS
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap();
+        assert!(spec
+            .options
+            .iter()
+            .any(|option| option.name == "defer-global-coverage"));
         assert!(super::validate_workflow_step(&json!({"tool":name,
-            "arguments":{"focused":true,"defer-global-coverage":true}})).is_ok());
+            "arguments":{"focused":true,"defer-global-coverage":true}}))
+        .is_ok());
     }
     for name in ["verify", "test_impact_init"] {
         assert!(super::validate_workflow_step(&json!({"tool":name,
-            "arguments":{"defer-global-coverage":true}})).is_err());
+            "arguments":{"defer-global-coverage":true}}))
+        .is_err());
     }
     let mut args = Vec::new();
     super::push_tool_option(&mut args, "defer-global-coverage", &json!(false)).unwrap();
@@ -1797,10 +2161,19 @@ fn deferred_global_coverage_is_explicit_and_limited_to_changed_verification() {
 
 #[test]
 fn isolated_capture_is_explicit_and_forwarded_only_on_initialization() {
-    let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == "test_impact_init").unwrap();
+    let spec = super::TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "test_impact_init")
+        .unwrap();
     assert!(spec.options.iter().any(|option| option.name == "isolated"));
-    let preview = super::TOOL_SPECS.iter().find(|spec| spec.name == "test_impact_preview").unwrap();
-    assert!(!preview.options.iter().any(|option| option.name == "isolated"));
+    let preview = super::TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "test_impact_preview")
+        .unwrap();
+    assert!(!preview
+        .options
+        .iter()
+        .any(|option| option.name == "isolated"));
     let mut args = Vec::new();
     super::push_tool_option(&mut args, "isolated", &json!(true)).unwrap();
     assert_eq!(args, ["--isolated"]);
@@ -1808,18 +2181,33 @@ fn isolated_capture_is_explicit_and_forwarded_only_on_initialization() {
 
 #[test]
 fn test_impact_graph_options_and_structured_result() {
-    let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == "test_impact_preview").unwrap();
+    let spec = super::TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "test_impact_preview")
+        .unwrap();
     assert!(spec.options.iter().any(|option| option.name == "graph"));
     assert!(spec.options.iter().any(|option| option.name == "focus"));
     let mut args = Vec::new();
     super::push_tool_option(&mut args, "graph", &json!(true)).unwrap();
     super::push_tool_option(&mut args, "focus", &json!("example.Foo")).unwrap();
     assert_eq!(args, ["--graph", "--graph-json", "--focus", "example.Foo"]);
-    let result = super::ToolCallResult { output: json!({"text":"Graph", "graph":{"nodes":[]}}).to_string(),
-        exit_code: 0, duration_ms: 0, doctor_snapshot: None, next_suggestion: None, test_failures: None };
-    let response = super::standard_tool_result(&result, &json!({"name":"test_impact_preview", "arguments":{"graph":true}}));
+    let result = super::ToolCallResult {
+        output: json!({"text":"Graph", "graph":{"nodes":[]}}).to_string(),
+        exit_code: 0,
+        duration_ms: 0,
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
+    };
+    let response = super::standard_tool_result(
+        &result,
+        &json!({"name":"test_impact_preview", "arguments":{"graph":true}}),
+    );
     assert_eq!(response["structuredContent"]["graph"]["nodes"], json!([]));
-    assert_eq!(response["structuredContent"]["untrustedData"]["output"], "Graph");
+    assert_eq!(
+        response["structuredContent"]["untrustedData"]["output"],
+        "Graph"
+    );
 }
 
 #[test]
@@ -1835,8 +2223,13 @@ fn graph_preview_preserves_non_graph_and_invalid_outputs() {
 #[test]
 fn graph_display_options_forward_limits_and_all() {
     let mut args = Vec::new();
-    for (name, value) in [("graph", json!(false)), ("depth", json!(2)),
-        ("limit", json!(50)), ("all", json!(true)), ("unknown", json!(true))] {
+    for (name, value) in [
+        ("graph", json!(false)),
+        ("depth", json!(2)),
+        ("limit", json!(50)),
+        ("all", json!(true)),
+        ("unknown", json!(true)),
+    ] {
         super::push_tool_option(&mut args, name, &value).unwrap();
     }
     assert_eq!(args, ["--depth", "2", "--limit", "50", "--all"]);
@@ -1844,7 +2237,10 @@ fn graph_display_options_forward_limits_and_all() {
 
 #[test]
 fn changed_preview_explanation_is_explicit() {
-    let spec = super::TOOL_SPECS.iter().find(|spec| spec.name == "verify_changes_preview").unwrap();
+    let spec = super::TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "verify_changes_preview")
+        .unwrap();
     assert!(spec.options.iter().any(|option| option.name == "explain"));
     let mut args = Vec::new();
     super::push_tool_option(&mut args, "explain", &json!(false)).unwrap();
@@ -1855,8 +2251,14 @@ fn changed_preview_explanation_is_explicit() {
 
 #[test]
 fn pr_diagram_is_preview_only_and_returns_untrusted_markdown() {
-    assert!(super::validate_workflow_step(&json!({"tool":"verify_changes_preview", "arguments":{"diagram":true}})).is_ok());
-    assert!(super::validate_workflow_step(&json!({"tool":"verify_changes", "arguments":{"diagram":true}})).is_err());
+    assert!(super::validate_workflow_step(
+        &json!({"tool":"verify_changes_preview", "arguments":{"diagram":true}})
+    )
+    .is_ok());
+    assert!(super::validate_workflow_step(
+        &json!({"tool":"verify_changes", "arguments":{"diagram":true}})
+    )
+    .is_err());
     let mut args = Vec::new();
     super::push_tool_option(&mut args, "diagram", &json!(false)).unwrap();
     assert!(args.is_empty());
@@ -1865,13 +2267,339 @@ fn pr_diagram_is_preview_only_and_returns_untrusted_markdown() {
     let markdown = "```mermaid\nflowchart LR\na --> b\n```";
     let payload = json!({"format":"mermaid", "markdown":markdown, "status":"planned",
         "changedInputs":1, "selectedModules":1, "groupedModules":0});
-    let result = super::ToolCallResult { output: format!("Preview scope\nMAKEVN_PR_DIAGRAM_JSON={payload}\n"),
-        exit_code: 0, duration_ms: 0, doctor_snapshot: None, next_suggestion: None, test_failures: None };
-    let response = super::standard_tool_result(&result, &json!({"name":"verify_changes_preview", "arguments":{"diagram":true}}));
-    assert_eq!(response["structuredContent"]["untrustedData"]["diagram"]["markdown"], markdown);
-    assert_eq!(response["structuredContent"]["untrustedData"]["output"], "Preview scope");
-    let step = super::workflow_step_result(0, "verify_changes_preview", &result,
-        &json!({"tool":"verify_changes_preview", "arguments":{"diagram":true}}));
+    let result = super::ToolCallResult {
+        output: format!("Preview scope\nMAKEVN_PR_DIAGRAM_JSON={payload}\n"),
+        exit_code: 0,
+        duration_ms: 0,
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
+    };
+    let response = super::standard_tool_result(
+        &result,
+        &json!({"name":"verify_changes_preview", "arguments":{"diagram":true}}),
+    );
+    assert_eq!(
+        response["structuredContent"]["untrustedData"]["diagram"]["markdown"],
+        markdown
+    );
+    assert_eq!(
+        response["structuredContent"]["untrustedData"]["output"],
+        "Preview scope"
+    );
+    let step = super::workflow_step_result(
+        0,
+        "verify_changes_preview",
+        &result,
+        &json!({"tool":"verify_changes_preview", "arguments":{"diagram":true}}),
+    );
     assert_eq!(step["diagram"], payload);
     assert_eq!(step["output"], "Preview scope");
 }
+
+/// Question-set derivation reads process environment variables, so the tests
+/// that depend on them must not run concurrently with each other.
+fn env_sensitive_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// A minimal supported Maven repository on the native doctor path: git root,
+/// root pom.xml, no .makevn state and no explicit configuration.
+fn native_doctor_repo(name: &str) -> std::path::PathBuf {
+    let stamp = format!("makevn-native-{}-{}", name, process::id());
+    let path = std::env::temp_dir().join(stamp);
+    fs::create_dir_all(&path).expect("repo");
+    fs::create_dir_all(path.join(".git")).expect("git root");
+    fs::write(
+        path.join("pom.xml"),
+        "<project><dependencies><dependency>\
+             <groupId>org.testcontainers</groupId><artifactId>testcontainers</artifactId>\
+             </dependency><dependency>\
+             <groupId>org.springframework.boot</groupId>\
+             <artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>\n",
+    )
+    .expect("pom");
+    path
+}
+
+/// A supported repository whose makevn state is initialized for the running
+/// build, so doctor's suggested next step is empty and answers may apply.
+fn initialized_doctor_repo(name: &str) -> std::path::PathBuf {
+    let repo = native_doctor_repo(name);
+    fs::create_dir_all(repo.join(".makevn")).expect("state dir");
+    fs::write(
+        repo.join(".makevn/manifest"),
+        format!("makevn_version={}\n", crate::doctor_core::MAKEVN_VERSION),
+    )
+    .expect("manifest");
+    fs::write(repo.join(".makevn/profile.env"), "").expect("profile");
+    fs::write(repo.join(".makevn/state.json"), "{}").expect("state");
+    fs::write(repo.join(".makevn/config"), "").expect("config");
+    repo
+}
+
+#[test]
+fn doctor_compose_routing_detects_discovered_and_configured_files() {
+    let repo = initialized_doctor_repo("compose-routing");
+    let config = repo.join(".makevn/config");
+    fs::write(&config, "MAKEVN_COMPOSE_FILE=none\n").unwrap();
+    assert!(!super::has_compose_inputs(&repo));
+
+    fs::write(&config, "MAKEVN_E2E_COMPOSE_FILE=custom.yml\n").unwrap();
+    assert!(super::has_compose_inputs(&repo));
+
+    fs::write(&config, "").unwrap();
+    fs::write(repo.join("docker-compose.yml"), "services: {}\n").unwrap();
+    assert!(super::has_compose_inputs(&repo));
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+fn call_native_doctor(tool: &str, args: serde_json::Value) -> Result<super::ToolCallResult, String> {
+    super::handle_native_doctor(tool, args.as_object().unwrap())
+}
+
+#[test]
+fn native_doctor_reports_unsupported_repositories_without_questions() {
+    let dir = std::env::temp_dir().join(format!("makevn-native-empty-{}", process::id()));
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    let result = call_native_doctor("doctor", json!({"repo": dir.to_str().unwrap()})).unwrap();
+    assert_eq!(result.exit_code, 0);
+    let snapshot = result.doctor_snapshot.unwrap();
+    assert_eq!(
+        snapshot["repository_analysis"]["repository_support_status"],
+        "unsupported"
+    );
+    assert_eq!(snapshot["interactive_setup"]["required"], false);
+    assert_eq!(snapshot["interactive_setup"]["questions"], json!([]));
+    assert_eq!(snapshot["suggested_next_step"]["next"], "");
+    assert_eq!(
+        result.next_suggestion.as_deref(),
+        Some("No Maven project was detected; do not run init or verification.")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_doctor_requires_the_git_repository_root() {
+    let repo = native_doctor_repo("git-root");
+    let nested = repo.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let error = call_native_doctor("doctor", json!({"repo": nested.to_str().unwrap()}))
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("must be run from the Git repository root"),
+        "{error}"
+    );
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_pending_diagnosis_offers_questions_and_token() {
+    let _guard = env_sensitive_lock().lock().unwrap();
+    let repo = native_doctor_repo("pending");
+    let result = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    assert_eq!(result.exit_code, 0);
+    let snapshot = result.doctor_snapshot.unwrap();
+    let analysis = &snapshot["repository_analysis"];
+    assert_eq!(analysis["repository_support_status"], "supported");
+    assert_eq!(analysis["current_makevn_status"], "not initialized");
+    let setup = &snapshot["interactive_setup"];
+    assert_eq!(setup["required"], true);
+    assert_eq!(setup["status"], "pending");
+    assert_eq!(setup["available"], true);
+    let questions = setup["questions"].as_array().unwrap();
+    assert!(
+        questions.iter().any(|q| q["id"] == "app_health_url"),
+        "{questions:?}"
+    );
+    assert!(setup["setupToken"]
+        .as_str()
+        .is_some_and(|token| !token.is_empty()));
+    assert_eq!(snapshot["suggested_next_step"]["next"], "makevn init");
+    assert!(result
+        .next_suggestion
+        .as_deref()
+        .is_some_and(|s| s.contains("pending configuration questions")));
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_configure_rejects_stale_tokens_without_writes() {
+    let repo = initialized_doctor_repo("stale");
+    fs::write(
+        repo.join(".makevn/config"),
+        "MAKEVN_APP_HEALTH_URL='http://localhost:8080/actuator/health'\n",
+    )
+    .unwrap();
+    let result = call_native_doctor(
+        "doctor_configure",
+        json!({
+            "repo": repo.to_str().unwrap(), "setupToken": "obsolete",
+            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}
+        }),
+    )
+    .unwrap();
+    assert_eq!(result.exit_code, 2);
+    assert_eq!(
+        result.doctor_snapshot.as_ref().unwrap()["errorCode"],
+        crate::mcp_doctor::STALE_SETUP_TOKEN
+    );
+    // The response surfaces the stale error and requests a fresh doctor call.
+    let response = super::standard_tool_result(
+        &result,
+        &json!({"name": "doctor_configure", "arguments": {"repo": repo.to_str().unwrap()}}),
+    );
+    assert_eq!(response["isError"], true);
+    let structured = &response["structuredContent"];
+    assert_eq!(
+        structured["errorCode"],
+        crate::mcp_doctor::STALE_SETUP_TOKEN
+    );
+    assert!(structured["interactive_setup"]["setupToken"].is_null());
+    assert!(
+        structured["suggested_next_step"]["arguments"]["repo"]
+            .as_str()
+            .is_some_and(|repo| repo.contains("makevn-native-stale-")),
+        "{structured}"
+    );
+    // The rejected answers leave the configuration byte-identical.
+    assert_eq!(
+        fs::read_to_string(repo.join(".makevn/config")).unwrap(),
+        "MAKEVN_APP_HEALTH_URL='http://localhost:8080/actuator/health'\n"
+    );
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_configure_saves_answers_and_refreshes_the_diagnosis() {
+    let _guard = env_sensitive_lock().lock().unwrap();
+    let repo = initialized_doctor_repo("apply");
+    let doctor = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    let snapshot = doctor.doctor_snapshot.unwrap();
+    let token = snapshot["interactive_setup"]["setupToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let configure = call_native_doctor(
+        "doctor_configure",
+        json!({
+            "repo": repo.to_str().unwrap(), "setupToken": token,
+            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}
+        }),
+    )
+    .unwrap();
+    assert_eq!(configure.exit_code, 0);
+    let updated = configure.doctor_snapshot.unwrap();
+    assert!(updated.get("errorCode").is_none(), "{updated}");
+    let config = fs::read_to_string(repo.join(".makevn/config")).unwrap();
+    assert!(
+        config.contains("MAKEVN_APP_HEALTH_URL=http://localhost:8081/actuator/health"),
+        "{config}"
+    );
+    let refreshed = updated["interactive_setup"]["setupToken"].as_str().unwrap();
+    assert_ne!(refreshed, token);
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_configure_rejects_empty_answers_up_front() {
+    let error = call_native_doctor(
+        "doctor_configure",
+        json!({
+            "repo": "/tmp", "setupToken": "current", "answers": {}
+        }),
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("answers must not be empty"), "{error}");
+}
+
+#[test]
+fn native_doctor_pending_questions_match_the_smoke_contract() {
+    let _guard = env_sensitive_lock().lock().unwrap();
+    let repo = initialized_doctor_repo("smoke");
+    for candidate in ["boot-a", "boot-b"] {
+        let compose = repo.join(candidate).join("docker-compose.yml");
+        fs::create_dir_all(compose.parent().unwrap()).unwrap();
+        fs::write(compose, "services: {}\n").unwrap();
+    }
+    for candidate in ["e2e/a", "e2e/b"] {
+        let compose = repo.join(candidate).join("docker-compose.yml");
+        fs::create_dir_all(compose.parent().unwrap()).unwrap();
+        fs::write(compose, "services: {}\n").unwrap();
+    }
+    let workflows = repo.join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    for (name, profiles) in [("karate-a", "local"), ("karate-b", "standalone")] {
+        fs::write(
+            workflows.join(format!("{name}.yml")),
+            format!("jobs:\n  karate:\n    env:\n      SPRING_PROFILES_ACTIVE: {profiles}\n        LOCAL_CONTAINERS: TRUE\n    steps:\n      - run: ./mvnw verify\n"),
+        )
+        .unwrap();
+    }
+    let result = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    let snapshot = result.doctor_snapshot.unwrap();
+    let questions: Vec<String> = snapshot["interactive_setup"]["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|q| q["id"].as_str().map(str::to_owned))
+        .collect();
+    for expected in [
+        "boot_compose",
+        "e2e_compose",
+        "app_health_url",
+        "local_containers",
+        "karate_app_profiles",
+    ] {
+        assert!(questions.iter().any(|id| id == expected), "{questions:?}");
+    }
+    let karate = snapshot["interactive_setup"]["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["id"] == "karate_app_profiles")
+        .unwrap();
+    assert!(karate["prompt"].as_str().unwrap().contains("local"), "{karate}");
+    fs::remove_dir_all(&repo).unwrap();
+}
+#[test]
+fn native_doctor_env_overrides_suppress_their_questions() {
+    let _guard = env_sensitive_lock().lock().unwrap();
+    let repo = initialized_doctor_repo("env-overrides");
+    for candidate in ["boot-a", "boot-b"] {
+        let compose = repo.join(candidate).join("docker-compose.yml");
+        fs::create_dir_all(compose.parent().unwrap()).unwrap();
+        fs::write(compose, "services: {}\n").unwrap();
+    }
+    let workflows = repo.join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    for (name, profiles) in [("karate-a", "local"), ("karate-b", "standalone")] {
+        fs::write(
+            workflows.join(format!("{name}.yml")),
+            format!("jobs:\n  karate:\n    env:\n      SPRING_PROFILES_ACTIVE: {profiles}\n    steps:\n      - run: ./mvnw verify\n"),
+        )
+        .unwrap();
+    }
+    // Exported but empty variables decide the answer instead of a question.
+    std::env::set_var("SPRING_PROFILES_ACTIVE", "");
+    std::env::set_var("LOCAL_CONTAINERS", "");
+    let result = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()}));
+    std::env::remove_var("SPRING_PROFILES_ACTIVE");
+    std::env::remove_var("LOCAL_CONTAINERS");
+    let result = result.unwrap();
+    let snapshot = result.doctor_snapshot.unwrap();
+    let ids: Vec<String> = snapshot["interactive_setup"]["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|q| q["id"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!ids.iter().any(|id| id == "local_containers"), "{ids:?}");
+    assert!(!ids.iter().any(|id| id == "karate_app_profiles"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "boot_compose"), "{ids:?}");
+    fs::remove_dir_all(&repo).unwrap();
+}
+
