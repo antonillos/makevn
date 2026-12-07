@@ -242,3 +242,39 @@ fn walk_directories_lists_files_recursively() {
     assert_eq!(files.len(), 2);
     fs::remove_dir_all(repo).unwrap();
 }
+#[test]
+fn repository_analysis_reports_the_legacy_capability_fields() {
+    let repo = temp_repo("analysis-fields");
+    fs::write(repo.join("pom.xml"), "<project/>").unwrap();
+    fs::create_dir_all(repo.join("target/site/jacoco")).unwrap();
+    fs::write(repo.join("target/site/jacoco/jacoco.csv"), "").unwrap();
+    let snapshot = super::native_doctor_snapshot(&repo).unwrap();
+    let analysis = &snapshot["repository_analysis"];
+    assert_eq!(analysis["jacoco_report_layout"], "single-module");
+    assert_eq!(analysis["checkstyle_available"], "no");
+    assert_eq!(analysis["mutation_available"], "no");
+    assert_eq!(analysis["mutation_goal"], "pitest:mutationCoverage");
+    assert_eq!(analysis["detected_coverage_threshold"], "unresolved");
+    assert_eq!(analysis["detected_workflow_files"], "none");
+    assert_eq!(analysis["detected_maven_cache"], "unresolved");
+    assert_eq!(analysis["code_tool_versions"], "unresolved");
+    assert_eq!(analysis["karate_tool_versions"], "unresolved");
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn karate_tool_versions_flow_from_the_e2e_directory() {
+    let repo = temp_repo("karate-tools");
+    fs::write(repo.join("pom.xml"), "<project/>").unwrap();
+    fs::create_dir_all(repo.join("e2e/karate")).unwrap();
+    fs::write(repo.join("e2e/karate/.tool-versions"), "java temurin-21\n").unwrap();
+    let snapshot = super::native_doctor_snapshot(&repo).unwrap();
+    assert_eq!(
+        snapshot["repository_analysis"]["karate_tool_versions"]
+            .as_str()
+            .unwrap()
+            .ends_with("e2e/karate/.tool-versions"),
+        true,
+    );
+    fs::remove_dir_all(repo).unwrap();
+}

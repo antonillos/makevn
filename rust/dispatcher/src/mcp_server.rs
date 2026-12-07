@@ -1148,7 +1148,9 @@ fn handle_native_doctor(
 // Keep diagnosis and configuration on the same backend so setup tokens
 // include the same questions when diagnosis still needs legacy capabilities.
 fn doctor_needs_legacy_backend(args: &Map<String, Value>) -> bool {
-    if std::env::var_os("MAKEVN_JDK_CANDIDATE_BASES").is_some() || executable_on_path("mvnd") {
+    // The native JDK resolution is still mid-port: keep the candidate test hook
+    // and the toolchain pins that need the multi-JDK question on the legacy path.
+    if std::env::var_os("MAKEVN_JDK_CANDIDATE_BASES").is_some() {
         return true;
     }
     let Some(repo) = args.get("repo").and_then(Value::as_str) else {
@@ -1190,15 +1192,7 @@ fn has_configured_compose(repo: &Path) -> bool {
 }
 
 fn executable_on_path(name: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| {
-            dir.join(name).metadata().is_ok_and(|entry| {
-                entry.is_file() && entry.permissions().mode() & 0o111 != 0
-            })
-        })
-    })
+    crate::doctor_detection::executable_on_path(name)
 }
 
 fn has_toolchain_pin(base: &Path) -> bool {

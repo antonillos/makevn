@@ -8,6 +8,7 @@
 
 use crate::doctor_config::{read_assignments, Assignment};
 use crate::doctor_detection::{find_compose_files, ComposeKind};
+use crate::doctor_profile::{MvndStatus, RepoAnalysis};
 use crate::doctor_setup::{collect_questions, Question, QuestionInputs, SetupSnapshot};
 use crate::karate_workflow::karate_scope_lines;
 use crate::pom_scan::has_http_server;
@@ -23,6 +24,9 @@ pub(crate) const MAKEVN_VERSION: &str = match option_env!("MAKEVN_BUILD_VERSION"
 /// The consumed snapshot fields, collected natively.
 pub(crate) struct DoctorDiagnosis {
     pub(crate) repo_root: PathBuf,
+    pub(crate) analysis: RepoAnalysis,
+    pub(crate) mvnd: MvndStatus,
+    pub(crate) maven_pin_diagnostic: String,
     pub(crate) supported: bool,
     pub(crate) maven_base_path: String,
     pub(crate) init_status: String,
@@ -632,9 +636,22 @@ impl DoctorDiagnosis {
         let questions = DiagnosisQuestions::derive(repo_root, &base, &config, supported);
         let init = InitializationRecommendation::derive(init_status.clone(), supported);
         let compose = ComposeVerdict::derive(repo_root, &config);
-        let required = supported && setup_verdict(&compose, &questions);
+        let analysis = RepoAnalysis::collect(
+            repo_root,
+            &base,
+            &config_value(&config, "MAKEVN_CODE_TOOL_VERSIONS"),
+            &config_value(&config, "MAKEVN_KARATE_TOOL_VERSIONS"),
+            &crate::doctor_profile::CoverageConfig::from_assignments(&config),
+        );
+        let mvnd = crate::doctor_profile::mvnd_status(repo_root, &base, &config, supported);
+        let maven_pin_diagnostic = mvnd_diagnostic_text(&base, mvnd.pin == "Maven Wrapper (mvnw)");
+        let required = supported
+            && (setup_verdict(&compose, &questions) || mvnd.status == "confirmation");
         Ok(DoctorDiagnosis {
             repo_root: repo_root.to_path_buf(),
+            analysis,
+            mvnd,
+            maven_pin_diagnostic,
             supported,
             maven_base_path: base.to_string_lossy().into_owned(),
             init_status,
@@ -663,6 +680,14 @@ impl DoctorDiagnosis {
         })
     }
 
+    /// The legacy mvnd pin text: wrapper pins carry the code maven diagnostic.
+    fn mvnd_pin_with_diagnostic(&self) -> String {
+        if self.mvnd.pin == "Maven Wrapper (mvnw)" {
+            return format!("Maven Wrapper (mvnw): {}", self.maven_pin_diagnostic);
+        }
+        self.mvnd.pin.clone()
+    }
+
     /// Build the pending setup questions and token against current config.
     pub(crate) fn interactive_setup(&mut self) -> (Value, bool) {
         let inputs = QuestionInputs {
@@ -676,8 +701,8 @@ impl DoctorDiagnosis {
             java_homes: "",
             java_recommended: "",
             java_details: "",
-            mvnd_pending: false,
-            mvnd_pin: "",
+            mvnd_pending: self.mvnd.status == "confirmation",
+            mvnd_pin: &self.mvnd_pin_with_diagnostic(),
             karate_profiles_status: &self.karate_profiles_status,
             karate_profiles_value: &self.karate_profiles_value,
         };
@@ -703,8 +728,11 @@ impl DoctorDiagnosis {
         let (setup, _) = self.interactive_setup();
         json!({
             "mvnd": json!({
-                "available": false, "executor": "maven", "preference": "automatic",
-                "status": "missing", "warning": ""
+                "available": self.mvnd.available,
+                "executor": self.mvnd.executor,
+                "preference": self.mvnd.preference,
+                "status": self.mvnd.status,
+                "warning": self.mvnd.warning,
             }),
             "version": 1,
             "docker_bind_mounts": {"checks": [], "status": "unavailable"},
@@ -741,6 +769,27 @@ impl DoctorDiagnosis {
             "local_containers_default": self.local_containers_default,
             "application_runnable": if self.app_runnable { "yes" } else { "no" },
             "repository_support_status": if self.supported { "supported" } else { "unsupported" },
+            "code_tool_versions": self.analysis.code_tool_versions,
+            "code_java_version": self.analysis.code_java_version,
+            "karate_tool_versions": self.analysis.karate_tool_versions,
+            "detected_workflow_files": self.analysis.detected_workflow_files,
+            "detected_maven_cli_flags": self.analysis.detected_maven_cli_flags,
+            "detected_maven_prop_flags": self.analysis.detected_maven_prop_flags,
+            "detected_maven_cache": self.analysis.detected_maven_cache_source,
+            "detected_coverage_activation": self.analysis.detected_coverage_activation,
+            "detected_coverage_threshold": self.analysis.detected_coverage_threshold,
+            "detected_coverage_changes_threshold": self.analysis.detected_coverage_changes_threshold,
+            "compile_profile": self.analysis.compile_profile,
+            "build_profile": self.analysis.build_profile,
+            "test_profile": self.analysis.test_profile,
+            "verify_profile": self.analysis.verify_profile,
+            "jacoco_report_layout": self.analysis.jacoco_report_layout,
+            "jacoco_report_dir": self.analysis.jacoco_report_dir,
+            "jacoco_xml_reports": self.analysis.jacoco_xml_reports,
+            "crap4java_analyzer": self.analysis.crap_analyzer,
+            "checkstyle_available": self.analysis.checkstyle_available,
+            "mutation_available": self.analysis.mutation_available,
+            "mutation_goal": self.analysis.mutation_goal,
         })
     }
 
@@ -787,7 +836,7 @@ impl DiagnosisQuestions {
                 health_path.is_some(),
                 supported,
                 evidence.runnable,
-                &evidence.status,
+                &evidence.karate_tool_versions,
             ),
             app_health_url: reported_health_url(configured_url, health_path.as_deref(), &suggestion),
             suggested_health_url: suggestion,
@@ -809,6 +858,7 @@ struct PendingEvidence {
     profiles: bool,
     containers: bool,
     runnable: bool,
+    karate_tool_versions: String,
 }
 
 impl PendingEvidence {
@@ -824,7 +874,14 @@ impl PendingEvidence {
             && environment_allows_profiles()
             && profile_choice_pending(&configured, &profile_evidence.status);
         let runnable = supported && app_runnable_signal(repo_root, base);
+        let karate_tool_versions =
+            crate::doctor_profile::detect_karate_tool_versions(
+                repo_root,
+                &config_value(config, "MAKEVN_KARATE_TOOL_VERSIONS"),
+            )
+            .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
         PendingEvidence {
+            karate_tool_versions,
             profiles,
             status: profile_evidence.status.clone(),
             candidates: profile_evidence.candidates,
@@ -886,11 +943,13 @@ fn health_pending(
     detected_endpoint: bool,
     supported: bool,
     runnable: bool,
-    karate_status: &str,
+    karate_tool_versions: &str,
 ) -> bool {
     supported
         && configured_url.is_empty()
-        && (detected_endpoint || has_http_server(base, false) || (runnable && karate_status == "resolved"))
+        && (detected_endpoint
+            || has_http_server(base, false)
+            || (runnable && !karate_tool_versions.is_empty()))
 }
 
 fn containers_pending(config: &[Assignment], base: &Path, supported: bool) -> bool {
@@ -898,6 +957,30 @@ fn containers_pending(config: &[Assignment], base: &Path, supported: bool) -> bo
         && !config.iter().any(|entry| entry.key == "MAKEVN_LOCAL_CONTAINERS")
         && !env_exported("LOCAL_CONTAINERS")
         && testcontainers_signal(base)
+}
+
+/// The code maven diagnostic legacy attaches to wrapper pins: the declared
+/// wrapper version when readable, else the installed resolution.
+fn mvnd_diagnostic_text(base: &Path, wrapper_pin: bool) -> String {
+    if !base.join("pom.xml").is_file() {
+        return String::from("not detected");
+    }
+    if wrapper_pin {
+        return wrapper_declaration(base).unwrap_or_else(|| String::from("installed"));
+    }
+    String::new()
+}
+
+/// The Apache Maven version a wrapper distributionUrl declares.
+fn wrapper_declaration(base: &Path) -> Option<String> {
+    let text = fs::read_to_string(base.join(".mvn/wrapper/maven-wrapper.properties")).ok()?;
+    let line = text.lines().find(|line| line.starts_with("distributionUrl"))?;
+    let regex = regex::Regex::new(r"apache-maven-([0-9]+(?:\.[0-9]+)*)-bin").ok()?;
+    let captures = regex.captures(line)?;
+    Some(format!(
+        "{} (wrapper declaration; runtime not probed)",
+        captures.get(1)?.as_str()
+    ))
 }
 
 /// Whether setup is pending: any unresolved compose choice, pending question

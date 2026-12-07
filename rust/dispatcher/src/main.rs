@@ -32,6 +32,7 @@ mod agent_transaction;
 mod docker_resources;
 mod doctor_core;
 mod doctor_detection;
+mod doctor_profile;
 mod karate_workflow;
 mod pom_scan;
 mod doctor_config;
