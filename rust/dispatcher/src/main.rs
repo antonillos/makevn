@@ -30,6 +30,7 @@ mod agent_setup;
 mod agent_skills;
 mod agent_transaction;
 mod docker_resources;
+mod doctor_core;
 mod doctor_config;
 mod doctor_setup;
 mod mcp_doctor;

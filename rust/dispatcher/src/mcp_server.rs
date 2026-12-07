@@ -1024,6 +1024,10 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
         });
     }
 
+    if matches!(tool_name, "doctor" | "doctor_configure") {
+        return handle_native_doctor(tool_name, &args);
+    }
+
     let spec = TOOL_SPECS
         .iter()
         .find(|spec| spec.name == tool_name)
@@ -1108,6 +1112,127 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
         next_suggestion,
         test_failures: read_test_failures(test_failures.as_ref(), exit_code),
     })
+}
+
+/// Run the MCP doctor tools through the native Rust core instead of the
+/// Bash/Python backend.
+///
+/// The snapshot JSON keeps the legacy schema so the existing result-shaping
+/// code (attach_doctor_snapshot, doctor_next_suggestion) keeps working.
+/// doctor_configure computes the setup token from the current config bytes;
+/// any mismatch or invalid answer leaves configuration unchanged.
+fn handle_native_doctor(
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<ToolCallResult, String> {
+    let repo = args
+        .get("repo")
+        .and_then(Value::as_str)
+        .filter(|repo| !repo.is_empty())
+        .ok_or_else(|| String::from("doctor requires a repository path"))?;
+    let repo_root = resolve_doctor_repo_root(repo)?;
+    let start = Instant::now();
+    let outcome = if tool_name == "doctor_configure" {
+        crate::mcp_doctor::validate_arguments(&Value::Object(args.clone()))?;
+        let token = args["setupToken"].as_str().unwrap_or_default();
+        let answers = args["answers"].as_object().cloned().unwrap_or_default();
+        crate::doctor_core::native_doctor_configure(&repo_root, token, &answers)
+    } else {
+        crate::doctor_core::native_doctor_snapshot(&repo_root)
+    };
+    let duration_ms = start.elapsed().as_millis();
+    // The setup helper reserves exit status 3 for stale or concurrently
+    // changed setup; the rejection is still shaped like a doctor snapshot.
+    // Any other failure propagates as a tool error.
+    match outcome {
+        Ok(snapshot) => finish_native_doctor(snapshot, duration_ms, 0),
+        Err(error) if error.starts_with(crate::mcp_doctor::STALE_SETUP_TOKEN) => {
+            let snapshot = stale_snapshot_error(&error, &repo_root);
+            finish_native_doctor(snapshot, duration_ms, 3)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Build a doctor snapshot carrying a failure errorCode, mirroring the
+/// legacy STALE_SETUP_TOKEN metadata file shape.
+fn stale_snapshot_error(error: &str, repo_root: &Path) -> Value {
+    let mut payload = Map::new();
+    payload.insert(
+        String::from("errorCode"),
+        Value::String(String::from(crate::mcp_doctor::STALE_SETUP_TOKEN)),
+    );
+    payload.insert(String::from("message"), Value::String(error.to_string()));
+    payload.insert(String::from("version"), json!(1));
+    payload.insert(
+        String::from("repository_analysis"),
+        json!({
+            "repository_support_status": "supported",
+            "repo_root": repo_root.to_string_lossy(),
+        }),
+    );
+    payload.insert(
+        String::from("interactive_setup"),
+        json!({"required": false, "status": "pending", "blockers": "",
+               "command": "makevn doctor", "requires_tty": false,
+               "questions": [], "setupToken": null, "available": true}),
+    );
+    payload.insert(
+        String::from("suggested_next_step"),
+        json!({"next": "makevn doctor", "optional": "", "note": ""}),
+    );
+    Value::Object(payload)
+}
+
+/// Assemble the standard ToolCallResult for a produced doctor snapshot.
+fn finish_native_doctor(
+    snapshot: Value,
+    duration_ms: u128,
+    exit_code: i32,
+) -> Result<ToolCallResult, String> {
+    let next_suggestion = doctor_next_suggestion(&snapshot).map(str::to_owned);
+    Ok(ToolCallResult {
+        output: snapshot.to_string(),
+        exit_code,
+        duration_ms,
+        doctor_snapshot: Some(snapshot),
+        next_suggestion,
+        test_failures: None,
+    })
+}
+
+/// Resolve the doctor repository root with the same git-root requirement the
+/// backend enforces for doctor and init.
+fn resolve_doctor_repo_root(repo: &str) -> Result<PathBuf, String> {
+    let path = Path::new(repo);
+    if !path.is_dir() {
+        return Err(format!("Repository path does not exist: {repo}"));
+    }
+    let resolved = path
+        .canonicalize()
+        .map_err(|error| format!("failed to resolve repository path {repo}: {error}"))?;
+    let git_root = find_git_root_in(&resolved);
+    if let Some(git_root) = git_root {
+        if resolved != git_root {
+            return Err(format!(
+                "makevn doctor must be run from the Git repository root: {} (received: {})",
+                git_root.display(),
+                resolved.display()
+            ));
+        }
+    }
+    Ok(resolved)
+}
+
+/// Walk ancestors looking for a `.git` entry, mirroring find_git_root.
+fn find_git_root_in(resolved: &Path) -> Option<PathBuf> {
+    for current in resolved.ancestors() {
+        let git_dir = current.join(".git");
+        if git_dir.is_dir() || git_dir.is_file() {
+            return Some(current.to_path_buf());
+        }
+    }
+    None
 }
 
 fn trace_output(args: &Map<String, Value>) -> &'static str {

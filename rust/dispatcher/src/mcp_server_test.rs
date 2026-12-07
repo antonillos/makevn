@@ -422,26 +422,26 @@ fn tool_call_validates_name_and_composite_steps() {
 
 #[test]
 fn composite_stops_for_pending_setup_even_without_fail_fast() {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("makevn-pending-{}-{nonce}", process::id()));
-    fs::create_dir(&dir).unwrap();
-    let bin = dir.join("makevn");
-    fs::write(&bin, r##"#!/bin/sh
-printf '%s' '{"interactive_setup":{"required":true,"status":"pending","questions":[{"id":"use_mvnd"}],"setupToken":"token"},"suggested_next_step":{"next":""}}' > "$MAKEVN_MCP_DOCTOR_METADATA_OUT"
-"##).unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
-    for tool in ["doctor", "init"] {
-        let args = json!({"repo": dir.to_str().unwrap(), "fail-fast": false,
-                          "steps": [{"tool": tool}, {"tool": "validate"}]});
-        let output = super::handle_composite_run(&bin, args.as_object().unwrap()).unwrap();
-        let workflow: serde_json::Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(workflow["setupPending"], true);
-        assert_eq!(workflow["exitCode"], 1);
-        assert_eq!(workflow["executedSteps"], 1);
-        assert_eq!(workflow["steps"][0]["interactive_setup"]["questions"][0]["id"], "use_mvnd");
-        assert_eq!(workflow["steps"][0]["interactive_setup"]["setupToken"], "token");
-    }
-    fs::remove_dir_all(dir).unwrap();
+    let repo = native_doctor_repo("pending-composite");
+    let args = json!({"repo": repo.to_str().unwrap(), "fail-fast": false,
+                      "steps": [{"tool": "doctor"}, {"tool": "validate"}]});
+    let output = super::handle_composite_run(Path::new("unused"), args.as_object().unwrap()).unwrap();
+    let workflow: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(workflow["setupPending"], true);
+    assert_eq!(workflow["exitCode"], 1);
+    assert_eq!(workflow["executedSteps"], 1);
+    let setup = &workflow["steps"][0]["interactive_setup"];
+    assert_eq!(setup["required"], true);
+    assert_eq!(setup["status"], "pending");
+    let questions = setup["questions"].as_array().unwrap();
+    assert!(
+        questions.iter().any(|q| q["id"] == "app_health_url"),
+        "{questions:?}"
+    );
+    assert!(setup["setupToken"]
+        .as_str()
+        .is_some_and(|token| !token.is_empty()));
+    fs::remove_dir_all(&repo).unwrap();
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
     drop(script);
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let params = json!({"name": "doctor", "arguments": {"repo": "/tmp/example"}});
+    let params = json!({"name": "clean", "arguments": {"repo": "/tmp/example"}});
     let mut result = super::handle_tool_call(&bin, &params);
     // A concurrent test's fork can briefly inherit the fixture's write descriptor
     // before exec closes it. Linux rejects execution during that ETXTBSY window.
@@ -480,7 +480,7 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
     assert_eq!(result.exit_code, 7);
     assert!(result
         .output
-        .contains("--repo\n/tmp/example\n--compact\ndoctor"));
+        .contains("--repo\n/tmp/example\n--compact\nclean"));
     assert!(result.output.contains("diagnostic"));
     assert!(result.output.contains("exit code 7"));
 
@@ -492,11 +492,11 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
 fn tool_call_reports_success_and_unknown_tool_errors() {
     let result = super::handle_tool_call(
         Path::new("/bin/echo"),
-        &json!({"name": "doctor", "arguments": {"repo": ""}}),
+        &json!({"name": "clean", "arguments": {"repo": ""}}),
     )
     .unwrap();
     assert_eq!(result.exit_code, 0);
-    assert_eq!(result.output, "--compact doctor");
+    assert_eq!(result.output, "--compact clean");
 
     let error = super::handle_tool_call(
         Path::new("/bin/echo"),
@@ -552,7 +552,7 @@ fn composite_run_rejects_invalid_steps_even_when_fail_fast_is_disabled() {
 
 #[test]
 fn composite_run_stops_on_nonzero_exit_and_can_continue() {
-    let steps = json!([{"tool": "doctor"}, {"tool": "doctor"}]);
+    let steps = json!([{"tool": "clean"}, {"tool": "clean"}]);
     let stopped = super::handle_tool_call(
         Path::new("/usr/bin/false"),
         &json!({"name": "composite_run", "arguments": {"steps": steps}}),
@@ -580,7 +580,7 @@ fn parallel_run_reports_valid_steps_in_input_order() {
         Path::new("/bin/echo"),
         &json!({"name": "parallel_run", "arguments": {
             "repo": "/global",
-            "steps": [{"tool": "doctor"}, {"tool": "verify_ut"}]
+            "steps": [{"tool": "validate"}, {"tool": "verify_ut"}]
         }}),
     )
     .unwrap();
@@ -749,7 +749,7 @@ fn karate_reset_keeps_applied_reset_separate_from_readiness() {
 #[test]
 fn workflow_failure_reaches_outer_result_and_collects_logs() {
     for tool in ["composite_run", "parallel_run"] {
-        let params = json!({"name": tool, "arguments": {"steps": [{"tool": "doctor"}]}});
+        let params = json!({"name": tool, "arguments": {"steps": [{"tool": "validate"}]}});
         let result = super::handle_tool_call(Path::new("/usr/bin/false"), &params).unwrap();
         assert_eq!(result.exit_code, 1);
         let response = super::standard_tool_result(&result, &params);
@@ -1874,4 +1874,200 @@ fn pr_diagram_is_preview_only_and_returns_untrusted_markdown() {
         &json!({"tool":"verify_changes_preview", "arguments":{"diagram":true}}));
     assert_eq!(step["diagram"], payload);
     assert_eq!(step["output"], "Preview scope");
+}
+
+/// A minimal supported Maven repository on the native doctor path: git root,
+/// root pom.xml, no .makevn state and no explicit configuration.
+fn native_doctor_repo(name: &str) -> std::path::PathBuf {
+    let stamp = format!("makevn-native-{}-{}", name, process::id());
+    let path = std::env::temp_dir().join(stamp);
+    fs::create_dir_all(&path).expect("repo");
+    fs::create_dir_all(path.join(".git")).expect("git root");
+    fs::write(path.join("pom.xml"), "<project/>\n").expect("pom");
+    path
+}
+
+/// A supported repository whose makevn state is initialized for the running
+/// build, so doctor's suggested next step is empty and answers may apply.
+fn initialized_doctor_repo(name: &str) -> std::path::PathBuf {
+    let repo = native_doctor_repo(name);
+    fs::create_dir_all(repo.join(".makevn")).expect("state dir");
+    fs::write(
+        repo.join(".makevn/manifest"),
+        format!("makevn_version={}\n", crate::doctor_core::MAKEVN_VERSION),
+    )
+    .expect("manifest");
+    fs::write(repo.join(".makevn/profile.env"), "").expect("profile");
+    fs::write(repo.join(".makevn/state.json"), "{}").expect("state");
+    fs::write(repo.join(".makevn/config"), "").expect("config");
+    repo
+}
+
+#[test]
+fn native_doctor_reports_unsupported_repositories_without_questions() {
+    let dir = std::env::temp_dir().join(format!("makevn-native-empty-{}", process::id()));
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    let result = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor", "arguments": {"repo": dir.to_str().unwrap()}}),
+    )
+    .unwrap();
+    assert_eq!(result.exit_code, 0);
+    let snapshot: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(
+        snapshot["repository_analysis"]["repository_support_status"],
+        "unsupported"
+    );
+    assert_eq!(snapshot["interactive_setup"]["required"], false);
+    assert_eq!(snapshot["interactive_setup"]["questions"], json!([]));
+    assert_eq!(snapshot["suggested_next_step"]["next"], "");
+    assert_eq!(
+        result.next_suggestion.as_deref(),
+        Some("No Maven project was detected; do not run init or verification.")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_doctor_requires_the_git_repository_root() {
+    let repo = native_doctor_repo("git-root");
+    let nested = repo.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let error = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor", "arguments": {"repo": nested.to_str().unwrap()}}),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error.contains("must be run from the Git repository root"),
+        "{error}"
+    );
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_pending_diagnosis_offers_questions_and_token() {
+    let repo = native_doctor_repo("pending");
+    let result = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor", "arguments": {"repo": repo.to_str().unwrap()}}),
+    )
+    .unwrap();
+    assert_eq!(result.exit_code, 0);
+    let snapshot: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let analysis = &snapshot["repository_analysis"];
+    assert_eq!(analysis["repository_support_status"], "supported");
+    assert_eq!(analysis["current_makevn_status"], "not initialized");
+    let setup = &snapshot["interactive_setup"];
+    assert_eq!(setup["required"], true);
+    assert_eq!(setup["status"], "pending");
+    assert_eq!(setup["available"], true);
+    let questions = setup["questions"].as_array().unwrap();
+    assert!(
+        questions.iter().any(|q| q["id"] == "app_health_url"),
+        "{questions:?}"
+    );
+    assert!(setup["setupToken"]
+        .as_str()
+        .is_some_and(|token| !token.is_empty()));
+    assert_eq!(snapshot["suggested_next_step"]["next"], "makevn init");
+    assert!(result
+        .next_suggestion
+        .as_deref()
+        .is_some_and(|s| s.contains("pending configuration questions")));
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_configure_rejects_stale_tokens_without_writes() {
+    let repo = initialized_doctor_repo("stale");
+    fs::write(
+        repo.join(".makevn/config"),
+        "MAKEVN_APP_HEALTH_URL='http://localhost:8080/actuator/health'\n",
+    )
+    .unwrap();
+    let result = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor_configure", "arguments": {
+            "repo": repo.to_str().unwrap(), "setupToken": "obsolete",
+            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}}}),
+    )
+    .unwrap();
+    // The stale rejection keeps the tool call shaped like a doctor result and
+    // reserves exit status 3 for stale or concurrently changed setup.
+    assert_eq!(result.exit_code, 3);
+    assert_eq!(
+        result.doctor_snapshot.as_ref().unwrap()["errorCode"],
+        crate::mcp_doctor::STALE_SETUP_TOKEN
+    );
+    // The response surfaces the stale error and requests a fresh doctor call.
+    let response = super::standard_tool_result(
+        &result,
+        &json!({"name": "doctor_configure", "arguments": {"repo": repo.to_str().unwrap()}}),
+    );
+    assert_eq!(response["isError"], true);
+    let structured = &response["structuredContent"];
+    assert_eq!(
+        structured["errorCode"],
+        crate::mcp_doctor::STALE_SETUP_TOKEN
+    );
+    assert!(structured["interactive_setup"]["setupToken"].is_null());
+    assert!(
+        structured["suggested_next_step"]["arguments"]["repo"]
+            .as_str()
+            .is_some_and(|repo| repo.contains("makevn-native-stale-")),
+        "{structured}"
+    );
+    // The rejected answers leave the configuration byte-identical.
+    assert_eq!(
+        fs::read_to_string(repo.join(".makevn/config")).unwrap(),
+        "MAKEVN_APP_HEALTH_URL='http://localhost:8080/actuator/health'\n"
+    );
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_configure_saves_answers_and_refreshes_the_diagnosis() {
+    let repo = initialized_doctor_repo("apply");
+    let doctor = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor", "arguments": {"repo": repo.to_str().unwrap()}}),
+    )
+    .unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&doctor.output).unwrap();
+    let token = snapshot["interactive_setup"]["setupToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let configure = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor_configure", "arguments": {
+            "repo": repo.to_str().unwrap(), "setupToken": token,
+            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}}}),
+    )
+    .unwrap();
+    assert_eq!(configure.exit_code, 0);
+    let updated: serde_json::Value = serde_json::from_str(&configure.output).unwrap();
+    assert!(updated.get("errorCode").is_none(), "{updated}");
+    let config = fs::read_to_string(repo.join(".makevn/config")).unwrap();
+    assert!(
+        config.contains("MAKEVN_APP_HEALTH_URL=http://localhost:8081/actuator/health"),
+        "{config}"
+    );
+    let refreshed = updated["interactive_setup"]["setupToken"].as_str().unwrap();
+    assert_ne!(refreshed, token);
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_configure_rejects_empty_answers_up_front() {
+    let error = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor_configure", "arguments": {
+            "repo": "/tmp", "setupToken": "current", "answers": {}}}),
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("answers must not be empty"), "{error}");
 }
