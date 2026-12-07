@@ -422,6 +422,46 @@ impl Drop for LockGuard {
 /// replacement is published; any concurrent change aborts with `Stale` and
 /// leaves the original untouched. Unrelated assignments and comments are
 /// preserved verbatim; updated values are appended in shlex.quote form.
+/// Publish raw bytes atomically under the path's lock, verifying `expect`
+/// against the current on-disk content first. Mirrors `publish_config`
+/// minus the assignment parsing, for non-config files like the Compose
+/// environment file.
+pub(crate) fn publish_env_bytes(
+    path: &Path,
+    content: &[u8],
+    expect: Option<&[u8]>,
+) -> Result<(), ConfigError> {
+    let _lock = hold_exclusive_lock(path).map_err(ConfigError::Invalid)?;
+    let original = if path.is_file() {
+        fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?
+    } else {
+        Vec::new()
+    };
+    if Some(original.as_slice()).as_ref() != expect.as_ref() {
+        return Err(ConfigError::Stale);
+    }
+    let mode = if path.is_file() {
+        fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode())
+            .map_err(|error| ConfigError::Invalid(error.to_string()))?
+    } else {
+        0o600
+    };
+    let mut staged = staged_file(path)?;
+    write_staged(&mut staged, content, mode).map_err(ConfigError::Invalid)?;
+    let current = if path.is_file() {
+        fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?
+    } else {
+        Vec::new()
+    };
+    if current != original {
+        return Err(ConfigError::Stale);
+    }
+    fs::rename(staged.path(), path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    staged.mark_published();
+    Ok(())
+}
+
 pub(crate) fn update_settings(
     path: &Path,
     updates: &[(&str, String)],
