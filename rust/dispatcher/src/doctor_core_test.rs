@@ -22,6 +22,22 @@ fn write_app_config(repo: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 #[test]
+fn detects_one_nested_maven_project_and_rejects_ambiguity() {
+    let repo = temp_repo("nested-maven");
+    let app = repo.join("services/app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("pom.xml"), "<project/>").unwrap();
+    assert_eq!(super::detect_maven_base_path(&repo).unwrap(), Some(app));
+
+    let other = repo.join("tools");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("pom.xml"), "<project/>").unwrap();
+    let error = super::detect_maven_base_path(&repo).unwrap_err();
+    assert!(error.contains("2 found: services/app, tools"), "{error}");
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn properties_and_yaml_ports_follow_the_legacy_order() {
     let repo = temp_repo("ports");
     write_app_config(

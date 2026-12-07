@@ -15,7 +15,10 @@ use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(crate) const MAKEVN_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const MAKEVN_VERSION: &str = match option_env!("MAKEVN_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// The consumed snapshot fields, collected natively.
 pub(crate) struct DoctorDiagnosis {
@@ -547,7 +550,7 @@ impl DoctorDiagnosis {
         let questions = DiagnosisQuestions::derive(repo_root, &base, &config, supported);
         let init = InitializationRecommendation::derive(init_status.clone(), supported);
         let compose = ComposeVerdict::derive(repo_root, &config);
-        let required = supported && setup_verdict(&compose, &questions, &init);
+        let required = supported && setup_verdict(&compose, &questions);
         Ok(DoctorDiagnosis {
             repo_root: repo_root.to_path_buf(),
             supported,
@@ -574,7 +577,7 @@ impl DoctorDiagnosis {
             karate_profiles_status: questions.karate_status,
             karate_profiles_value: questions.karate_value,
             app_health_url: config_value(&config, "MAKEVN_APP_HEALTH_URL"),
-            app_runnable: false,
+            app_runnable: questions.app_runnable,
         })
     }
 
@@ -721,15 +724,19 @@ impl PendingEvidence {
     ) -> PendingEvidence {
         let profile_evidence = karate_profile_evidence(repo_root);
         let configured = config_value(config, "MAKEVN_KARATE_APP_PROFILES");
-        let AppConfigured { unset, .. } =
-            karate_config_state(configured.clone(), &profile_evidence.status);
+        let profiles = supported
+            && environment_allows_profiles()
+            && profile_choice_pending(&configured, &profile_evidence.status);
         let runnable = supported && app_runnable_signal(repo_root, base);
-        let state = profile_state(supported, unset, &profile_evidence.status);
         PendingEvidence {
-            profiles: state.pending,
-            status: state.status,
+            profiles,
+            status: profile_evidence.status.clone(),
             candidates: profile_evidence.candidates,
-            configured,
+            configured: if configured.is_empty() || configured == "@auto" {
+                profile_evidence.profiles_value
+            } else {
+                configured
+            },
             health: health_pending(config, base, supported, runnable, &profile_evidence.status),
             containers: containers_pending(config, base, supported),
             runnable,
@@ -737,34 +744,11 @@ impl PendingEvidence {
     }
 }
 
-struct AppConfigured {
-    unset: bool,
-    karate_status: String,
-}
-
-fn karate_config_state(configured: String, detected: &str) -> AppConfigured {
-    if configured.is_empty() {
-        AppConfigured {
-            unset: true,
-            karate_status: String::from(detected),
-        }
-    } else {
-        AppConfigured {
-            unset: false,
-            karate_status: String::from("resolved"),
-        }
-    }
-}
-
-struct ProfileState {
-    status: String,
-    pending: bool,
-}
-
-fn profile_state(supported: bool, unset: bool, status: &str) -> ProfileState {
-    ProfileState {
-        status: String::from(status),
-        pending: supported && unset && environment_allows_profiles() && status == "ambiguous",
+fn profile_choice_pending(configured: &str, status: &str) -> bool {
+    match status {
+        "resolved" => configured.is_empty(),
+        "ambiguous" => configured.is_empty() || configured == "@auto",
+        _ => false,
     }
 }
 
@@ -800,28 +784,23 @@ fn health_pending(
 ) -> bool {
     supported
         && unset_setting(config, "MAKEVN_APP_HEALTH_URL")
-        && (has_http_server(base, false) || (runnable && karate_status != "ambiguous"))
+        && (has_http_server(base, false) || (runnable && karate_status == "resolved"))
 }
 
 fn containers_pending(config: &[Assignment], base: &Path, supported: bool) -> bool {
     supported
-        && unset_setting(config, "MAKEVN_LOCAL_CONTAINERS")
+        && !config.iter().any(|entry| entry.key == "MAKEVN_LOCAL_CONTAINERS")
         && !env_exported("LOCAL_CONTAINERS")
         && testcontainers_signal(base)
 }
 
 /// Whether setup is pending: any unresolved compose choice, pending question
-/// or initialization recommendation, for a supported repository.
-fn setup_verdict(
-    compose: &ComposeVerdict,
-    questions: &DiagnosisQuestions,
-    init: &InitializationRecommendation,
-) -> bool {
+/// for a supported repository.
+fn setup_verdict(compose: &ComposeVerdict, questions: &DiagnosisQuestions) -> bool {
     compose.ambiguous
         || questions.health_pending
         || questions.profiles_pending
         || questions.local_containers_pending
-        || init.pending
 }
 
 /// The runnable-application signals of makevn_detect_app_runnable.
@@ -865,7 +844,6 @@ fn has_main_class(source: &Path) -> bool {
 struct InitializationRecommendation {
     next: String,
     note: String,
-    pending: bool,
 }
 
 impl InitializationRecommendation {
@@ -877,7 +855,6 @@ impl InitializationRecommendation {
             String::from("no automatic recommendation: Maven repository signals were not detected")
         };
         InitializationRecommendation {
-            pending: !next.is_empty(),
             next,
             note,
         }
@@ -961,11 +938,11 @@ pub(crate) fn native_doctor_configure(
     repo_root: &Path,
     token: &str,
     answers: &Map<String, Value>,
-) -> Result<Value, String> {
+) -> Result<(Value, i32), String> {
     let mut diagnosis = DoctorDiagnosis::collect(repo_root)?;
     let (_, _available) = diagnosis.interactive_setup();
     let snapshot = SetupSnapshot::collect(repo_root, diagnosis.questions.clone());
-    crate::doctor_setup::apply_answers(
+    let outcome = crate::doctor_setup::apply_answers(
         &snapshot,
         if diagnosis.supported {
             "supported"
@@ -975,20 +952,18 @@ pub(crate) fn native_doctor_configure(
         &diagnosis.suggested_next,
         token,
         answers,
-    )
-    .map_err(|error| {
-        if error.is_stale() {
-            format!(
-                "{}: {}",
-                crate::mcp_doctor::STALE_SETUP_TOKEN,
-                error.message()
-            )
-        } else {
-            error.message().to_string()
+    );
+    let mut updated = native_doctor_snapshot(repo_root)?;
+    match outcome {
+        Ok(_) => Ok((updated, 0)),
+        Err(error) => {
+            updated["message"] = json!(error.message());
+            if error.is_stale() {
+                updated["errorCode"] = json!(crate::mcp_doctor::STALE_SETUP_TOKEN);
+            }
+            Ok((updated, 2))
         }
-    })?;
-    // The fresh diagnosis reflects the just-saved answers.
-    native_doctor_snapshot(repo_root)
+    }
 }
 
 #[cfg(test)]

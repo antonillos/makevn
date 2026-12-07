@@ -1024,7 +1024,9 @@ pub(crate) fn handle_tool_call(makevn_bin: &Path, params: &Value) -> Result<Tool
         });
     }
 
-    if matches!(tool_name, "doctor" | "doctor_configure") {
+    if matches!(tool_name, "doctor" | "doctor_configure")
+        && !doctor_needs_legacy_backend(&args)
+    {
         return handle_native_doctor(tool_name, &args);
     }
 
@@ -1132,56 +1134,113 @@ fn handle_native_doctor(
         .ok_or_else(|| String::from("doctor requires a repository path"))?;
     let repo_root = resolve_doctor_repo_root(repo)?;
     let start = Instant::now();
-    let outcome = if tool_name == "doctor_configure" {
+    let (snapshot, exit_code) = if tool_name == "doctor_configure" {
         crate::mcp_doctor::validate_arguments(&Value::Object(args.clone()))?;
         let token = args["setupToken"].as_str().unwrap_or_default();
         let answers = args["answers"].as_object().cloned().unwrap_or_default();
-        crate::doctor_core::native_doctor_configure(&repo_root, token, &answers)
+        crate::doctor_core::native_doctor_configure(&repo_root, token, &answers)?
     } else {
-        crate::doctor_core::native_doctor_snapshot(&repo_root)
+        (crate::doctor_core::native_doctor_snapshot(&repo_root)?, 0)
     };
-    let duration_ms = start.elapsed().as_millis();
-    // The setup helper reserves exit status 3 for stale or concurrently
-    // changed setup; the rejection is still shaped like a doctor snapshot.
-    // Any other failure propagates as a tool error.
-    match outcome {
-        Ok(snapshot) => finish_native_doctor(snapshot, duration_ms, 0),
-        Err(error) if error.starts_with(crate::mcp_doctor::STALE_SETUP_TOKEN) => {
-            let snapshot = stale_snapshot_error(&error, &repo_root);
-            finish_native_doctor(snapshot, duration_ms, 3)
-        }
-        Err(error) => Err(error),
-    }
+    finish_native_doctor(snapshot, start.elapsed().as_millis(), exit_code)
 }
 
-/// Build a doctor snapshot carrying a failure errorCode, mirroring the
-/// legacy STALE_SETUP_TOKEN metadata file shape.
-fn stale_snapshot_error(error: &str, repo_root: &Path) -> Value {
-    let mut payload = Map::new();
-    payload.insert(
-        String::from("errorCode"),
-        Value::String(String::from(crate::mcp_doctor::STALE_SETUP_TOKEN)),
+// Keep diagnosis and configuration on the same backend so setup tokens
+// include the same questions when diagnosis still needs legacy capabilities.
+fn doctor_needs_legacy_backend(args: &Map<String, Value>) -> bool {
+    if std::env::var_os("MAKEVN_JDK_CANDIDATE_BASES").is_some() || executable_on_path("mvnd") {
+        return true;
+    }
+    let Some(repo) = args.get("repo").and_then(Value::as_str) else {
+        return true;
+    };
+    let repo = Path::new(repo);
+    let Ok(Some(base)) = crate::doctor_core::detect_maven_base_path(repo) else {
+        return false;
+    };
+    has_toolchain_pin(repo) || has_toolchain_pin(&base) || needs_compose_backend(repo)
+}
+
+fn needs_compose_backend(repo: &Path) -> bool {
+    (executable_on_path("docker") || executable_on_path("docker-compose"))
+        && has_compose_inputs(repo)
+}
+
+fn has_compose_inputs(repo: &Path) -> bool {
+    use crate::doctor_detection::{find_compose_files, ComposeKind};
+
+    [ComposeKind::Boot, ComposeKind::E2e]
+        .into_iter()
+        .any(|kind| !find_compose_files(repo, kind).is_empty())
+        || has_configured_compose(repo)
+}
+
+fn has_configured_compose(repo: &Path) -> bool {
+    let path = repo.join(".makevn/config");
+    crate::doctor_config::read_assignments(&path, "config")
+        .ok()
+        .flatten()
+        .is_some_and(|settings| {
+            settings.iter().any(|entry| {
+                matches!(entry.key.as_str(), "MAKEVN_COMPOSE_FILE" | "MAKEVN_E2E_COMPOSE_FILE")
+                    && !entry.value.is_empty()
+                    && entry.value != "none"
+            })
+        })
+}
+
+fn executable_on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            dir.join(name).metadata().is_ok_and(|entry| {
+                entry.is_file() && entry.permissions().mode() & 0o111 != 0
+            })
+        })
+    })
+}
+
+fn has_toolchain_pin(base: &Path) -> bool {
+    [".java-version", ".tool-versions", ".sdkmanrc"]
+        .iter()
+        .any(|file| base.join(file).is_file())
+        || std::fs::read_to_string(base.join("pom.xml")).is_ok_and(|pom| {
+            ["<requireJavaVersion", "<java.version", "<maven.compiler."]
+                .iter()
+                .any(|marker| pom.contains(marker))
+        })
+}
+
+fn render_native_doctor(snapshot: &Value) -> String {
+    let recommendation = match snapshot["suggested_next_step"]["next"].as_str() {
+        Some("makevn init") => "makevn_init (force: false)",
+        Some("makevn init --force") => "makevn_init (force: true)",
+        _ => "none (already up to date)",
+    };
+    let support = snapshot["repository_analysis"]["repository_support_status"]
+        .as_str()
+        .unwrap_or_default();
+    let mut output = format!(
+        "Repository support status: {support}\nInit recommendation: {recommendation}"
     );
-    payload.insert(String::from("message"), Value::String(error.to_string()));
-    payload.insert(String::from("version"), json!(1));
-    payload.insert(
-        String::from("repository_analysis"),
-        json!({
-            "repository_support_status": "supported",
-            "repo_root": repo_root.to_string_lossy(),
-        }),
-    );
-    payload.insert(
-        String::from("interactive_setup"),
-        json!({"required": false, "status": "pending", "blockers": "",
-               "command": "makevn doctor", "requires_tty": false,
-               "questions": [], "setupToken": null, "available": true}),
-    );
-    payload.insert(
-        String::from("suggested_next_step"),
-        json!({"next": "makevn doctor", "optional": "", "note": ""}),
-    );
-    Value::Object(payload)
+    append_native_doctor_questions(&mut output, &snapshot["interactive_setup"]);
+    if let Some(message) = snapshot["message"].as_str() {
+        output.push('\n');
+        output.push_str(message);
+    }
+    output
+}
+
+fn append_native_doctor_questions(output: &mut String, setup: &Value) {
+    let Some(questions) = setup["questions"].as_array().filter(|items| !items.is_empty()) else {
+        return;
+    };
+    output.push_str("\nSetup status: pending (stdin_not_tty)\ninteractive setup required:");
+    for prompt in questions.iter().filter_map(|question| question["prompt"].as_str()) {
+        output.push_str("\n- ");
+        output.push_str(prompt);
+    }
 }
 
 /// Assemble the standard ToolCallResult for a produced doctor snapshot.
@@ -1192,7 +1251,7 @@ fn finish_native_doctor(
 ) -> Result<ToolCallResult, String> {
     let next_suggestion = doctor_next_suggestion(&snapshot).map(str::to_owned);
     Ok(ToolCallResult {
-        output: snapshot.to_string(),
+        output: render_native_doctor(&snapshot),
         exit_code,
         duration_ms,
         doctor_snapshot: Some(snapshot),
@@ -1386,13 +1445,7 @@ fn execute_single_step(
         .filter(|s| !s.is_empty())
         .or(global_repo);
     if matches!(step_tool, "doctor" | "init") {
-        if let Some(repo) = repo {
-            step_args.insert("repo".into(), json!(repo));
-        }
-        return handle_tool_call(
-            makevn_bin,
-            &json!({"name": step_tool, "arguments": step_args}),
-        );
+        return execute_doctor_step(makevn_bin, step_tool, repo, &step_args);
     }
     let cmd_args = workflow_step_command(spec, repo, &step_args)?;
     let start = Instant::now();
@@ -1409,6 +1462,19 @@ fn execute_single_step(
         next_suggestion,
         test_failures: read_test_failures(test_failures.as_ref(), exit_code),
     })
+}
+
+fn execute_doctor_step(
+    makevn_bin: &Path,
+    tool: &str,
+    repo: Option<&str>,
+    args: &Map<String, Value>,
+) -> Result<ToolCallResult, String> {
+    let mut args = args.clone();
+    if let Some(repo) = repo {
+        args.insert("repo".into(), json!(repo));
+    }
+    handle_tool_call(makevn_bin, &json!({"name": tool, "arguments": args}))
 }
 
 fn workflow_step_command(

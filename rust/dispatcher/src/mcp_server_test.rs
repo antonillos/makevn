@@ -2340,16 +2340,32 @@ fn initialized_doctor_repo(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn doctor_compose_routing_detects_discovered_and_configured_files() {
+    let repo = initialized_doctor_repo("compose-routing");
+    let config = repo.join(".makevn/config");
+    fs::write(&config, "MAKEVN_COMPOSE_FILE=none\n").unwrap();
+    assert!(!super::has_compose_inputs(&repo));
+
+    fs::write(&config, "MAKEVN_E2E_COMPOSE_FILE=custom.yml\n").unwrap();
+    assert!(super::has_compose_inputs(&repo));
+
+    fs::write(&config, "").unwrap();
+    fs::write(repo.join("docker-compose.yml"), "services: {}\n").unwrap();
+    assert!(super::has_compose_inputs(&repo));
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+fn call_native_doctor(tool: &str, args: serde_json::Value) -> Result<super::ToolCallResult, String> {
+    super::handle_native_doctor(tool, args.as_object().unwrap())
+}
+
+#[test]
 fn native_doctor_reports_unsupported_repositories_without_questions() {
     let dir = std::env::temp_dir().join(format!("makevn-native-empty-{}", process::id()));
     fs::create_dir_all(dir.join(".git")).unwrap();
-    let result = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor", "arguments": {"repo": dir.to_str().unwrap()}}),
-    )
-    .unwrap();
+    let result = call_native_doctor("doctor", json!({"repo": dir.to_str().unwrap()})).unwrap();
     assert_eq!(result.exit_code, 0);
-    let snapshot: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let snapshot = result.doctor_snapshot.unwrap();
     assert_eq!(
         snapshot["repository_analysis"]["repository_support_status"],
         "unsupported"
@@ -2369,12 +2385,9 @@ fn native_doctor_requires_the_git_repository_root() {
     let repo = native_doctor_repo("git-root");
     let nested = repo.join("nested");
     fs::create_dir_all(&nested).unwrap();
-    let error = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor", "arguments": {"repo": nested.to_str().unwrap()}}),
-    )
-    .err()
-    .unwrap();
+    let error = call_native_doctor("doctor", json!({"repo": nested.to_str().unwrap()}))
+        .err()
+        .unwrap();
     assert!(
         error.contains("must be run from the Git repository root"),
         "{error}"
@@ -2386,13 +2399,9 @@ fn native_doctor_requires_the_git_repository_root() {
 fn native_doctor_pending_diagnosis_offers_questions_and_token() {
     let _guard = env_sensitive_lock().lock().unwrap();
     let repo = native_doctor_repo("pending");
-    let result = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor", "arguments": {"repo": repo.to_str().unwrap()}}),
-    )
-    .unwrap();
+    let result = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
     assert_eq!(result.exit_code, 0);
-    let snapshot: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let snapshot = result.doctor_snapshot.unwrap();
     let analysis = &snapshot["repository_analysis"];
     assert_eq!(analysis["repository_support_status"], "supported");
     assert_eq!(analysis["current_makevn_status"], "not initialized");
@@ -2424,16 +2433,15 @@ fn native_doctor_configure_rejects_stale_tokens_without_writes() {
         "MAKEVN_APP_HEALTH_URL='http://localhost:8080/actuator/health'\n",
     )
     .unwrap();
-    let result = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor_configure", "arguments": {
+    let result = call_native_doctor(
+        "doctor_configure",
+        json!({
             "repo": repo.to_str().unwrap(), "setupToken": "obsolete",
-            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}}}),
+            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}
+        }),
     )
     .unwrap();
-    // The stale rejection keeps the tool call shaped like a doctor result and
-    // reserves exit status 3 for stale or concurrently changed setup.
-    assert_eq!(result.exit_code, 3);
+    assert_eq!(result.exit_code, 2);
     assert_eq!(
         result.doctor_snapshot.as_ref().unwrap()["errorCode"],
         crate::mcp_doctor::STALE_SETUP_TOKEN
@@ -2468,25 +2476,22 @@ fn native_doctor_configure_rejects_stale_tokens_without_writes() {
 fn native_doctor_configure_saves_answers_and_refreshes_the_diagnosis() {
     let _guard = env_sensitive_lock().lock().unwrap();
     let repo = initialized_doctor_repo("apply");
-    let doctor = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor", "arguments": {"repo": repo.to_str().unwrap()}}),
-    )
-    .unwrap();
-    let snapshot: serde_json::Value = serde_json::from_str(&doctor.output).unwrap();
+    let doctor = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    let snapshot = doctor.doctor_snapshot.unwrap();
     let token = snapshot["interactive_setup"]["setupToken"]
         .as_str()
         .unwrap()
         .to_owned();
-    let configure = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor_configure", "arguments": {
+    let configure = call_native_doctor(
+        "doctor_configure",
+        json!({
             "repo": repo.to_str().unwrap(), "setupToken": token,
-            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}}}),
+            "answers": {"app_health_url": "http://localhost:8081/actuator/health"}
+        }),
     )
     .unwrap();
     assert_eq!(configure.exit_code, 0);
-    let updated: serde_json::Value = serde_json::from_str(&configure.output).unwrap();
+    let updated = configure.doctor_snapshot.unwrap();
     assert!(updated.get("errorCode").is_none(), "{updated}");
     let config = fs::read_to_string(repo.join(".makevn/config")).unwrap();
     assert!(
@@ -2500,10 +2505,11 @@ fn native_doctor_configure_saves_answers_and_refreshes_the_diagnosis() {
 
 #[test]
 fn native_doctor_configure_rejects_empty_answers_up_front() {
-    let error = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor_configure", "arguments": {
-            "repo": "/tmp", "setupToken": "current", "answers": {}}}),
+    let error = call_native_doctor(
+        "doctor_configure",
+        json!({
+            "repo": "/tmp", "setupToken": "current", "answers": {}
+        }),
     )
     .err()
     .unwrap();
@@ -2533,12 +2539,8 @@ fn native_doctor_pending_questions_match_the_smoke_contract() {
         )
         .unwrap();
     }
-    let result = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor", "arguments": {"repo": repo.to_str().unwrap()}}),
-    )
-    .unwrap();
-    let snapshot: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let result = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    let snapshot = result.doctor_snapshot.unwrap();
     let questions: Vec<String> = snapshot["interactive_setup"]["questions"]
         .as_array()
         .unwrap()
@@ -2584,14 +2586,11 @@ fn native_doctor_env_overrides_suppress_their_questions() {
     // Exported but empty variables decide the answer instead of a question.
     std::env::set_var("SPRING_PROFILES_ACTIVE", "");
     std::env::set_var("LOCAL_CONTAINERS", "");
-    let result = super::handle_tool_call(
-        Path::new("unused"),
-        &json!({"name": "doctor", "arguments": {"repo": repo.to_str().unwrap()}}),
-    );
+    let result = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()}));
     std::env::remove_var("SPRING_PROFILES_ACTIVE");
     std::env::remove_var("LOCAL_CONTAINERS");
     let result = result.unwrap();
-    let snapshot: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let snapshot = result.doctor_snapshot.unwrap();
     let ids: Vec<String> = snapshot["interactive_setup"]["questions"]
         .as_array()
         .unwrap()
