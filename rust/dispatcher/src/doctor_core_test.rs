@@ -98,6 +98,48 @@ fn suggested_health_url_combines_port_and_context() {
 }
 
 #[test]
+fn nested_context_and_config_priority_preserve_the_health_url() {
+    let repo = temp_repo("health-precedence");
+    write_app_config(&repo, "application-team.yml", "server:\n  port: 7171\n");
+    write_app_config(&repo, "application.yml", "server:\n  port: 7070\n");
+    write_app_config(&repo, "application-local.yml", "server:\n  port: 8181\n");
+    write_app_config(
+        &repo,
+        "application-standalone.yml",
+        "server: # standalone\n  port: 9191\n  servlet:\n    # readiness context\n    context-path: '/api'\nmanagement.endpoints.web.base-path: /ops\n",
+    );
+    let names: Vec<_> = super::app_config_files(&repo)
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["application-standalone.yml", "application-local.yml", "application.yml", "application-team.yml"]
+    );
+    let endpoint = detected_health_path(&repo).unwrap();
+    assert_eq!(health_url(&repo, &endpoint), "http://localhost:9191/api/ops/health");
+    assert_eq!(super::yaml_context_path("framework:\n  server:\n    context-path: /nested", true).as_deref(), Some("/nested"));
+    assert_eq!(super::yaml_context_path("server:\n  port: 8080\nunrelated:\n  context-path: /wrong", false), None);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn detected_endpoint_requires_confirmation_without_a_server_dependency() {
+    let repo = temp_repo("detected-endpoint");
+    fs::write(repo.join("pom.xml"), "<project/>").unwrap();
+    write_app_config(
+        &repo,
+        "application.properties",
+        "management.endpoints.web.base-path=/ops\n",
+    );
+    let snapshot = super::native_doctor_snapshot(&repo).unwrap();
+    let questions = snapshot["interactive_setup"]["questions"].as_array().unwrap();
+    let health = questions.iter().find(|question| question["id"] == "app_health_url").unwrap();
+    assert_eq!(health["suggestedValue"], "http://localhost:8080/ops/health");
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn management_health_settings_detect_an_endpoint_without_actuator_dependency() {
     let repo = temp_repo("management-health");
     for content in [
@@ -142,8 +184,8 @@ fn app_http_and_testcontainer_signals_read_the_pom() {
          </dependency></dependencies></project>",
     )
     .unwrap();
-    assert!(health_pending("", &repo, true, false, "missing"));
-    assert!(!health_pending("", &repo, false, false, "missing"));
+    assert!(health_pending("", &repo, false, true, false, "missing"));
+    assert!(!health_pending("", &repo, false, false, false, "missing"));
 
     let assignments = [Assignment {
         key: "MAKEVN_APP_HEALTH_URL".to_owned(),
@@ -152,7 +194,7 @@ fn app_http_and_testcontainer_signals_read_the_pom() {
     let exported = "http://localhost:9000/exported";
     let resolved = effective_health_url(&assignments, Some(exported));
     assert_eq!(resolved, exported);
-    assert!(!health_pending(&resolved, &repo, true, false, "missing"));
+    assert!(!health_pending(&resolved, &repo, false, true, false, "missing"));
     assert_eq!(effective_health_url(&assignments, Some("")), assignments[0].value);
     assert!(!testcontainers_signal(&repo));
     assert!(main_class_spans_beans(&repo));

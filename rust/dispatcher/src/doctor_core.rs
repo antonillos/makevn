@@ -336,7 +336,7 @@ impl ServerContext {
 
     fn consume(&mut self, line: &str) -> Option<String> {
         let trimmed = line.trim();
-        if trimmed == "server:" && !line.starts_with(' ') {
+        if is_yaml_server_block(line, false) {
             self.active = true;
             self.indent = indentation(line);
             return None;
@@ -362,14 +362,52 @@ fn indentation(line: &str) -> usize {
 }
 
 fn detect_context_path(base: &Path) -> Option<String> {
-    app_config_files(base)
+    let configs: Vec<_> = app_config_files(base)
         .iter()
-        .find_map(|path| context_path_from_file(path))
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .collect();
+    configs
+        .iter()
+        .find_map(|text| text.lines().find_map(context_path_from_line))
+        .or_else(|| {
+            [false, true].into_iter().find_map(|nested| {
+                configs.iter().find_map(|text| yaml_context_path(text, nested))
+            })
+        })
 }
 
-fn context_path_from_file(path: &PathBuf) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    text.lines().find_map(context_path_from_line)
+fn yaml_context_path(text: &str, nested: bool) -> Option<String> {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let indent = indentation(line);
+        if is_yaml_server_block(line, nested) {
+            let path = lines
+                .clone()
+                .filter(|line| is_yaml_content(line))
+                .take_while(|line| indentation(line) > indent)
+                .find_map(yaml_context_value);
+            if path.is_some() {
+                return path;
+            }
+        }
+    }
+    None
+}
+
+fn is_yaml_server_block(line: &str, nested: bool) -> bool {
+    line.split('#').next().is_some_and(|key| key.trim() == "server:")
+        && (indentation(line) > 0) == nested
+}
+
+fn is_yaml_content(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with('#')
+}
+
+fn yaml_context_value(line: &str) -> Option<String> {
+    let value = line.trim_start().strip_prefix("context-path:")?;
+    let value = value.split('#').next()?.trim().trim_matches(['\'', '"']);
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 fn context_path_from_line(line: &str) -> Option<String> {
@@ -400,7 +438,19 @@ fn app_config_files(base: &Path) -> Vec<PathBuf> {
             files.push(path);
         }
     }
+    files.sort_unstable_by(|a, b| {
+        config_priority(a).cmp(&config_priority(b)).then_with(|| a.cmp(b))
+    });
     files
+}
+
+fn config_priority(path: &Path) -> u8 {
+    match path.file_stem().and_then(|stem| stem.to_str()) {
+        Some("application-standalone") => 0,
+        Some("application-local") => 1,
+        Some("application") => 2,
+        _ => 3,
+    }
 }
 
 fn config_candidate(path: &Path) -> Option<PathBuf> {
@@ -734,6 +784,7 @@ impl DiagnosisQuestions {
             health_pending: health_pending(
                 &configured_url,
                 base,
+                health_path.is_some(),
                 supported,
                 evidence.runnable,
                 &evidence.status,
@@ -832,13 +883,14 @@ fn reported_health_url(configured: String, detected: Option<&str>, suggestion: &
 fn health_pending(
     configured_url: &str,
     base: &Path,
+    detected_endpoint: bool,
     supported: bool,
     runnable: bool,
     karate_status: &str,
 ) -> bool {
     supported
         && configured_url.is_empty()
-        && (has_http_server(base, false) || (runnable && karate_status == "resolved"))
+        && (detected_endpoint || has_http_server(base, false) || (runnable && karate_status == "resolved"))
 }
 
 fn containers_pending(config: &[Assignment], base: &Path, supported: bool) -> bool {
