@@ -261,3 +261,24 @@ fn command_shape(command: &str) -> bool {
 #[cfg(test)]
 #[path = "doctor_detection_test.rs"]
 mod tests;
+
+/// Whether an executable with that name is runnable along PATH.
+pub(crate) fn executable_on_path(name: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                dir.join(name)
+                    .metadata()
+                    .is_ok_and(|entry| entry.is_file() && entry.permissions().mode() & 0o111 != 0)
+            })
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = name;
+        false
+    }
+}
