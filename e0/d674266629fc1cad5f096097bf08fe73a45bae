@@ -1,0 +1,19 @@
+rust/dispatcher/src/doctor_setup_test.rs
+  s_79b2e5eddc9886::t_99ddc239eb1192 4-5,19-20,23-26,29-30,435-439,725-791
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e0d674266629fc1cad5f096097bf08fe73a45bae",
+  "prompts": {},
+  "sessions": {
+    "s_79b2e5eddc9886": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1683e-a31c-73d1-b159-07167c78148f",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
