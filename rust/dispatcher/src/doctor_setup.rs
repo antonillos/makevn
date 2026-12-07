@@ -339,25 +339,30 @@ fn hex_digest(digest: &[u8]) -> String {
 pub(crate) fn write_python_string(hash: &mut Sha256, value: &str) {
     hash.update(b"\"");
     for unit in value.encode_utf16() {
-        let unsigned = u32::from(unit);
-        match unsigned {
-            0x22 => hash.update(b"\\\""),
-            0x5c => hash.update(b"\\\\"),
-            0x0a => hash.update(b"\\n"),
-            0x0d => hash.update(b"\\r"),
-            0x09 => hash.update(b"\\t"),
-            0x00..=0x1f | 0x7f => {
-                hash.update(format!("\\u{unsigned:04x}").as_bytes());
-            }
-            0x20..=0x7e => {
-                hash.update([unsigned as u8]);
-            }
-            _ => {
-                hash.update(format!("\\u{unsigned:04x}").as_bytes());
-            }
-        }
+        write_python_unit(hash, u32::from(unit));
     }
     hash.update(b"\"");
+}
+
+/// Write one UTF-16 unit exactly as Python's ensure-ASCII JSON escapes it.
+fn write_python_unit(hash: &mut Sha256, unsigned: u32) {
+    match unsigned {
+        0x22 => hash.update(b"\\\""),
+        0x5c => hash.update(b"\\\\"),
+        0x0a => hash.update(b"\\n"),
+        0x0d => hash.update(b"\\r"),
+        0x09 => hash.update(b"\\t"),
+        _ => escaped_python_unit(hash, unsigned),
+    }
+}
+
+/// Control, DEL, surrogate, and non-ASCII units become \uXXXX escapes.
+fn escaped_python_unit(hash: &mut Sha256, unsigned: u32) {
+    if (0x20..=0x7e).contains(&unsigned) {
+        hash.update([unsigned as u8]);
+        return;
+    }
+    hash.update(format!("\\u{unsigned:04x}").as_bytes());
 }
 
 /// Serialize one question in the sort_keys order: id, options, prompt,
@@ -365,42 +370,48 @@ pub(crate) fn write_python_string(hash: &mut Sha256, value: &str) {
 fn write_python_object(hash: &mut Sha256, question: &Question) {
     hash.update(b"{");
     write_python_kv(hash, "id", |hash| write_python_string(hash, &question.id));
-    hash.update(b", ");
-    hash.update(b"\"options\": [");
-    for (index, option) in question.options.iter().enumerate() {
-        if index > 0 {
-            hash.update(b", ");
-        }
-        match option {
-            OptionValue::Boolean(flag) => {
-                if *flag {
-                    hash.update(b"true");
-                } else {
-                    hash.update(b"false");
-                }
-            }
-            OptionValue::Text(text) => write_python_string(hash, text),
-        }
-    }
-    hash.update(b"], ");
+    write_python_options(hash, &question.options);
     write_python_kv(hash, "prompt", |hash| {
         write_python_string(hash, &question.prompt)
     });
-    hash.update(b", ");
-    hash.update(b"\"suggestedValue\": ");
-    match &question.suggested {
-        Some(OptionValue::Boolean(flag)) => {
-            hash.update(if *flag { &b"true"[..] } else { &b"false"[..] });
-        }
-        Some(OptionValue::Text(text)) => write_python_string(hash, text),
-        None => hash.update(b"null"),
-    }
+    write_python_suggested(hash, question.suggested.as_ref());
     hash.update(b", ");
     let kind = question.kind.as_str().as_bytes();
     hash.update(b"\"type\": \"");
     hash.update(kind);
     hash.update(b"\"");
     hash.update(b"}");
+}
+
+/// Write the grouped options array with Python list separators.
+fn write_python_options(hash: &mut Sha256, options: &[OptionValue]) {
+    hash.update(b", \"options\": [");
+    for (index, option) in options.iter().enumerate() {
+        if index > 0 {
+            hash.update(b", ");
+        }
+        write_python_option_value(hash, option);
+    }
+    hash.update(b"], ");
+}
+
+/// Write one option: JSON booleans stay booleans, text is JSON-encoded.
+fn write_python_option_value(hash: &mut Sha256, option: &OptionValue) {
+    match option {
+        OptionValue::Boolean(flag) => {
+            hash.update(if *flag { &b"true"[..] } else { &b"false"[..] });
+        }
+        OptionValue::Text(text) => write_python_string(hash, text),
+    }
+}
+
+/// Write the suggestedValue member with Python's null for absence.
+fn write_python_suggested(hash: &mut Sha256, suggested: Option<&OptionValue>) {
+    hash.update(b", \"suggestedValue\": ");
+    match suggested {
+        Some(option) => write_python_option_value(hash, option),
+        None => hash.update(b"null"),
+    }
 }
 
 fn write_python_kv(hash: &mut Sha256, key: &str, write: impl FnOnce(&mut Sha256)) {
@@ -468,32 +479,46 @@ pub(crate) fn parse_kafka_endpoints(value: &str) -> Result<Vec<(String, u16)>, S
 fn parse_single_endpoint(part: &str) -> Option<(String, String)> {
     let colon = part.rfind(':')?;
     let (host_part, port) = part.split_at(colon);
-    let port = &port[1..];
+    Some((
+        parse_endpoint_host(host_part)?,
+        parse_endpoint_port(&port[1..])?,
+    ))
+}
+
+/// Validate the endpoint port: 1..5 ASCII digits; 1..=65535 checked later.
+fn parse_endpoint_port(port: &str) -> Option<String> {
     if port.is_empty() || !port.chars().all(|char| char.is_ascii_digit()) || port.len() > 5 {
         return None;
     }
-    let host = if let Some(stripped) = host_part.strip_prefix('[') {
-        let bare = stripped.strip_suffix(']')?;
-        if bare.is_empty()
-            || !bare
-                .chars()
-                .all(|char| char.is_ascii_hexdigit() || char == ':' || char == '.')
-        {
-            return None;
-        }
-        format!("[{bare}]")
-    } else {
-        let host = host_part.to_string();
-        if host.is_empty()
-            || !host
-                .chars()
-                .all(|char| char.is_ascii_alphanumeric() || matches!(char, '_' | '.' | '-'))
-        {
-            return None;
-        }
-        host
-    };
-    Some((host, port.to_string()))
+    Some(port.to_string())
+}
+
+/// Validate the endpoint host: bracketed IPv6 or a bare hostname.
+fn parse_endpoint_host(host_part: &str) -> Option<String> {
+    if let Some(stripped) = host_part.strip_prefix('[') {
+        return parse_ipv6_host(stripped);
+    }
+    if host_part.is_empty()
+        || !host_part
+            .chars()
+            .all(|char| char.is_ascii_alphanumeric() || matches!(char, '_' | '.' | '-'))
+    {
+        return None;
+    }
+    Some(host_part.to_string())
+}
+
+/// Validate a bracketed IPv6 literal without nested brackets or spaces.
+fn parse_ipv6_host(stripped: &str) -> Option<String> {
+    let bare = stripped.strip_suffix(']')?;
+    if bare.is_empty()
+        || !bare
+            .chars()
+            .all(|char| char.is_ascii_hexdigit() || char == ':' || char == '.')
+    {
+        return None;
+    }
+    Some(format!("[{bare}]"))
 }
 
 /// Validate a proposed compose environment-file answer resolved against the
@@ -549,30 +574,49 @@ pub(crate) fn answer_updates(
     }
     let mut updates = Vec::with_capacity(answers.len());
     for (answer_id, value) in answers {
-        if answer_id == "compose_ports" {
-            return Err(SetupError::Invalid(
-                "Submit compose_ports separately from other doctor answers.".to_string(),
-            ));
-        }
-        if answer_id == "compose_env_file" {
-            updates.push(compose_env_file_update(repo, answer_id, value)?);
-            continue;
-        }
-        if matches!(
-            answer_id.as_str(),
-            "compose_project_scope" | "kafka_bootstrap_servers"
-        ) {
-            let value = value
-                .as_str()
-                .ok_or_else(|| value_error(answer_id, "single-line string"))?;
-            let value = explicit_worktree_setting(answer_id, value)?;
-            updates.push((setting_for(answer_id).unwrap(), value));
-            continue;
-        }
-        let persisted = question_answer_update(questions, answer_id, value)?;
-        updates.push((answer_setting(answer_id)?, persisted));
+        updates.push(persisted_answer(repo, questions, answer_id, value)?);
     }
     Ok(updates)
+}
+
+/// Map one validated answer onto its managed setting and persisted value.
+///
+/// compose_ports is submitted through its own flow and must never appear
+/// beside ordinary answers.
+fn persisted_answer(
+    repo: &Path,
+    questions: &[Question],
+    answer_id: &str,
+    value: &Value,
+) -> Result<(&'static str, String), SetupError> {
+    if answer_id == "compose_ports" {
+        return Err(SetupError::Invalid(
+            "Submit compose_ports separately from other doctor answers.".to_string(),
+        ));
+    }
+    if answer_id == "compose_env_file" {
+        return compose_env_file_update(repo, answer_id, value);
+    }
+    if matches!(
+        answer_id,
+        "compose_project_scope" | "kafka_bootstrap_servers"
+    ) {
+        return explicit_answer_update(answer_id, value);
+    }
+    let persisted = question_answer_update(questions, answer_id, value)?;
+    Ok((answer_setting(answer_id)?, persisted))
+}
+
+/// Validate and persist a worktree-scoped preference answer.
+fn explicit_answer_update(
+    answer_id: &str,
+    value: &Value,
+) -> Result<(&'static str, String), SetupError> {
+    let value = value
+        .as_str()
+        .ok_or_else(|| value_error(answer_id, "single-line string"))?;
+    let value = explicit_worktree_setting(answer_id, value)?;
+    Ok((setting_for(answer_id).unwrap(), value))
 }
 
 /// Validate one compose environment-file answer resolved against the repo.
@@ -849,16 +893,26 @@ pub(crate) fn compose_ports_file_text(
     const HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
     const FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
     let lines: Vec<&str> = original.split_inclusive('\n').collect();
+    let (header_at, footer_at) = managed_block_bounds(&lines)?;
+    let managed = merge_managed_ports(&lines[header_at + 1..footer_at], ports)?;
+    render_managed_block(&lines, header_at, footer_at, HEADER, FOOTER, &managed)
+}
+
+/// Locate exactly one well-formed managed block in the file lines.
+fn managed_block_bounds(lines: &[&str]) -> Result<(usize, usize), SetupError> {
+    const HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
+    const FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
+    let bordered = |line: &&str, marker: &str| line.trim_end_matches(['\r', '\n']) == marker;
     let header_lines: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.trim_end_matches(['\r', '\n']) == HEADER)
+        .filter(|(_, line)| bordered(line, HEADER))
         .map(|(index, _)| index)
         .collect();
     let footer_lines: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter(|(_, line)| line.trim_end_matches(['\r', '\n']) == FOOTER)
+        .filter(|(_, line)| bordered(line, FOOTER))
         .map(|(index, _)| index)
         .collect();
     if header_lines.len() != 1 || footer_lines.len() != 1 || footer_lines[0] <= header_lines[0] {
@@ -866,46 +920,72 @@ pub(crate) fn compose_ports_file_text(
             "The MakeVN Compose port block in the environment file is malformed.".to_string(),
         ));
     }
-    let mut managed: Vec<(String, String)> = Vec::new();
-    for line in &lines[header_lines[0] + 1..footer_lines[0]] {
-        let line = line.trim_end_matches(['\r', '\n']);
-        let Some((key, value)) = line.split_once('=') else {
-            return Err(SetupError::Invalid(
-                "The MakeVN Compose port block in the environment file is malformed.".to_string(),
-            ));
-        };
-        if !valid_port_name(key) || !value.chars().all(|char| char.is_ascii_digit()) {
-            return Err(SetupError::Invalid(
-                "The MakeVN Compose port block in the environment file is malformed.".to_string(),
-            ));
-        }
-        managed.push((key.to_string(), value.to_string()));
-    }
+    Ok((header_lines[0], footer_lines[0]))
+}
+
+/// Read the block's managed ports and apply the proposal to them.
+fn merge_managed_ports(
+    block_lines: &[&str],
+    ports: &serde_json::Map<String, Value>,
+) -> Result<Vec<(String, String)>, SetupError> {
+    let mut managed = read_managed_ports(block_lines)?;
     for (name, value) in ports {
         let port = value.as_u64().unwrap_or(0);
         managed.retain(|(key, _)| key != name);
         managed.push((name.clone(), port.to_string()));
     }
     managed.sort();
-    // Replace the managed block in place: everything before the header,
-    // the regenerated block, and everything after the footer. Re-appending
-    // the whole original would duplicate the previous block and fail the
-    // exactly-one-block rule on the next update.
-    let before: Vec<&str> = lines[..header_lines[0]].to_vec();
-    let after: Vec<&str> = lines[footer_lines[0] + 1..].to_vec();
+    Ok(managed)
+}
+
+/// Every block line must be a plain KEY=digits assignment.
+fn read_managed_ports(block_lines: &[&str]) -> Result<Vec<(String, String)>, SetupError> {
+    let malformed = || {
+        SetupError::Invalid(
+            "The MakeVN Compose port block in the environment file is malformed.".to_string(),
+        )
+    };
+    let mut managed = Vec::new();
+    for line in block_lines {
+        let line = line.trim_end_matches(['\r', '\n']);
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(malformed());
+        };
+        if !valid_port_name(key) || !value.chars().all(|char| char.is_ascii_digit()) {
+            return Err(malformed());
+        }
+        managed.push((key.to_string(), value.to_string()));
+    }
+    Ok(managed)
+}
+
+/// Replace the managed block in place: everything before the header, the
+/// regenerated block, and everything after the footer. Re-appending the
+/// whole original would duplicate the previous block and fail the
+/// exactly-one-block rule on the next update.
+fn render_managed_block(
+    lines: &[&str],
+    header_at: usize,
+    footer_at: usize,
+    header: &str,
+    footer: &str,
+    managed: &[(String, String)],
+) -> Result<String, SetupError> {
+    let before = lines[..header_at].concat();
+    let after = lines[footer_at + 1..].concat();
     let mut output = String::new();
-    output.push_str(before.concat().as_str());
-    output.push_str(HEADER);
+    output.push_str(before.as_str());
+    output.push_str(header);
     output.push('\n');
-    for (key, value) in &managed {
+    for (key, value) in managed {
         output.push_str(key);
         output.push('=');
         output.push_str(value);
         output.push('\n');
     }
-    output.push_str(FOOTER);
+    output.push_str(footer);
     output.push('\n');
-    output.push_str(after.concat().as_str());
+    output.push_str(after.as_str());
     Ok(output)
 }
 

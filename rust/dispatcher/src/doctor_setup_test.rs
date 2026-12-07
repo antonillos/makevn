@@ -427,6 +427,192 @@ fn boolean_answers_persist_true_false_or_empty() {
 }
 
 #[test]
+fn choice_answers_accept_compose_paths_and_reject_otherwise() {
+    let repo = temp_repo("choice-paths");
+    fs::create_dir_all(&repo).expect("dir");
+    let compose = repo.join("docker-compose.yml");
+    fs::write(&compose, "services: {}\n").expect("compose file");
+    // Non-offered value outside the compose questions is rejected.
+    let questions = vec![Question {
+        id: String::from("karate_app_profiles"),
+        prompt: String::from("profiles?"),
+        kind: QuestionKind::Choice,
+        options: vec![OptionValue::Text(String::from("@auto"))],
+        suggested: None,
+    }];
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("karate_app_profiles"),
+        Value::String(String::from("dev")),
+    );
+    let error = answer_updates(&repo, &questions, &answers).expect_err("unoffered choice");
+    assert!(error
+        .message()
+        .contains("must select a currently available option"));
+    // Compose questions accept an absolute existing file without it being
+    // offered, and reject a nonexistent absolute path with the path error.
+    let compose_questions = vec![Question {
+        id: String::from("boot_compose"),
+        prompt: String::from("compose?"),
+        kind: QuestionKind::Choice,
+        options: vec![],
+        suggested: None,
+    }];
+    let path_value = Value::String(compose.to_string_lossy().into_owned());
+    let mut answers = Map::new();
+    answers.insert(String::from("boot_compose"), path_value);
+    let updates = answer_updates(&repo, &compose_questions, &answers).expect("existing path");
+    assert_eq!(updates[0].1, compose.to_string_lossy());
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("boot_compose"),
+        Value::String(String::from("/nonexistent/compose.yml")),
+    );
+    let error = answer_updates(&repo, &compose_questions, &answers).expect_err("missing file");
+    assert!(error
+        .message()
+        .contains("requires an absolute path to an existing Compose file"));
+    // Non-string answers keep the single-line string error.
+    let mut answers = Map::new();
+    answers.insert(String::from("boot_compose"), Value::Bool(true));
+    assert!(answer_updates(&repo, &compose_questions, &answers).is_err());
+}
+
+#[test]
+fn explicit_settings_cover_scope_kafka_and_multiline_guards() {
+    let repo = temp_repo("explicit-settings");
+    fs::create_dir_all(&repo).expect("dir");
+    let mut answers = Map::new();
+    answers.insert(
+        String::from("compose_project_scope"),
+        Value::String(String::from("worktree")),
+    );
+    let updates = answer_updates(&repo, &[], &answers).expect("worktree scope");
+    assert_eq!(
+        updates,
+        vec![("MAKEVN_COMPOSE_PROJECT_SCOPE", String::from("worktree"))]
+    );
+    answers.clear();
+    answers.insert(
+        String::from("compose_project_scope"),
+        Value::String(String::from("neither")),
+    );
+    let error = answer_updates(&repo, &[], &answers).expect_err("bad scope");
+    assert!(error.message().contains("must be compose or worktree"));
+    // Kafka endpoints: valid list, empty opt-out, invalid list, and the
+    // single-line guard (an embedded newline never reaches the parser).
+    answers.clear();
+    answers.insert(
+        String::from("kafka_bootstrap_servers"),
+        Value::String(String::from("kafka:9092,[::1]:9093")),
+    );
+    let updates = answer_updates(&repo, &[], &answers).expect("kafka list");
+    assert_eq!(
+        updates,
+        vec![(
+            "MAKEVN_KAFKA_BOOTSTRAP_SERVERS",
+            String::from("kafka:9092,[::1]:9093")
+        )]
+    );
+    answers.clear();
+    answers.insert(
+        String::from("kafka_bootstrap_servers"),
+        Value::String(String::new()),
+    );
+    let updates = answer_updates(&repo, &[], &answers).expect("empty opt-out");
+    assert_eq!(updates[0].1, "");
+    answers.clear();
+    answers.insert(
+        String::from("kafka_bootstrap_servers"),
+        Value::String(String::from("host:notaport")),
+    );
+    assert!(answer_updates(&repo, &[], &answers).is_err());
+    answers.clear();
+    answers.insert(
+        String::from("kafka_bootstrap_servers"),
+        Value::String(String::from("host:9092\nhost2:9093")),
+    );
+    let error = answer_updates(&repo, &[], &answers).expect_err("multiline");
+    assert!(error.message().contains("single-line"));
+}
+
+#[test]
+fn compose_ports_validation_covers_every_rejection_branch() {
+    let repo = temp_repo("ports-branches");
+    write_config(&repo, "");
+    let snapshot = super::SetupSnapshot::collect(&repo, Vec::new());
+    let token = snapshot.token();
+    let supported = "supported";
+    // A non-object proposal is rejected before any name check.
+    let error = super::apply_answers(
+        &snapshot,
+        supported,
+        "",
+        &token,
+        &Map::from_iter([(String::from("compose_ports"), json!(8080))]),
+    )
+    .expect_err("non-object");
+    assert!(error.message().contains("nonempty object mapping"));
+    // An empty object is also rejected.
+    let error = super::apply_answers(
+        &snapshot,
+        supported,
+        "",
+        &token,
+        &Map::from_iter([(String::from("compose_ports"), json!({}))]),
+    )
+    .expect_err("empty object");
+    assert!(error.message().contains("nonempty object mapping"));
+    // A non-number value fails the type branch.
+    let error = super::apply_answers(
+        &snapshot,
+        supported,
+        "",
+        &token,
+        &Map::from_iter([(String::from("compose_ports"), json!({"BOOT": "8080"}))]),
+    )
+    .expect_err("non-number");
+    assert!(error.message().contains("Invalid Compose port proposal"));
+    // A float that is not exactly representable as u64 fails the as_u64 branch.
+    let error = super::apply_answers(
+        &snapshot,
+        supported,
+        "",
+        &token,
+        &Map::from_iter([(String::from("compose_ports"), json!({"BOOT": 80.5}))]),
+    )
+    .expect_err("fractional");
+    assert!(error.message().contains("Invalid Compose port proposal"));
+    // Port 65536 is out of range; 0 too.
+    let error = super::apply_answers(
+        &snapshot,
+        supported,
+        "",
+        &token,
+        &Map::from_iter([(String::from("compose_ports"), json!({"BOOT": 65536}))]),
+    )
+    .expect_err("too high");
+    assert!(error.message().contains("1 to 65535"));
+    // A name exported in the environment is rejected with the export error.
+    std::env::set_var("MAKEVN_TEST_EXPORTED_PORT", "1");
+    let error = super::apply_answers(
+        &snapshot,
+        supported,
+        "",
+        &token,
+        &Map::from_iter([(
+            String::from("compose_ports"),
+            json!({"MAKEVN_TEST_EXPORTED_PORT": 8080}),
+        )]),
+    )
+    .expect_err("exported");
+    assert!(error
+        .message()
+        .contains("exported in the current environment"));
+    std::env::remove_var("MAKEVN_TEST_EXPORTED_PORT");
+}
+
+#[test]
 fn compose_port_block_rewrite_keeps_the_rest() {
     let original = "SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=8080\n# END MAKEVN COMPOSE PORTS\n";
     let mut ports = Map::new();

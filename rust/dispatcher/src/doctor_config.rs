@@ -58,36 +58,54 @@ fn classify_line(line: &str) -> LineRole<'_> {
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return LineRole::Ignorable;
     }
-    let chars: Vec<char> = trimmed.chars().collect();
-    if !chars[0].is_ascii_alphabetic() && chars[0] != '_' {
-        return LineRole::Unsupported("expected a setting name".to_string());
+    if let Some(value) = split_key_value(trimmed) {
+        return LineRole::Assignment(value);
     }
-    let mut index = 1;
-    while index < chars.len() && is_key_char(chars[index]) {
-        index += 1;
-    }
-    // '=' must follow the key immediately: Bash reads "KEY =value" or
-    // "KEY= value" as a command word, not an assignment, and the line is
-    // consumed by `source` in the legacy backend.
-    if index >= chars.len() || chars[index] != '=' {
-        return LineRole::Unsupported(
-            "expected KEY=value; unsupported shell construct".to_string(),
-        );
+    LineRole::Unsupported(unsupported_line_reason(trimmed))
+}
+
+/// The key must be one plain name directly followed by '=', and the value
+/// must start with a character Bash would keep inside one assignment.
+fn split_key_value(trimmed: &str) -> Option<&str> {
+    let equals = trimmed.find('=')?;
+    if !names_setting(&trimmed[..equals]) {
+        return None;
     }
     // The value keeps its trailing whitespace and backslashes: printf %q
     // emits "trailing " as an escaped space and a literal backslash as a
     // doubled pair, both of which the reader must see. Only an escaped
     // space may open or continue a value; an unescaped one would make
     // Bash split the assignment apart.
-    let value = &trimmed[index + 1..];
-    if let Some(marker) = value
+    let value = &trimmed[equals + 1..];
+    if value
         .chars()
         .next()
-        .filter(|char| matches!(char, '<' | '>' | '|' | '&' | ';' | '(' | '{' | '`' | ' '))
+        .is_some_and(|first| matches!(first, '<' | '>' | '|' | '&' | ';' | '(' | '{' | '`' | ' '))
     {
-        return LineRole::Unsupported(format!("{marker:?} begins an unsupported shell construct"));
+        return None;
     }
-    LineRole::Assignment(value)
+    Some(value)
+}
+
+/// Whether the characters up to the first '=' form one plain setting name.
+fn names_setting(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && key.chars().all(is_key_char)
+}
+
+/// Distinguish the two failure shapes for line diagnostics.
+fn unsupported_line_reason(trimmed: &str) -> String {
+    if trimmed
+        .find('=')
+        .is_some_and(|equals| names_setting(&trimmed[..equals]))
+    {
+        return String::from("expected KEY=value; unsupported shell construct");
+    }
+    String::from("expected a setting name")
 }
 
 /// Parse every assignment in a state file's text without evaluating it.
@@ -100,34 +118,51 @@ pub(crate) fn parse_state_text(text: &str, label: &str) -> Result<Vec<Assignment
     let mut assignments = Vec::new();
     let total_chunks = text.split('\n').count();
     for (offset, line) in text.split('\n').enumerate() {
-        let line_number = offset + 1;
-        let trailing_chunk = line.is_empty() && offset + 1 == total_chunks;
-        if trailing_chunk {
+        if line.is_empty() && offset + 1 == total_chunks {
             continue;
         }
-        // Classify first: a comment may hold an unclosed quote and Bash
-        // ignores the whole comment line regardless of its content.
-        match classify_line(line) {
-            LineRole::Ignorable => {}
-            LineRole::Unsupported(reason) => {
-                return Err(ConfigError::Invalid(format!(
-                    "{label} line {line_number}: {reason}"
-                )));
-            }
-            LineRole::Assignment(payload) => {
-                if ends_inside_quote(line) {
-                    return Err(ConfigError::Invalid(format!(
-                        "{label} line {line_number}: unterminated quoted value; multiline values are not supported"
-                    )));
-                }
-                let (key, value) = split_assignment(line, payload).map_err(|reason| {
-                    ConfigError::Invalid(format!("{label} line {line_number}: {reason}"))
-                })?;
-                assignments.push(Assignment { key, value });
-            }
-        }
+        parse_state_line(line, offset + 1, label, &mut assignments)?;
     }
     Ok(assignments)
+}
+
+/// Classify and record one physical line of a state file.
+fn parse_state_line(
+    line: &str,
+    line_number: usize,
+    label: &str,
+    assignments: &mut Vec<Assignment>,
+) -> Result<(), ConfigError> {
+    // Classify first: a comment may hold an unclosed quote and Bash
+    // ignores the whole comment line regardless of its content.
+    match classify_line(line) {
+        LineRole::Ignorable => Ok(()),
+        LineRole::Unsupported(reason) => Err(ConfigError::Invalid(format!(
+            "{label} line {line_number}: {reason}"
+        ))),
+        LineRole::Assignment(payload) => {
+            record_assignment(line, payload, line_number, label, assignments)
+        }
+    }
+}
+
+/// Reject multiline values and unsupported quoting, then store the line.
+fn record_assignment(
+    line: &str,
+    payload: &str,
+    line_number: usize,
+    label: &str,
+    assignments: &mut Vec<Assignment>,
+) -> Result<(), ConfigError> {
+    if ends_inside_quote(line) {
+        return Err(ConfigError::Invalid(format!(
+            "{label} line {line_number}: unterminated quoted value; multiline values are not supported"
+        )));
+    }
+    let (key, value) = split_assignment(line, payload)
+        .map_err(|reason| ConfigError::Invalid(format!("{label} line {line_number}: {reason}")))?;
+    assignments.push(Assignment { key, value });
+    Ok(())
 }
 
 /// Split one confirmed single-line assignment into its key and value.
