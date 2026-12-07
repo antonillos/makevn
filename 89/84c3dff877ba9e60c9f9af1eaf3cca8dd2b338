@@ -1,0 +1,26 @@
+rust/dispatcher/src/doctor_core.rs
+  h_b22ae856ec9caf 11,27-29,639-649,652-654,683-690,704-705,731-735,772-792,839,861,877-882,884,946,950-952,962-985
+rust/dispatcher/src/doctor_core_test.rs
+  h_b22ae856ec9caf 245-280
+rust/dispatcher/src/doctor_detection.rs
+  h_b22ae856ec9caf 264-284
+rust/dispatcher/src/doctor_profile.rs
+  h_b22ae856ec9caf 1-1318
+rust/dispatcher/src/doctor_profile_test.rs
+  h_b22ae856ec9caf 1-289
+rust/dispatcher/src/main.rs
+  h_b22ae856ec9caf 35
+rust/dispatcher/src/mcp_server.rs
+  h_b22ae856ec9caf 1151-1153,1195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "8984c3dff877ba9e60c9f9af1eaf3cca8dd2b338",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
