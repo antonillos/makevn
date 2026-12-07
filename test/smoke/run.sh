@@ -978,6 +978,7 @@ test_mcp_tool_listing() {
   assert_contains "${output_file}" '"name":"jdk_list"'
   python3 -m unittest discover -s "${ROOT_DIR}/test/smoke" -p doctor_setup_test.py
   python3 "${ROOT_DIR}/test/smoke/doctor_configure_mcp_test.py" "${prefix}/bin/makevn-mcp"
+      python3 "${ROOT_DIR}/test/smoke/compose_ports_mcp_test.py" "${prefix}/bin/makevn-mcp"
   python3 "${ROOT_DIR}/test/smoke/doctor_mcp_test.py" "${prefix}/bin/makevn-mcp"
   python3 "${ROOT_DIR}/test/smoke/docker_logs_test.py" "${prefix}/bin/makevn" "${prefix}/bin/makevn-mcp"
   python3 "${ROOT_DIR}/test/smoke/docker_lifecycle_test.py" "${prefix}/bin/makevn" "${prefix}/bin/makevn-mcp"

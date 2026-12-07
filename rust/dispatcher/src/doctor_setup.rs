@@ -879,7 +879,8 @@ fn selected_compose_env_file(config: &[u8]) -> Option<String> {
     let assignments = crate::doctor_config::parse_state_text(&text, "config").ok()?;
     assignments
         .into_iter()
-        .find(|entry| entry.key == "MAKEVN_COMPOSE_ENV_FILE")
+        .filter(|entry| entry.key == "MAKEVN_COMPOSE_ENV_FILE")
+        .next_back()
         .map(|entry| entry.value)
 }
 
