@@ -1,0 +1,20 @@
+rust/dispatcher/src/doctor_core.rs
+  h_b22ae856ec9caf 1-508
+rust/dispatcher/src/main.rs
+  h_b22ae856ec9caf 33
+rust/dispatcher/src/mcp_server.rs
+  h_b22ae856ec9caf 1027-1030,1117-1237
+rust/dispatcher/src/mcp_server_test.rs
+  h_b22ae856ec9caf 425-444,467,483,495,499,555,583,752,1878-2073
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "458952212f7164ce69dad510b667f22bb5cd34cc",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
