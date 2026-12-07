@@ -1,5 +1,5 @@
 use super::{
-    app_http_signal, config_value, context_path_from_line, has_main_class, properties_port_line,
+    config_value, context_path_from_line, has_main_class, health_pending, properties_port_line,
     server_block_port, suggested_health_url, testcontainers_signal, walk_directories,
 };
 use crate::doctor_config::Assignment;
@@ -107,8 +107,8 @@ fn app_http_and_testcontainer_signals_read_the_pom() {
          </dependency></dependencies></project>",
     )
     .unwrap();
-    assert!(app_http_signal(&[], &repo, true));
-    assert!(!app_http_signal(&[], &repo, false));
+    assert!(health_pending(&[], &repo, true, false, "missing"));
+    assert!(!health_pending(&[], &repo, false, false, "missing"));
     assert!(!testcontainers_signal(&repo));
     assert!(main_class_spans_beans(&repo));
     fs::remove_dir_all(repo).unwrap();

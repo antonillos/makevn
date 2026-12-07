@@ -12,11 +12,6 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-/// True for every state key owned by MakeVN's persisted settings.
-pub(crate) fn is_managed_setting(key: &str) -> bool {
-    key.starts_with("MAKEVN_")
-}
-
 #[derive(Debug)]
 pub(crate) enum ConfigError {
     /// The file changed after it was read; the caller re-reads and restarts.

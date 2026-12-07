@@ -1,11 +1,93 @@
 use crate::doctor_config::update_settings;
 use crate::doctor_setup::{
-    answer_updates, collect_questions, compose_ports_file_text, parse_kafka_endpoints, setup_token,
-    valid_health_url, valid_profiles, OptionValue, Question, QuestionInputs, QuestionKind,
+    answer_updates, collect_questions, parse_kafka_endpoints, proposed_port, setup_token,
+    valid_health_url, valid_profiles, OptionValue, Question, QuestionInputs, QuestionKind, SetupError,
 };
+use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::LazyLock;
+
+const PORT_BLOCK_HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
+const PORT_BLOCK_FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
+
+/// Rebuild the managed block and synchronize assignments elsewhere in the file.
+fn compose_ports_file_text(
+    original: &str,
+    ports: &serde_json::Map<String, Value>,
+) -> Result<String, SetupError> {
+    let (body, mut managed) = read_port_block(original)?;
+    for (name, value) in ports {
+        let port = proposed_port(name, value)?;
+        managed.insert(name, port.to_string());
+    }
+    let body = rewrite_dotenv_ports(&body, &managed);
+    let mut output = format!("{PORT_BLOCK_HEADER}\n");
+    for (key, value) in managed {
+        output.push_str(key);
+        output.push('=');
+        output.push_str(&value);
+        output.push('\n');
+    }
+    output.push_str(PORT_BLOCK_FOOTER);
+    output.push('\n');
+    output.push_str(&body);
+    Ok(output)
+}
+
+fn read_port_block(original: &str) -> Result<(String, BTreeMap<&str, String>), SetupError> {
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^# BEGIN MAKEVN COMPOSE PORTS\r?\n",
+            r"((?:[A-Za-z_][A-Za-z0-9_]*=[0-9]+\r?\n)+)",
+            r"# END MAKEVN COMPOSE PORTS(?:\r?\n|\z)",
+        ))
+        .expect("valid managed port block pattern")
+    });
+    let count = |marker| original.lines().filter(|line| *line == marker).count();
+    match BLOCK.captures(original) {
+        None if count(PORT_BLOCK_HEADER) == 0 && count(PORT_BLOCK_FOOTER) == 0 => {
+            Ok((original.to_owned(), BTreeMap::new()))
+        }
+        Some(block) if count(PORT_BLOCK_HEADER) == 1 && count(PORT_BLOCK_FOOTER) == 1 => {
+            let span = block.get(0).expect("entire matched block").range();
+            let assignments = block.get(1).expect("matched assignments").as_str();
+            let managed = assignments
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(key, value)| (key, value.to_owned()))
+                .collect();
+            let body = [&original[..span.start], &original[span.end..]].concat();
+            Ok((body, managed))
+        }
+        _ => Err(SetupError::Invalid(
+            "The MakeVN Compose port block in the environment file is malformed.".to_string(),
+        )),
+    }
+}
+
+fn rewrite_dotenv_ports(original: &str, managed: &BTreeMap<&str, String>) -> String {
+    // Match whole assignments so a key-like line inside a quoted value is data.
+    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*[=:][ \t]*)",
+            r#"('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^'"\r\n][^\r\n]*?|)"#,
+            r"((?:[ \t]+#[^\r\n]*)?[ \t]*\r?)$",
+        ))
+        .expect("valid dotenv assignment pattern")
+    });
+    ASSIGNMENT
+        .replace_all(original, |parts: &Captures<'_>| {
+            if let Some(port) = managed.get(&parts[2]) {
+                format!("{}{port}{}", &parts[1], &parts[4])
+            } else {
+                parts[0].to_owned()
+            }
+        })
+        .into_owned()
+}
 
 fn temp_repo(name: &str) -> PathBuf {
     let stamp = format!("makevn-doctor-{}-{}", name, std::process::id());

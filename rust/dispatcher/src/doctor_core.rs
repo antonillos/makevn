@@ -393,15 +393,6 @@ fn walk_directories(base: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The HTTP signal: a detected url from config or a server dependency.
-fn app_http_signal(config: &[Assignment], base: &Path, supported: bool) -> bool {
-    supported && (has_config_health_url(config) || has_http_server(base, false))
-}
-
-fn has_config_health_url(config: &[Assignment]) -> bool {
-    !config_value(config, "MAKEVN_APP_HEALTH_URL").is_empty()
-}
-
 /// Whether Testcontainers appears in the project POMs, mirroring
 /// makevn_detect_testcontainers_from_repo.
 fn testcontainers_signal(base: &Path) -> bool {

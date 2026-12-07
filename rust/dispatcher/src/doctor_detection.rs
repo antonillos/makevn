@@ -15,8 +15,6 @@ pub(crate) enum ComposeKind {
     E2e,
 }
 
-const PRUNED_NAMES: &[&str] = &[".git", ".makevn", "target", "e2e", "karate"];
-
 fn is_compose_file(name: &str) -> bool {
     matches!(name, "docker-compose.yml" | "docker-compose.yaml")
 }
