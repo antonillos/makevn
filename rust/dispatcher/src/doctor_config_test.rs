@@ -355,6 +355,9 @@ fn update_rejects_unsupported_syntax_and_invalid_utf8_byte_for_byte() {
     .err()
     .expect("invalid utf8 aborts the update");
     assert!(reject.message().contains("UTF-8"), "{reject:?}");
+    assert!(super::read_assignments(&path, "config")
+        .expect_err("invalid UTF-8 cannot be read as settings")
+        .contains("UTF-8"));
     assert_eq!(fs::read(&path).expect("intact2"), invalid);
 }
 

@@ -13,10 +13,13 @@
 //! `": "` separators; the hand encoder below reproduces that byte range.
 
 use crate::doctor_config::{update_settings, ConfigError};
+use regex::{Captures, Regex};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Answer id -> managed .makevn/config environment variable.
 pub(crate) const SETTINGS: &[(&str, &str)] = &[
@@ -356,13 +359,14 @@ fn write_python_unit(hash: &mut Sha256, unsigned: u32) {
     }
 }
 
-/// Control, DEL, surrogate, and non-ASCII units become \uXXXX escapes.
+/// Write printable ASCII or the remaining Python JSON escapes.
 fn escaped_python_unit(hash: &mut Sha256, unsigned: u32) {
-    if (0x20..=0x7e).contains(&unsigned) {
-        hash.update([unsigned as u8]);
-        return;
+    match unsigned {
+        0x08 => hash.update(b"\\b"),
+        0x0c => hash.update(b"\\f"),
+        0x20..=0x7e => hash.update([unsigned as u8]),
+        _ => hash.update(format!("\\u{unsigned:04x}").as_bytes()),
     }
-    hash.update(format!("\\u{unsigned:04x}").as_bytes());
 }
 
 /// Serialize one question in the sort_keys order: id, options, prompt,
@@ -803,7 +807,19 @@ pub(crate) fn apply_answers(
         return apply_compose_ports(snapshot, &answers["compose_ports"]);
     }
     let updates = answer_updates(&snapshot.repo, &snapshot.questions, answers)?;
-    update_settings(&snapshot.config_path, &updates, snapshot.config.as_deref())
+    save_answer_updates(snapshot, &updates)
+}
+
+fn save_answer_updates(
+    snapshot: &SetupSnapshot,
+    updates: &[(&str, String)],
+) -> Result<ApplyOutcome, SetupError> {
+    let original = snapshot.config.as_deref().ok_or_else(|| {
+        SetupError::Stale(
+            "Configuration was unavailable; run doctor and ask the updated questions.".to_string(),
+        )
+    })?;
+    update_settings(&snapshot.config_path, updates, Some(original))
         .map_err(into_setup_error)
         .map(|()| ApplyOutcome::Saved)
 }
@@ -842,26 +858,7 @@ pub(crate) fn apply_compose_ports(
         ));
     }
     for (name, value) in proposal {
-        if !valid_port_name(name) {
-            return Err(SetupError::Invalid(format!(
-                "Invalid Compose port proposal for {name:?}; use an environment name and an integer from 1 to 65535."
-            )));
-        }
-        let Value::Number(number) = value else {
-            return Err(SetupError::Invalid(format!(
-                "Invalid Compose port proposal for {name:?}; use an environment name and an integer from 1 to 65535."
-            )));
-        };
-        let Some(port) = number.as_u64() else {
-            return Err(SetupError::Invalid(format!(
-                "Invalid Compose port proposal for {name:?}; use an environment name and an integer from 1 to 65535."
-            )));
-        };
-        if !(1..=65535).contains(&port) {
-            return Err(SetupError::Invalid(format!(
-                "Invalid Compose port proposal for {name:?}; use an environment name and an integer from 1 to 65535."
-            )));
-        }
+        proposed_port(name, value)?;
         if std::env::var_os(name).is_some() {
             return Err(SetupError::Invalid(format!(
                 "{name} is exported in the current environment and would override the environment file."
@@ -882,111 +879,94 @@ fn valid_port_name(name: &str) -> bool {
         && chars.all(|char| char.is_ascii_alphanumeric() || char == '_')
 }
 
-/// Rebuild an environment file with the managed MakeVN port block updated.
-///
-/// Managed assignments inside the block are rewritten in place, the block
-/// is regenerated sorted, and exactly one well-formed block is required.
+const PORT_BLOCK_HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
+const PORT_BLOCK_FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
+
+/// Rebuild the managed block and synchronize assignments elsewhere in the file.
 pub(crate) fn compose_ports_file_text(
     original: &str,
     ports: &serde_json::Map<String, Value>,
 ) -> Result<String, SetupError> {
-    const HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
-    const FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
-    let lines: Vec<&str> = original.split_inclusive('\n').collect();
-    let (header_at, footer_at) = managed_block_bounds(&lines)?;
-    let managed = merge_managed_ports(&lines[header_at + 1..footer_at], ports)?;
-    render_managed_block(&lines, header_at, footer_at, HEADER, FOOTER, &managed)
-}
-
-/// Locate exactly one well-formed managed block in the file lines.
-fn managed_block_bounds(lines: &[&str]) -> Result<(usize, usize), SetupError> {
-    const HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
-    const FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
-    let bordered = |line: &&str, marker: &str| line.trim_end_matches(['\r', '\n']) == marker;
-    let header_lines: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| bordered(line, HEADER))
-        .map(|(index, _)| index)
-        .collect();
-    let footer_lines: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| bordered(line, FOOTER))
-        .map(|(index, _)| index)
-        .collect();
-    if header_lines.len() != 1 || footer_lines.len() != 1 || footer_lines[0] <= header_lines[0] {
-        return Err(SetupError::Invalid(
-            "The MakeVN Compose port block in the environment file is malformed.".to_string(),
-        ));
-    }
-    Ok((header_lines[0], footer_lines[0]))
-}
-
-/// Read the block's managed ports and apply the proposal to them.
-fn merge_managed_ports(
-    block_lines: &[&str],
-    ports: &serde_json::Map<String, Value>,
-) -> Result<Vec<(String, String)>, SetupError> {
-    let mut managed = read_managed_ports(block_lines)?;
+    let (body, mut managed) = read_port_block(original)?;
     for (name, value) in ports {
-        let port = value.as_u64().unwrap_or(0);
-        managed.retain(|(key, _)| key != name);
-        managed.push((name.clone(), port.to_string()));
+        let port = proposed_port(name, value)?;
+        managed.insert(name, port.to_string());
     }
-    managed.sort();
-    Ok(managed)
-}
-
-/// Every block line must be a plain KEY=digits assignment.
-fn read_managed_ports(block_lines: &[&str]) -> Result<Vec<(String, String)>, SetupError> {
-    let malformed = || {
-        SetupError::Invalid(
-            "The MakeVN Compose port block in the environment file is malformed.".to_string(),
-        )
-    };
-    let mut managed = Vec::new();
-    for line in block_lines {
-        let line = line.trim_end_matches(['\r', '\n']);
-        let Some((key, value)) = line.split_once('=') else {
-            return Err(malformed());
-        };
-        if !valid_port_name(key) || !value.chars().all(|char| char.is_ascii_digit()) {
-            return Err(malformed());
-        }
-        managed.push((key.to_string(), value.to_string()));
-    }
-    Ok(managed)
-}
-
-/// Replace the managed block in place: everything before the header, the
-/// regenerated block, and everything after the footer. Re-appending the
-/// whole original would duplicate the previous block and fail the
-/// exactly-one-block rule on the next update.
-fn render_managed_block(
-    lines: &[&str],
-    header_at: usize,
-    footer_at: usize,
-    header: &str,
-    footer: &str,
-    managed: &[(String, String)],
-) -> Result<String, SetupError> {
-    let before = lines[..header_at].concat();
-    let after = lines[footer_at + 1..].concat();
-    let mut output = String::new();
-    output.push_str(before.as_str());
-    output.push_str(header);
-    output.push('\n');
+    let body = rewrite_dotenv_ports(&body, &managed);
+    let mut output = format!("{PORT_BLOCK_HEADER}\n");
     for (key, value) in managed {
         output.push_str(key);
         output.push('=');
-        output.push_str(value);
+        output.push_str(&value);
         output.push('\n');
     }
-    output.push_str(footer);
+    output.push_str(PORT_BLOCK_FOOTER);
     output.push('\n');
-    output.push_str(after.as_str());
+    output.push_str(&body);
     Ok(output)
+}
+
+fn read_port_block(original: &str) -> Result<(String, BTreeMap<&str, String>), SetupError> {
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^# BEGIN MAKEVN COMPOSE PORTS\r?\n",
+            r"((?:[A-Za-z_][A-Za-z0-9_]*=[0-9]+\r?\n)+)",
+            r"# END MAKEVN COMPOSE PORTS(?:\r?\n|\z)",
+        ))
+        .expect("valid managed port block pattern")
+    });
+    let count = |marker| original.lines().filter(|line| *line == marker).count();
+    match BLOCK.captures(original) {
+        None if count(PORT_BLOCK_HEADER) == 0 && count(PORT_BLOCK_FOOTER) == 0 => {
+            Ok((original.to_owned(), BTreeMap::new()))
+        }
+        Some(block) if count(PORT_BLOCK_HEADER) == 1 && count(PORT_BLOCK_FOOTER) == 1 => {
+            let span = block.get(0).expect("entire matched block").range();
+            let assignments = block.get(1).expect("matched assignments").as_str();
+            let managed = assignments
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(key, value)| (key, value.to_owned()))
+                .collect();
+            let body = [&original[..span.start], &original[span.end..]].concat();
+            Ok((body, managed))
+        }
+        _ => Err(SetupError::Invalid(
+            "The MakeVN Compose port block in the environment file is malformed.".to_string(),
+        )),
+    }
+}
+
+fn rewrite_dotenv_ports(original: &str, managed: &BTreeMap<&str, String>) -> String {
+    // Match whole assignments so a key-like line inside a quoted value is data.
+    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*[=:][ \t]*)",
+            r#"('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^'"\r\n][^\r\n]*?|)"#,
+            r"((?:[ \t]+#[^\r\n]*)?[ \t]*\r?)$",
+        ))
+        .expect("valid dotenv assignment pattern")
+    });
+    ASSIGNMENT
+        .replace_all(original, |parts: &Captures<'_>| {
+            if let Some(port) = managed.get(&parts[2]) {
+                format!("{}{port}{}", &parts[1], &parts[4])
+            } else {
+                parts[0].to_owned()
+            }
+        })
+        .into_owned()
+}
+
+fn proposed_port(name: &str, value: &Value) -> Result<u64, SetupError> {
+    value
+        .as_u64()
+        .filter(|port| valid_port_name(name) && (1..=65535).contains(port))
+        .ok_or_else(|| {
+            SetupError::Invalid(format!(
+                "Invalid Compose port proposal for {name:?}; use an environment name and an integer from 1 to 65535."
+            ))
+        })
 }
 
 #[cfg(test)]

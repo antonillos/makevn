@@ -338,6 +338,22 @@ fn stale_request_token_blocks_answers_without_writes() {
 }
 
 #[test]
+fn config_created_after_snapshot_requires_a_fresh_token() {
+    let repo = temp_repo("missing-config-snapshot");
+    let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
+    let token = snapshot.token();
+    write_config(&repo, "MAKEVN_USE_MVND=FALSE\n");
+    let answers = serde_json::from_value(json!({"use_mvnd": true})).expect("answers");
+    let error = super::apply_answers(&snapshot, "supported", "", &token, &answers)
+        .expect_err("stale snapshot");
+    assert!(error.is_stale());
+    assert_eq!(
+        fs::read_to_string(&snapshot.config_path).expect("unchanged config"),
+        "MAKEVN_USE_MVND=FALSE\n"
+    );
+}
+
+#[test]
 fn apply_saves_answers_and_refreshes_the_token() {
     let repo = temp_repo("apply");
     write_config(&repo, "MAKEVN_COMPOSE_FILE='one.yml'\n# keep me\n");
@@ -614,27 +630,66 @@ fn compose_ports_validation_covers_every_rejection_branch() {
 
 #[test]
 fn compose_port_block_rewrite_keeps_the_rest() {
-    let original = "SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=8080\n# END MAKEVN COMPOSE PORTS\n";
-    let mut ports = Map::new();
-    ports.insert(String::from("BOOT_PORT"), json!(9090));
-    ports.insert(String::from("KARATE_PORT"), json!(8081));
-    let updated = compose_ports_file_text(original, &ports).expect("rewrite");
-    assert!(updated.starts_with("SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=9090\nKARATE_PORT=8081\n# END MAKEVN COMPOSE PORTS\n"));
-    assert!(compose_ports_file_text("HEADER=ok", &ports).is_err());
-    // A second consecutive update must keep exactly one managed block.
-    let mut ports2 = Map::new();
-    ports2.insert(String::from("BOOT_PORT"), json!(7070));
-    let second = compose_ports_file_text(&updated, &ports2).expect("second rewrite");
+    let ports =
+        serde_json::from_value(json!({"BOOT_PORT": 9090, "KARATE_PORT": 8081})).expect("proposal");
+    let original = "SERVICE_TOKEN=abc\n";
+    let updated = compose_ports_file_text(original, &ports).expect("create block");
     assert_eq!(
-        second
-            .lines()
-            .filter(|line| *line == "# BEGIN MAKEVN COMPOSE PORTS")
-            .count(),
-        1
+        updated,
+        "# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=9090\nKARATE_PORT=8081\n# END MAKEVN COMPOSE PORTS\nSERVICE_TOKEN=abc\n"
     );
-    assert!(second.contains("BOOT_PORT=7070\nKARATE_PORT=8081"));
-    // A managed block placed after unrelated lines keeps its position.
-    assert!(second.starts_with("SERVICE_TOKEN=abc\n# BEGIN MAKEVN COMPOSE PORTS\n"));
+    let ports = serde_json::from_value(json!({"BOOT_PORT": 7070})).expect("proposal");
+    let second = compose_ports_file_text(&updated, &ports).expect("replace block");
+    assert_eq!(second, updated.replace("BOOT_PORT=9090", "BOOT_PORT=7070"));
+
+    for malformed in [
+        "# BEGIN MAKEVN COMPOSE PORTS\n",
+        "# BEGIN MAKEVN COMPOSE PORTS\nBOOT_PORT=\n# END MAKEVN COMPOSE PORTS\n",
+        "# END MAKEVN COMPOSE PORTS\n# BEGIN MAKEVN COMPOSE PORTS\n",
+    ] {
+        assert!(compose_ports_file_text(malformed, &ports).is_err());
+    }
+}
+
+#[test]
+fn compose_port_rewrite_matches_python_dotenv_assignments() {
+    let python_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libexec/makevn/docker");
+    let output = std::process::Command::new("python3")
+        .current_dir(python_dir)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .args([
+            "-c",
+            r#"from port_config import file_with_ports
+import json
+fixture = b'export BOOT_PORT : \"7070\" # published\r\nBOOT_PORT=6060\nNOTE=\"untouched\nBOOT_PORT=5050\n\"\nURL=http://localhost:${BOOT_PORT}\n'
+original = file_with_ports(fixture, {"BOOT_PORT": 8080, "KARATE_PORT": 8081})
+updated = file_with_ports(original, {"BOOT_PORT": 9090})
+print(json.dumps([original.decode(), updated.decode()]))
+"#,
+        ])
+        .output()
+        .expect("Python dotenv writer");
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let [original, expected]: [String; 2] =
+        serde_json::from_slice(&output.stdout).expect("Python dotenv output");
+    let ports = serde_json::from_value(json!({"BOOT_PORT": 9090})).expect("proposal");
+    assert_eq!(
+        compose_ports_file_text(&original, &ports).expect("rewrite"),
+        expected
+    );
+}
+
+#[test]
+fn python_json_control_escapes_match_legacy_token_bytes() {
+    use sha2::{Digest, Sha256};
+
+    let mut actual = Sha256::new();
+    super::write_python_string(&mut actual, "\"\\\n\r\t\u{8}\u{c} café");
+    assert_eq!(
+        actual.finalize(),
+        Sha256::digest(br#""\"\\\n\r\t\b\f caf\u00e9""#)
+    );
 }
 
 #[test]

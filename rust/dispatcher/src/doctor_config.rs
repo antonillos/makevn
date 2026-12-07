@@ -220,27 +220,36 @@ fn unquote_ansi_c(mut bytes: &[u8]) -> Option<String> {
 }
 
 fn read_ansi_c_escape(bytes: &mut &[u8]) -> Option<u8> {
+    const NAMED: &[(u8, u8)] = &[
+        (b'a', 7),
+        (b'b', 8),
+        (b'E', 27),
+        (b'e', 27),
+        (b'f', 12),
+        (b'n', b'\n'),
+        (b'r', b'\r'),
+        (b't', b'\t'),
+        (b'v', 11),
+        (b'\\', b'\\'),
+        (b'\'', b'\''),
+    ];
     let (&escape, rest) = bytes.split_first()?;
     *bytes = rest;
-    let byte = match escape {
-        b'a' => 7,
-        b'b' => 8,
-        b'E' | b'e' => 27,
-        b'f' => 12,
-        b'n' => b'\n',
-        b'r' => b'\r',
-        b't' => b'\t',
-        b'v' => 11,
-        b'\\' | b'\'' => escape,
-        b'0'..=b'3' => {
-            let [second @ b'0'..=b'7', third @ b'0'..=b'7', tail @ ..] = rest else {
-                return None;
-            };
-            *bytes = tail;
-            (escape - b'0') * 64 + (second - b'0') * 8 + (third - b'0')
-        }
-        _ => return None,
+    if matches!(escape, b'0'..=b'3') {
+        return read_ansi_c_octal(escape, bytes);
+    }
+    NAMED
+        .iter()
+        .find(|(name, _)| *name == escape)
+        .map(|(_, byte)| *byte)
+}
+
+fn read_ansi_c_octal(first: u8, bytes: &mut &[u8]) -> Option<u8> {
+    let [second @ b'0'..=b'7', third @ b'0'..=b'7', tail @ ..] = *bytes else {
+        return None;
     };
+    *bytes = tail;
+    let byte = (first - b'0') * 64 + (second - b'0') * 8 + (third - b'0');
     (byte != 0).then_some(byte)
 }
 
@@ -254,39 +263,25 @@ fn read_ansi_c_escape(bytes: &mut &[u8]) -> Option<u8> {
 /// characters stay rejected wherever they appear unescaped.
 fn unquote_bare(chars: &[char]) -> Option<String> {
     let mut value = String::new();
-    let mut escaped = false;
-    for char in chars {
-        if escaped {
-            value.push(*char);
-            escaped = false;
-            continue;
-        }
-        if *char == '\\' {
-            escaped = true;
-            continue;
-        }
-        if matches!(
-            char,
-            '$' | '\u{60}' | '\'' | '"' | '<' | '>' | '|' | '&' | ';' | '(' | '{'
-        ) {
-            return None;
-        }
-        // Bash operators and word separators are ASCII. UTF-8 locales
-        // can leave non-ASCII path characters unquoted in printf %q output.
-        if !(char.is_ascii_alphanumeric() || (!char.is_ascii() && !char.is_control()))
-            && !matches!(
-                char,
-                '_' | '-' | '.' | '/' | ':' | '@' | '%' | '+' | '=' | ','
-            )
-        {
-            return None;
-        }
-        value.push(*char);
-    }
-    if escaped {
-        return None;
+    let mut chars = chars.iter().copied();
+    while let Some(char) = chars.next() {
+        let literal = match char {
+            '\\' => chars.next()?,
+            char if is_bare_char(char) => char,
+            _ => return None,
+        };
+        value.push(literal);
     }
     Some(value)
+}
+
+fn is_bare_char(char: char) -> bool {
+    if char.is_ascii() {
+        char.is_ascii_alphanumeric() || "_-./:@%+=,".contains(char)
+    } else {
+        // UTF-8 locales can leave non-ASCII path characters unquoted.
+        !char.is_control()
+    }
 }
 
 /// Read a single-quoted value with either writer's literal apostrophe splice.
@@ -312,57 +307,29 @@ fn unquote_single(chars: &[char]) -> Option<String> {
     }
 }
 
-/// Read a double-quoted value with backslash escapes.
-/// Read a double-quoted value with Bash inside-quote semantics: a
-/// backslash is literal unless it escapes '$', backtick, '"', '\\', or a
-/// line break. Unescaped expansions are rejected, never interpreted.
-///
-/// The trailing content after the closing quote must be empty; anything
-/// else (concatenation, comment) is unsupported repository state.
+/// Read a double-quoted Bash value, rejecting expansions and trailing words.
 fn unquote_double(chars: &[char]) -> Option<String> {
     let mut value = String::new();
-    let mut index = 1;
-    while index < chars.len() {
-        let char = chars[index];
-        if char == '"' {
-            return if index + 1 == chars.len() {
-                Some(value)
-            } else {
-                None
-            };
-        }
-        if char != '\\' {
-            if char == '$' || char == '`' {
-                // The supported generators never emit unescaped expansion
-                // inside double quotes; reject instead of evaluating.
-                return None;
-            }
-            value.push(char);
-            index += 1;
-            continue;
-        }
-        let Some(escaped) = chars.get(index + 1) else {
-            // A trailing backslash inside double quotes is a literal or a
-            // line continuation; both are outside the generated forms.
-            return None;
-        };
-        match escaped {
-            '$' | '`' | '"' | '\\' => {
-                value.push(*escaped);
-                index += 2;
-            }
-            '\n' => {
-                value.push('\n');
-                index += 2;
-            }
-            // Bash keeps the backslash before any other character.
-            _ => {
-                value.push('\\');
-                index += 1;
-            }
+    let mut chars = chars[1..].iter().copied().peekable();
+    while let Some(char) = chars.next() {
+        match char {
+            '"' => return chars.next().is_none().then_some(value),
+            '$' | '\u{60}' => return None,
+            '\\' => value.push(double_quote_escape(&mut chars)?),
+            literal => value.push(literal),
         }
     }
     None
+}
+
+fn double_quote_escape(
+    chars: &mut std::iter::Peekable<impl Iterator<Item = char>>,
+) -> Option<char> {
+    match chars.peek()? {
+        '$' | '\u{60}' | '"' | '\\' | '\n' => chars.next(),
+        // Bash preserves the backslash before other characters.
+        _ => Some('\\'),
+    }
 }
 
 /// Detect a value whose closing quote is missing on this physical line.
@@ -467,30 +434,29 @@ pub(crate) fn update_settings(
 ) -> Result<(), ConfigError> {
     let _lock = hold_exclusive_lock(path).map_err(ConfigError::Invalid)?;
     let original = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
-    if let Some(expected) = expect {
-        if original.as_slice() != expected {
-            return Err(ConfigError::Stale);
-        }
+    if expect.is_some_and(|expected| original != expected) {
+        return Err(ConfigError::Stale);
     }
-    // Validate the complete file before changing anything: invalid UTF-8 or
-    // unsupported shell syntax anywhere aborts the update byte-for-byte.
     let text = std::str::from_utf8(&original)
-        .map_err(|error| ConfigError::Invalid(format!("config is not valid UTF-8: {error}")))?
-        .to_string();
-    parse_state_text(&text, &path.display().to_string())?;
-    let content = compose_update(&text, updates);
+        .map_err(|error| ConfigError::Invalid(format!("config is not valid UTF-8: {error}")))?;
+    parse_state_text(text, &path.display().to_string())?;
+    let content = compose_update(text, updates);
     let mode = fs::metadata(path)
         .map(|metadata| metadata.permissions().mode())
         .map_err(|error| ConfigError::Invalid(error.to_string()))?;
-    // The staged file cleans itself up on drop until the rename publishes
-    // it, so any failure here (including the read below) leaves nothing
-    // behind that could wedge the next save attempt.
+    publish_config(path, &original, content.as_bytes(), mode)
+}
+
+fn publish_config(
+    path: &Path,
+    original: &[u8],
+    content: &[u8],
+    mode: u32,
+) -> Result<(), ConfigError> {
     let mut staged = staged_file(path)?;
-    if let Err(error) = write_staged(&mut staged, content.as_bytes(), mode) {
-        return Err(ConfigError::Invalid(error));
-    }
+    write_staged(&mut staged, content, mode).map_err(ConfigError::Invalid)?;
     let current = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
-    if current.as_slice() != original.as_slice() {
+    if current != original {
         return Err(ConfigError::Stale);
     }
     fs::rename(staged.path(), path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
@@ -621,8 +587,9 @@ pub(crate) fn read_assignments(
 ) -> Result<Option<Vec<Assignment>>, String> {
     match fs::read(path) {
         Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            parse_state_text(&text, label)
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|error| format!("{label} is not valid UTF-8: {error}"))?;
+            parse_state_text(text, label)
                 .map(Some)
                 .map_err(|error| error.message())
         }
