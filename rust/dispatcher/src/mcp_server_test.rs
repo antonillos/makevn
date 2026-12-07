@@ -490,6 +490,7 @@ fn tool_call_validates_name_and_composite_steps() {
 
 #[test]
 fn composite_stops_for_pending_setup_even_without_fail_fast() {
+    let _guard = env_sensitive_lock().lock().unwrap();
     let repo = native_doctor_repo("pending-composite");
     let args = json!({"repo": repo.to_str().unwrap(), "fail-fast": false,
                       "steps": [{"tool": "doctor"}, {"tool": "validate"}]});
@@ -2296,6 +2297,13 @@ fn pr_diagram_is_preview_only_and_returns_untrusted_markdown() {
     assert_eq!(step["output"], "Preview scope");
 }
 
+/// Question-set derivation reads process environment variables, so the tests
+/// that depend on them must not run concurrently with each other.
+fn env_sensitive_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 /// A minimal supported Maven repository on the native doctor path: git root,
 /// root pom.xml, no .makevn state and no explicit configuration.
 fn native_doctor_repo(name: &str) -> std::path::PathBuf {
@@ -2376,6 +2384,7 @@ fn native_doctor_requires_the_git_repository_root() {
 
 #[test]
 fn native_doctor_pending_diagnosis_offers_questions_and_token() {
+    let _guard = env_sensitive_lock().lock().unwrap();
     let repo = native_doctor_repo("pending");
     let result = super::handle_tool_call(
         Path::new("unused"),
@@ -2457,6 +2466,7 @@ fn native_doctor_configure_rejects_stale_tokens_without_writes() {
 
 #[test]
 fn native_doctor_configure_saves_answers_and_refreshes_the_diagnosis() {
+    let _guard = env_sensitive_lock().lock().unwrap();
     let repo = initialized_doctor_repo("apply");
     let doctor = super::handle_tool_call(
         Path::new("unused"),
@@ -2502,6 +2512,7 @@ fn native_doctor_configure_rejects_empty_answers_up_front() {
 
 #[test]
 fn native_doctor_pending_questions_match_the_smoke_contract() {
+    let _guard = env_sensitive_lock().lock().unwrap();
     let repo = initialized_doctor_repo("smoke");
     for candidate in ["boot-a", "boot-b"] {
         let compose = repo.join(candidate).join("docker-compose.yml");
@@ -2552,3 +2563,44 @@ fn native_doctor_pending_questions_match_the_smoke_contract() {
     assert!(karate["prompt"].as_str().unwrap().contains("local"), "{karate}");
     fs::remove_dir_all(&repo).unwrap();
 }
+#[test]
+fn native_doctor_env_overrides_suppress_their_questions() {
+    let _guard = env_sensitive_lock().lock().unwrap();
+    let repo = initialized_doctor_repo("env-overrides");
+    for candidate in ["boot-a", "boot-b"] {
+        let compose = repo.join(candidate).join("docker-compose.yml");
+        fs::create_dir_all(compose.parent().unwrap()).unwrap();
+        fs::write(compose, "services: {}\n").unwrap();
+    }
+    let workflows = repo.join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    for (name, profiles) in [("karate-a", "local"), ("karate-b", "standalone")] {
+        fs::write(
+            workflows.join(format!("{name}.yml")),
+            format!("jobs:\n  karate:\n    env:\n      SPRING_PROFILES_ACTIVE: {profiles}\n    steps:\n      - run: ./mvnw verify\n"),
+        )
+        .unwrap();
+    }
+    // Exported but empty variables decide the answer instead of a question.
+    std::env::set_var("SPRING_PROFILES_ACTIVE", "");
+    std::env::set_var("LOCAL_CONTAINERS", "");
+    let result = super::handle_tool_call(
+        Path::new("unused"),
+        &json!({"name": "doctor", "arguments": {"repo": repo.to_str().unwrap()}}),
+    );
+    std::env::remove_var("SPRING_PROFILES_ACTIVE");
+    std::env::remove_var("LOCAL_CONTAINERS");
+    let result = result.unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let ids: Vec<String> = snapshot["interactive_setup"]["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|q| q["id"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!ids.iter().any(|id| id == "local_containers"), "{ids:?}");
+    assert!(!ids.iter().any(|id| id == "karate_app_profiles"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "boot_compose"), "{ids:?}");
+    fs::remove_dir_all(&repo).unwrap();
+}
+

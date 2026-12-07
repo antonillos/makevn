@@ -721,10 +721,8 @@ impl PendingEvidence {
     ) -> PendingEvidence {
         let profile_evidence = karate_profile_evidence(repo_root);
         let configured = config_value(config, "MAKEVN_KARATE_APP_PROFILES");
-        let AppConfigured {
-            unset,
-            karate_status,
-        } = karate_config_state(configured.clone(), &profile_evidence.status);
+        let AppConfigured { unset, .. } =
+            karate_config_state(configured.clone(), &profile_evidence.status);
         let runnable = supported && app_runnable_signal(repo_root, base);
         let state = profile_state(supported, unset, &profile_evidence.status);
         PendingEvidence {
@@ -766,8 +764,27 @@ struct ProfileState {
 fn profile_state(supported: bool, unset: bool, status: &str) -> ProfileState {
     ProfileState {
         status: String::from(status),
-        pending: supported && unset && status == "ambiguous",
+        pending: supported && unset && environment_allows_profiles() && status == "ambiguous",
     }
+}
+
+/// An exported SPRING_PROFILES_ACTIVE decides the profiles without asking,
+/// even when empty; MAKEVN_KARATE_APP_PROFILES must be unset or explicitly
+/// `@auto`, mirroring the legacy pending rule.
+fn environment_allows_profiles() -> bool {
+    if env_exported("SPRING_PROFILES_ACTIVE") {
+        return false;
+    }
+    match std::env::var("MAKEVN_KARATE_APP_PROFILES") {
+        Err(_) => true,
+        Ok(value) => value == "@auto",
+    }
+}
+
+/// Whether a variable is exported at all (even to the empty string), matching
+/// the legacy `${VAR+x}` presence test.
+fn env_exported(name: &str) -> bool {
+    std::env::var(name).is_ok()
 }
 
 fn unset_setting(config: &[Assignment], key: &str) -> bool {
@@ -787,7 +804,10 @@ fn health_pending(
 }
 
 fn containers_pending(config: &[Assignment], base: &Path, supported: bool) -> bool {
-    supported && unset_setting(config, "MAKEVN_LOCAL_CONTAINERS") && testcontainers_signal(base)
+    supported
+        && unset_setting(config, "MAKEVN_LOCAL_CONTAINERS")
+        && !env_exported("LOCAL_CONTAINERS")
+        && testcontainers_signal(base)
 }
 
 /// Whether setup is pending: any unresolved compose choice, pending question
@@ -970,3 +990,7 @@ pub(crate) fn native_doctor_configure(
     // The fresh diagnosis reflects the just-saved answers.
     native_doctor_snapshot(repo_root)
 }
+
+#[cfg(test)]
+#[path = "doctor_core_test.rs"]
+mod tests;

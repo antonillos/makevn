@@ -9,7 +9,7 @@ use crate::doctor_detection::{
     dependency_is_actuator, dependency_is_http_server, scope_is_applicable,
 };
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Whether the Maven project rooted at `base` declares a server dependency in
 /// an applicable scope, walking modules and active-by-default profiles.

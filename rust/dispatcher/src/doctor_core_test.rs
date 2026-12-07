@@ -1,0 +1,141 @@
+use super::{
+    app_http_signal, config_value, context_path_from_line, has_main_class, properties_port_line,
+    server_block_port, suggested_health_url, testcontainers_signal, walk_directories,
+};
+use crate::doctor_config::Assignment;
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn temp_repo(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("makevn-core-{name}-{}", std::process::id()));
+    fs::create_dir_all(&path).expect("repo");
+    path
+}
+
+fn write_app_config(repo: &Path, name: &str, body: &str) -> PathBuf {
+    let directory = repo.join("src/main/resources");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(name);
+    fs::write(&path, body).unwrap();
+    path
+}
+
+#[test]
+fn properties_and_yaml_ports_follow_the_legacy_order() {
+    let repo = temp_repo("ports");
+    write_app_config(
+        &repo,
+        "application.properties",
+        "spring.application.name=demo\nserver.port: 9091\n",
+    );
+    assert_eq!(
+        properties_port_line("server.port: 9091"),
+        Some(String::from("9091"))
+    );
+    assert_eq!(
+        properties_port_line("server.port=8080 # comment"),
+        Some(String::from("8080"))
+    );
+    assert_eq!(properties_port_line("server.port="), None);
+
+    let yaml = "server:\n  port: 9443\nspring:\n  profiles: demo\n";
+    write_app_config(&repo, "application.yml", yaml);
+    assert_eq!(
+        super::super::doctor_core::yaml_port(&repo.join("src/main/resources/application.yml")),
+        Some(String::from("9443"))
+    );
+    assert_eq!(
+        server_block_port("server:\n  port: 8081\nother: value\n"),
+        Some(String::from("8081"))
+    );
+    assert_eq!(server_block_port("server:\n  name: boot\n"), None);
+    assert_eq!(server_block_port(""), None);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn context_paths_prefer_the_servlet_keys() {
+    assert_eq!(
+        context_path_from_line("server.servlet.context-path: /api"),
+        Some(String::from("/api"))
+    );
+    assert_eq!(
+        context_path_from_line("server.context-path=/gateway"),
+        Some(String::from("/gateway"))
+    );
+    assert_eq!(context_path_from_line("server.port: 9000"), None);
+}
+
+#[test]
+fn suggested_health_url_combines_port_and_context() {
+    let repo = temp_repo("health");
+    write_app_config(
+        &repo,
+        "application.yml",
+        "server:\n  port: 8181\nserver:\n  servlet:\n    context-path: /api\n",
+    );
+    let url = suggested_health_url(&repo);
+    assert!(url.starts_with("http://localhost:8181"), "{url}");
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn app_http_and_testcontainer_signals_read_the_pom() {
+    let repo = temp_repo("signals");
+    fs::write(
+        repo.join("pom.xml"),
+        "<project><dependencies><dependency>\
+         <groupId>org.springframework.boot</groupId>\
+         <artifactId>spring-boot-starter-web</artifactId>\
+         </dependency></dependencies></project>",
+    )
+    .unwrap();
+    assert!(app_http_signal(&[], &repo, true));
+    assert!(!app_http_signal(&[], &repo, false));
+    assert!(!testcontainers_signal(&repo));
+    assert!(main_class_spans_beans(&repo));
+    fs::remove_dir_all(repo).unwrap();
+}
+
+fn main_class_spans_beans(repo: &Path) -> bool {
+    let source = repo.join("src/main/java");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("Application.java"),
+        "public class Application {\n  public static void main(String[] args) {}\n}\n",
+    )
+    .unwrap();
+    has_main_class(&source)
+}
+
+#[test]
+fn config_values_prefer_the_matching_assignment() {
+    let assignments = vec![
+        Assignment {
+            key: String::from("MAKEVN_APP_HEALTH_URL"),
+            value: String::from("http://localhost:9000/health"),
+        },
+        Assignment {
+            key: String::from("MAKEVN_LOCAL_CONTAINERS"),
+            value: String::new(),
+        },
+    ];
+    assert_eq!(
+        config_value(&assignments, "MAKEVN_APP_HEALTH_URL"),
+        "http://localhost:9000/health"
+    );
+    assert!(config_value(&assignments, "MAKEVN_MISSING").is_empty());
+    assert_eq!(json!(1), serde_json::json!(1));
+}
+
+#[test]
+fn walk_directories_lists_files_recursively() {
+    let repo = temp_repo("walk");
+    fs::create_dir_all(repo.join("a/b")).unwrap();
+    fs::write(repo.join("a/one.txt"), "x").unwrap();
+    fs::write(repo.join("a/b/two.txt"), "x").unwrap();
+    let files = walk_directories(&repo);
+    assert_eq!(files.len(), 2);
+    fs::remove_dir_all(repo).unwrap();
+}

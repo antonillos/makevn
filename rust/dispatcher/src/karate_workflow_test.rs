@@ -33,3 +33,14 @@ fn karate_command_steps_collect_the_job_lines() {
     let scopes = karate_scope_lines(text);
     assert!(scopes.iter().any(|(_, line)| line.contains("karate-test")));
 }
+#[test]
+fn workflow_level_env_is_inherited_by_karate_jobs() {
+    let text = "name: CI\nenv:\n  MAKEVN_GLOBAL: yes\njobs:\n  karate:\n    steps:\n      - run: makevn karate-test\n";
+    let scopes = karate_scope_lines(text);
+    assert!(
+        scopes
+            .iter()
+            .any(|(_, line)| line.contains("MAKEVN_GLOBAL")),
+        "{scopes:?}"
+    );
+}
