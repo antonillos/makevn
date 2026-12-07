@@ -1,0 +1,18 @@
+rust/dispatcher/src/doctor_config.rs
+  h_b22ae856ec9caf 61-62,64-72,79-80,83-104,106,108,121,124,129-167
+rust/dispatcher/src/doctor_setup.rs
+  h_b22ae856ec9caf 342,347-367,373-377,379-389,393,396-401,404-412,482-489,493-521,577,582-621,896-905,909,915,923-949,952,955,959-975,977-978,980,986,988
+rust/dispatcher/src/doctor_setup_test.rs
+  h_b22ae856ec9caf 429-614
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "be782b7cdf4fa9a847110d473eb5fef4172f20b3",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
