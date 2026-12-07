@@ -278,3 +278,21 @@ fn karate_tool_versions_flow_from_the_e2e_directory() {
     );
     fs::remove_dir_all(repo).unwrap();
 }
+
+#[test]
+fn wrapper_declaration_reports_the_pinned_maven_version() {
+    let repo = temp_repo("wrapper-declaration");
+    let wrapper = repo.join(".mvn/wrapper");
+    fs::create_dir_all(&wrapper).unwrap();
+    fs::write(
+        wrapper.join("maven-wrapper.properties"),
+        "distributionUrl=https://example.com/apache-maven-3.9.9-bin.zip",
+    )
+    .unwrap();
+
+    assert_eq!(
+        super::wrapper_declaration(&repo).as_deref(),
+        Some("3.9.9 (wrapper declaration; runtime not probed)"),
+    );
+    fs::remove_dir_all(repo).unwrap();
+}

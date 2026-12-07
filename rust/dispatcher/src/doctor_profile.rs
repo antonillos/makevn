@@ -114,22 +114,27 @@ fn consumes_next(token: &str) -> bool {
 /// token walk in `makevn_detect_command_profile_from_invocation`.
 pub(crate) fn parse_invocation(tokens: &[&str]) -> InvocationEvidence {
     let mut evidence = InvocationEvidence::default();
-    let mut skip_next = false;
-    for &token in tokens {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        match token {
-            "-B" | "--batch-mode" => push_unique(&mut evidence.cli_flags, "-B"),
-            "-nsu" | "--no-snapshot-updates" => push_unique(&mut evidence.cli_flags, "-nsu"),
-            token if token.starts_with("-D") => push_unique(&mut evidence.prop_flags, token),
-            token if consumes_next(token) => skip_next = true,
-            token if token.starts_with('-') => {}
-            goal => evidence.goals.push(goal.to_owned()),
+    let mut tokens = tokens.iter().copied();
+    while let Some(token) = tokens.next() {
+        if let Some(flag) = canonical_cli_flag(token) {
+            push_unique(&mut evidence.cli_flags, flag);
+        } else if token.starts_with("-D") {
+            push_unique(&mut evidence.prop_flags, token);
+        } else if consumes_next(token) {
+            tokens.next();
+        } else if !token.starts_with('-') {
+            evidence.goals.push(token.to_owned());
         }
     }
     evidence
+}
+
+fn canonical_cli_flag(token: &str) -> Option<&'static str> {
+    match token {
+        "-B" | "--batch-mode" => Some("-B"),
+        "-nsu" | "--no-snapshot-updates" => Some("-nsu"),
+        _ => None,
+    }
 }
 
 /// The command a goal maps to in the legacy command-profile model.
@@ -315,39 +320,23 @@ fn coverage_profile_flag(token: &str) -> Option<String> {
 /// Parse one invocation for coverage activation signals, mirroring
 /// `makevn_detect_coverage_activation_from_invocation` up to the goal check.
 fn coverage_from_tokens(tokens: &[&str]) -> (Vec<String>, Vec<String>) {
-    let mut cli_flags: Vec<String> = Vec::new();
-    let mut prop_flags: Vec<String> = Vec::new();
-    let mut skip_next = false;
-    let mut pending_profile = false;
-    for &token in tokens {
-        if skip_next {
-            if pending_profile {
-                if let Some(flag) = coverage_profile_flag(&format!("--activate-profiles {token}")) {
-                    push_unique(&mut cli_flags, &flag);
-                }
-                pending_profile = false;
-            }
-            skip_next = false;
-            continue;
-        }
-        if token == "--activate-profiles" {
-            pending_profile = true;
-            skip_next = true;
-            continue;
-        }
-        if let Some(flag) = coverage_profile_flag(token) {
+    let mut cli_flags = Vec::new();
+    let mut prop_flags = Vec::new();
+    let mut tokens = tokens.iter().copied();
+    while let Some(token) = tokens.next() {
+        let profile_flag = if token == "--activate-profiles" {
+            tokens
+                .next()
+                .and_then(|value| coverage_profile_flag(&format!("--activate-profiles {value}")))
+        } else {
+            coverage_profile_flag(token)
+        };
+        if let Some(flag) = profile_flag {
             push_unique(&mut cli_flags, &flag);
-            continue;
-        }
-        if token == "-Djacoco.skip=true" {
-            continue;
-        }
-        if is_coverage_prop(token) {
+        } else if consumes_next(token) {
+            tokens.next();
+        } else if is_coverage_prop(token) {
             push_unique(&mut prop_flags, token);
-            continue;
-        }
-        if consumes_next(token) {
-            skip_next = true;
         }
     }
     (cli_flags, prop_flags)
@@ -842,10 +831,16 @@ pub(crate) fn workflow_thresholds(repo_root: &Path) -> WorkflowThresholds {
         };
         if thresholds.coverage.is_empty() {
             thresholds.coverage =
-                threshold_line(&text, threshold_coverage_line).unwrap_or_default();
+                threshold_line(&text, threshold_coverage_line, "MIN_COVERAGE_THRESHOLD")
+                    .unwrap_or_default();
         }
         if thresholds.changes.is_empty() {
-            thresholds.changes = threshold_line(&text, threshold_changes_line).unwrap_or_default();
+            thresholds.changes = threshold_line(
+                &text,
+                threshold_changes_line,
+                "MIN_COVERAGE_CHANGES_THRESHOLD",
+            )
+            .unwrap_or_default();
         }
     }
     thresholds
@@ -856,37 +851,34 @@ type ThresholdMatcher = fn(&str) -> Option<String>;
 /// The first threshold a workflow yields, mirroring the legacy per-line
 /// regex fallback order: an inline `--threshold` wins, then the honored
 /// environment assignment.
-fn threshold_line(text: &str, matcher: ThresholdMatcher) -> Option<String> {
+fn threshold_line(text: &str, matcher: ThresholdMatcher, variable: &str) -> Option<String> {
     let mut from_assignment = String::new();
     for line in text.lines() {
         if let Some(value) = matcher(line) {
             return Some(value);
         }
-        if let Some(value) = threshold_assignment(line) {
+        if let Some(value) = threshold_assignment(line, variable) {
             from_assignment = value;
         }
     }
     (!from_assignment.is_empty()).then_some(from_assignment)
 }
 
-fn threshold_assignment(line: &str) -> Option<String> {
-    let regex =
-        regex::Regex::new(r#"MIN_COVERAGE(_CHANGES)?_THRESHOLDs*[:=]s*"?([0-9]+(?:.[0-9]+)?)"?"#)
-            .ok()?;
-    let captures = regex.captures(line)?;
-    Some(captures.get(2)?.as_str().to_owned())
+fn threshold_assignment(line: &str, variable: &str) -> Option<String> {
+    let pattern = format!(r#"\b(?:MAKEVN_)?{variable}\s*[:=]\s*"?([0-9]+(?:\.[0-9]+)?)"?"#);
+    let regex = regex::Regex::new(&pattern).ok()?;
+    Some(regex.captures(line)?.get(1)?.as_str().to_owned())
 }
 
-// The two legacy matchers keep the inline `--threshold` shape first:
 fn threshold_coverage_line(line: &str) -> Option<String> {
     let regex =
-        regex::Regex::new(r#"(^|s)coverage(s|$).*--thresholds+([0-9]+(?:.[0-9]+)?)"#).ok()?;
-    Some(regex.captures(line)?.get(3)?.as_str().to_owned())
+        regex::Regex::new(r"(?:^|\s)coverage\s.*--threshold\s+([0-9]+(?:\.[0-9]+)?)").ok()?;
+    Some(regex.captures(line)?.get(1)?.as_str().to_owned())
 }
 
 fn threshold_changes_line(line: &str) -> Option<String> {
     let regex =
-        regex::Regex::new(r#"coverage-changess.*--thresholds+([0-9]+(?:.[0-9]+)?)"#).ok()?;
+        regex::Regex::new(r"coverage-changes\s.*--threshold\s+([0-9]+(?:\.[0-9]+)?)").ok()?;
     Some(regex.captures(line)?.get(1)?.as_str().to_owned())
 }
 
@@ -1135,31 +1127,21 @@ fn tag_value(block: &str, tag: &str) -> String {
     }
 }
 
-/// Walk the repository tree over regular files (legacy `find` minus the
-/// pruned directories).
+/// Visit regular files without following symbolic links, like the legacy `find`.
 pub(crate) fn walk(base: &Path, visit: &mut dyn FnMut(&Path)) {
     let mut pending = vec![base.to_path_buf()];
-    let mut visited = std::collections::BTreeSet::new();
     while let Some(dir) = pending.pop() {
-        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-        if !visited.insert(canonical) {
+        let Ok(entries) = fs::read_dir(dir) else {
             continue;
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => continue,
         };
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let path = entry.path();
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned());
-            if name.as_deref() == Some("target") || name.as_deref() == Some("node_modules") {
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
-            }
-            visit(&path);
-            if path.is_dir() {
-                pending.push(path);
+            };
+            if file_type.is_file() {
+                visit(&entry.path());
+            } else if file_type.is_dir() {
+                pending.push(entry.path());
             }
         }
     }

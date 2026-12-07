@@ -23,11 +23,18 @@ fn extract_maven_invocation_prefers_the_earliest_wrapper_marker() {
 
 #[test]
 fn parse_invocation_collects_flags_props_and_goals() {
-    let tokens: Vec<&str> = "-B clean -s custom.xml -DskipTests verify"
-        .split(' ')
-        .collect();
+    let tokens = [
+        "-B",
+        "-nsu",
+        "-q",
+        "clean",
+        "-s",
+        "custom.xml",
+        "-DskipTests",
+        "verify",
+    ];
     let evidence = parse_invocation(&tokens);
-    assert_eq!(evidence.cli_flags, vec!["-B"]);
+    assert_eq!(evidence.cli_flags, vec!["-B", "-nsu"]);
     assert_eq!(evidence.prop_flags, vec!["-DskipTests"]);
     assert_eq!(evidence.goals, vec!["clean", "verify"]);
 
@@ -97,6 +104,19 @@ fn coverage_activation_detects_jacoco_profile_flags() {
     detections.scan(".github/workflows/coverage-test.yml", text);
     assert_eq!(detections.coverage.summary, "detected | cli: -Pjacoco",);
     assert!(detections.coverage.score > 0);
+}
+
+#[test]
+fn coverage_activation_consumes_profile_and_settings_values() {
+    let (cli, props) = coverage_from_tokens(&[
+        "--activate-profiles",
+        "other,jacoco",
+        "-s",
+        "-Dcoverage.ignored=true",
+        "verify",
+    ]);
+    assert_eq!(cli, vec!["-Pjacoco"]);
+    assert!(props.is_empty());
 }
 
 #[test]
@@ -286,4 +306,62 @@ fn inferred_prop_flags_are_dropped_from_the_profile() {
     assert!(!summary.contains("-DskipTests"), "{summary}");
     assert!(!summary.contains("token"), "{summary}");
     assert!(!summary.contains("releaseType"), "{summary}");
+}
+
+#[test]
+fn jacoco_analysis_discovers_reports_in_module_target_directories() {
+    let repo = std::env::temp_dir().join(format!("makevn-jacoco-reports-{}", std::process::id()));
+    let reports = repo.join("module/target/site/jacoco");
+    fs::create_dir_all(&reports).unwrap();
+    fs::write(reports.join("jacoco.csv"), "").unwrap();
+    fs::write(reports.join("jacoco.xml"), "").unwrap();
+
+    let analysis = jacoco_analysis(&repo);
+    assert_eq!(analysis.layout, "multi-module:1 reports");
+    assert_eq!(analysis.report_dir, reports.to_str().unwrap());
+    assert_eq!(analysis.xml_reports, "1");
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn quality_plugins_are_detected_in_module_poms() {
+    let repo = std::env::temp_dir().join(format!("makevn-quality-plugins-{}", std::process::id()));
+    fs::create_dir_all(&repo).unwrap();
+    let module = repo.join("module");
+    fs::create_dir(&module).unwrap();
+    fs::write(
+        module.join("pom.xml"),
+        "<project><build><plugins>
+           <plugin><artifactId>compiler</artifactId></plugin>
+           <plugin><artifactId>maven-checkstyle-plugin</artifactId></plugin>
+           <plugin><groupId>example</groupId><artifactId>maven-checkstyle-plugin</artifactId></plugin>
+           <plugin><artifactId>pitest-maven</artifactId><executions><execution><goals>
+             <goal>mutationCoverage</goal>
+           </goals></execution></executions></plugin>
+         </plugins></build></project>",
+    )
+    .unwrap();
+
+    assert!(checkstyle_available(&repo));
+    let mutation = mutation_analysis(&repo);
+    assert_eq!(mutation.available, "yes");
+    assert_eq!(mutation.goal, "pitest:mutationCoverage");
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn workflow_thresholds_keep_total_and_changed_coverage_separate() {
+    let repo = std::env::temp_dir().join(format!("makevn-thresholds-{}", std::process::id()));
+    let workflows = repo.join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    write_workflow(
+        &workflows,
+        "verify.yml",
+        "MIN_COVERAGE_THRESHOLD: 70.5\nMAKEVN_MIN_COVERAGE_CHANGES_THRESHOLD: 90\nrun: makevn coverage --threshold 77.5\n",
+    );
+
+    let thresholds = workflow_thresholds(&repo);
+    assert_eq!(thresholds.coverage, "77.5");
+    assert_eq!(thresholds.changes, "90");
+    fs::remove_dir_all(repo).unwrap();
 }
