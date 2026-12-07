@@ -1235,7 +1235,8 @@ pub(crate) fn mvnd_status(
     if preference == "FALSE" {
         return mvnd(true, "maven", preference, String::new());
     }
-    let pin = maven_pin(repo_root, base);
+    let configured = value_from(config, "MAKEVN_CODE_TOOL_VERSIONS", "");
+    let pin = maven_pin(repo_root, base, &configured);
     if pin.is_empty() {
         return mvnd(true, "mvnd", preference, pin);
     }
@@ -1267,11 +1268,15 @@ fn value_from(config: &[crate::doctor_config::Assignment], key: &str, empty: &st
 
 /// The repository maven pin: a `.tool-versions` maven line or the wrapper,
 /// mirroring `makevn_maven_declaration` plus the mvnw fallback.
-pub(crate) fn maven_pin(repo_root: &Path, base: &Path) -> String {
+fn maven_pin(repo_root: &Path, base: &Path, configured: &str) -> String {
     for file in [
+        PathBuf::from(configured),
         base.join(".tool-versions"),
         repo_root.join(".tool-versions"),
-    ] {
+    ]
+    .into_iter()
+    .filter(|file| !file.as_os_str().is_empty())
+    {
         if let Some(declaration) = tool_versions_maven_declaration(&file) {
             return declaration;
         }

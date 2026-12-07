@@ -243,11 +243,22 @@ fn maven_pin_prefers_tool_versions_then_the_wrapper() {
     let dir = std::env::temp_dir().join("makevn-profile-pin-test");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    assert_eq!(maven_pin(&dir, &dir), "");
+    assert_eq!(maven_pin(&dir, &dir, ""), "");
     fs::write(dir.join("mvnw"), "wrapper").unwrap();
-    assert_eq!(maven_pin(&dir, &dir), "Maven Wrapper (mvnw)");
+    assert_eq!(maven_pin(&dir, &dir, ""), "Maven Wrapper (mvnw)");
     fs::write(dir.join(".tool-versions"), "java 21\nmaven 3.9.9\n").unwrap();
-    assert_eq!(maven_pin(&dir, &dir), "maven 3.9.9");
+    assert_eq!(maven_pin(&dir, &dir, ""), "maven 3.9.9");
+    let configured = dir.join("custom-versions");
+    fs::write(&configured, "java 21\nivm-maven 3.9.8\n").unwrap();
+    assert_eq!(
+        maven_pin(&dir, &dir, configured.to_str().unwrap()),
+        "ivm-maven 3.9.8"
+    );
+    fs::write(&configured, "java 21\n").unwrap();
+    assert_eq!(
+        maven_pin(&dir, &dir, configured.to_str().unwrap()),
+        "maven 3.9.9"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 
