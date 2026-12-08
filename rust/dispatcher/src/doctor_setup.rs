@@ -17,6 +17,7 @@ use crate::doctor_config::{update_settings, ConfigError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -734,17 +735,22 @@ pub(crate) struct SetupSnapshot {
     pub(crate) questions: Vec<Question>,
     pub(crate) config: Option<Vec<u8>>,
     pub(crate) config_path: PathBuf,
+    pub(crate) compose_env_file: String,
 }
 
 impl SetupSnapshot {
     pub(crate) fn collect(repo: &Path, questions: Vec<Question>) -> SetupSnapshot {
         let config_path = repo.join(".makevn/config");
         let config = fs::read(&config_path).ok();
+        let compose_env_file = config
+            .as_deref()
+            .and_then(|bytes| selected_compose_env_file(bytes));
         SetupSnapshot {
             repo: repo.to_path_buf(),
             questions,
             config,
             config_path,
+            compose_env_file: compose_env_file.unwrap_or_default(),
         }
     }
 
@@ -833,15 +839,44 @@ fn into_setup_error(error: ConfigError) -> SetupError {
 /// exactly the proposal object, a selecting env file, and the atomic
 /// managed-block rewrite inside the existing config lock.
 pub(crate) fn apply_compose_ports(
-    _snapshot: &SetupSnapshot,
+    snapshot: &SetupSnapshot,
     ports: &Value,
 ) -> Result<ApplyOutcome, SetupError> {
-    let Value::Object(proposal) = ports else {
-        return Err(SetupError::Invalid(
+    let proposal = compose_ports_proposal(ports)?;
+    let path = compose_env_file_path(snapshot)?;
+    let (original, content) = compose_ports_content(&path, proposal)?;
+    crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
+        .map_err(into_setup_error)?;
+    Ok(ApplyOutcome::Saved)
+}
+
+fn compose_ports_content(
+    path: &Path,
+    proposal: &serde_json::Map<String, Value>,
+) -> Result<(Vec<u8>, String), SetupError> {
+    let original = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(SetupError::Invalid(error.to_string())),
+    };
+    let text = std::str::from_utf8(&original).map_err(|error| {
+        SetupError::Invalid(format!(
+            "Invalid UTF-8 in Compose environment file: {error}"
+        ))
+    })?;
+    let content = compose_ports_file_text(text, proposal)?;
+    Ok((original, content))
+}
+
+/// The validated proposal object, with the legacy nonempty-object rule and
+/// the exported-name guard.
+fn compose_ports_proposal(ports: &Value) -> Result<&serde_json::Map<String, Value>, SetupError> {
+    let proposal = ports.as_object().ok_or_else(|| {
+        SetupError::Invalid(
             "compose_ports requires a nonempty object mapping environment names to host ports."
                 .to_string(),
-        ));
-    };
+        )
+    })?;
     if proposal.is_empty() {
         return Err(SetupError::Invalid(
             "compose_ports requires a nonempty object mapping environment names to host ports."
@@ -856,12 +891,47 @@ pub(crate) fn apply_compose_ports(
             )));
         }
     }
-    // The environment-file rewrite (managed block update) and the Docker
-    // validation chain land with the doctor integration layer; reporting the
-    // validated proposal here keeps the config contract testable in isolation.
-    Err(SetupError::Invalid(
-        "compose_ports validation is not wired into this build layer".to_string(),
-    ))
+    Ok(proposal)
+}
+
+/// The environment file the proposal writes, mirroring the legacy guard
+/// chain: a configured selection or `.env`, never the config itself, and
+/// always a regular in-worktree file.
+/// The `MAKEVN_COMPOSE_ENV_FILE` assignment in the config snapshot, if any.
+fn selected_compose_env_file(config: &[u8]) -> Option<String> {
+    let text = String::from_utf8(config.to_vec()).ok()?;
+    let assignments = crate::doctor_config::parse_state_text(&text, "config").ok()?;
+    assignments
+        .into_iter()
+        .filter(|entry| entry.key == "MAKEVN_COMPOSE_ENV_FILE")
+        .next_back()
+        .map(|entry| entry.value)
+}
+
+fn compose_env_file_path(snapshot: &SetupSnapshot) -> Result<std::path::PathBuf, SetupError> {
+    let relative = if snapshot.compose_env_file.is_empty() {
+        String::from(".env")
+    } else {
+        snapshot.compose_env_file.clone()
+    };
+    let path = snapshot.repo.join(&relative);
+    if path == snapshot.config_path
+        || (path
+            .canonicalize()
+            .ok()
+            .zip(snapshot.config_path.canonicalize().ok())
+            .is_some_and(|(selected, config)| selected == config))
+    {
+        return Err(SetupError::Invalid(
+            "Select a Compose environment file other than .makevn/config.".to_string(),
+        ));
+    }
+    if path.is_symlink() || (path.exists() && !path.is_file()) {
+        return Err(SetupError::Invalid(
+            "The Compose environment file must be a regular file in this worktree.".to_string(),
+        ));
+    }
+    Ok(path)
 }
 
 fn valid_port_name(name: &str) -> bool {
@@ -879,6 +949,90 @@ fn proposed_port(name: &str, value: &Value) -> Result<u64, SetupError> {
                 "Invalid Compose port proposal for {name:?}; use an environment name and an integer from 1 to 65535."
             ))
         })
+}
+
+/// Rebuild the managed port block and synchronize assignments elsewhere in
+/// the environment file (the legacy `file_with_ports`).
+pub(crate) fn compose_ports_file_text(
+    original: &str,
+    ports: &serde_json::Map<String, Value>,
+) -> Result<String, SetupError> {
+    let (body, mut managed) = read_port_block(original)?;
+    for (name, value) in ports {
+        let port = proposed_port(name, value)?;
+        managed.insert(name.clone(), port.to_string());
+    }
+    let body = rewrite_dotenv_ports(&body, &managed);
+    let mut output = format!("{PORT_BLOCK_HEADER}\n");
+    for (key, value) in &managed {
+        output.push_str(key);
+        output.push('=');
+        output.push_str(value);
+        output.push('\n');
+    }
+    output.push_str(PORT_BLOCK_FOOTER);
+    output.push('\n');
+    output.push_str(&body);
+    Ok(output)
+}
+
+pub(crate) const PORT_BLOCK_HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
+pub(crate) const PORT_BLOCK_FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
+
+/// The managed `NAME=port` block span, plus the bytes outside it.
+pub(crate) fn read_port_block(
+    original: &str,
+) -> Result<(String, BTreeMap<String, String>), SetupError> {
+    static BLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?m)^# BEGIN MAKEVN COMPOSE PORTS\r?\n",
+            r"((?:[A-Za-z_][A-Za-z0-9_]*=[0-9]+\r?\n)+)",
+            r"# END MAKEVN COMPOSE PORTS(?:\r?\n|\z)",
+        ))
+        .expect("valid managed port block pattern")
+    });
+    let count = |marker: &str| original.lines().filter(|line| *line == marker).count();
+    match BLOCK.captures(original) {
+        None if count(PORT_BLOCK_HEADER) == 0 && count(PORT_BLOCK_FOOTER) == 0 => {
+            Ok((original.to_owned(), BTreeMap::new()))
+        }
+        Some(block) if count(PORT_BLOCK_HEADER) == 1 && count(PORT_BLOCK_FOOTER) == 1 => {
+            let span = block.get(0).expect("entire matched block").range();
+            let assignments = block.get(1).expect("matched assignments").as_str();
+            let managed = assignments
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect();
+            let body = [&original[..span.start], &original[span.end..]].concat();
+            Ok((body, managed))
+        }
+        _ => Err(SetupError::Invalid(
+            "The MakeVN Compose port block in the environment file is malformed.".to_string(),
+        )),
+    }
+}
+
+/// Replace the value of whole dotenv assignments for the managed names,
+/// keeping each line's shape (the legacy DOTENV_ASSIGNMENT pass).
+pub(crate) fn rewrite_dotenv_ports(original: &str, managed: &BTreeMap<String, String>) -> String {
+    static ASSIGNMENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?m)^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*[=:][ \t]*)",
+            r#"('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^'"\r\n][^\r\n]*?|)"#,
+            r"((?:[ \t]+#[^\r\n]*)?[ \t]*\r?)$",
+        ))
+        .expect("valid dotenv assignment pattern")
+    });
+    ASSIGNMENT
+        .replace_all(original, |parts: &regex::Captures<'_>| {
+            if let Some(port) = managed.get(&parts[2]) {
+                format!("{}{port}{}", &parts[1], &parts[4])
+            } else {
+                parts[0].to_owned()
+            }
+        })
+        .into_owned()
 }
 
 #[cfg(test)]

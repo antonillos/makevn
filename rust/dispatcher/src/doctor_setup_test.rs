@@ -1,7 +1,8 @@
 use crate::doctor_config::update_settings;
 use crate::doctor_setup::{
     answer_updates, collect_questions, parse_kafka_endpoints, proposed_port, setup_token,
-    valid_health_url, valid_profiles, OptionValue, Question, QuestionInputs, QuestionKind, SetupError,
+    valid_health_url, valid_profiles, OptionValue, Question, QuestionInputs, QuestionKind,
+    SetupError,
 };
 use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
@@ -12,81 +13,21 @@ use std::sync::LazyLock;
 
 const PORT_BLOCK_HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
 const PORT_BLOCK_FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
-
-/// Rebuild the managed block and synchronize assignments elsewhere in the file.
 fn compose_ports_file_text(
     original: &str,
     ports: &serde_json::Map<String, Value>,
-) -> Result<String, SetupError> {
-    let (body, mut managed) = read_port_block(original)?;
-    for (name, value) in ports {
-        let port = proposed_port(name, value)?;
-        managed.insert(name, port.to_string());
-    }
-    let body = rewrite_dotenv_ports(&body, &managed);
-    let mut output = format!("{PORT_BLOCK_HEADER}\n");
-    for (key, value) in managed {
-        output.push_str(key);
-        output.push('=');
-        output.push_str(&value);
-        output.push('\n');
-    }
-    output.push_str(PORT_BLOCK_FOOTER);
-    output.push('\n');
-    output.push_str(&body);
-    Ok(output)
+) -> Result<String, super::SetupError> {
+    super::compose_ports_file_text(original, ports)
 }
 
-fn read_port_block(original: &str) -> Result<(String, BTreeMap<&str, String>), SetupError> {
-    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?m)^# BEGIN MAKEVN COMPOSE PORTS\r?\n",
-            r"((?:[A-Za-z_][A-Za-z0-9_]*=[0-9]+\r?\n)+)",
-            r"# END MAKEVN COMPOSE PORTS(?:\r?\n|\z)",
-        ))
-        .expect("valid managed port block pattern")
-    });
-    let count = |marker| original.lines().filter(|line| *line == marker).count();
-    match BLOCK.captures(original) {
-        None if count(PORT_BLOCK_HEADER) == 0 && count(PORT_BLOCK_FOOTER) == 0 => {
-            Ok((original.to_owned(), BTreeMap::new()))
-        }
-        Some(block) if count(PORT_BLOCK_HEADER) == 1 && count(PORT_BLOCK_FOOTER) == 1 => {
-            let span = block.get(0).expect("entire matched block").range();
-            let assignments = block.get(1).expect("matched assignments").as_str();
-            let managed = assignments
-                .lines()
-                .filter_map(|line| line.split_once('='))
-                .map(|(key, value)| (key, value.to_owned()))
-                .collect();
-            let body = [&original[..span.start], &original[span.end..]].concat();
-            Ok((body, managed))
-        }
-        _ => Err(SetupError::Invalid(
-            "The MakeVN Compose port block in the environment file is malformed.".to_string(),
-        )),
-    }
+fn read_port_block(
+    original: &str,
+) -> Result<(String, BTreeMap<String, String>), super::SetupError> {
+    super::read_port_block(original)
 }
 
-fn rewrite_dotenv_ports(original: &str, managed: &BTreeMap<&str, String>) -> String {
-    // Match whole assignments so a key-like line inside a quoted value is data.
-    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?m)^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*[=:][ \t]*)",
-            r#"('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^'"\r\n][^\r\n]*?|)"#,
-            r"((?:[ \t]+#[^\r\n]*)?[ \t]*\r?)$",
-        ))
-        .expect("valid dotenv assignment pattern")
-    });
-    ASSIGNMENT
-        .replace_all(original, |parts: &Captures<'_>| {
-            if let Some(port) = managed.get(&parts[2]) {
-                format!("{}{port}{}", &parts[1], &parts[4])
-            } else {
-                parts[0].to_owned()
-            }
-        })
-        .into_owned()
+fn rewrite_dotenv_ports(original: &str, managed: &BTreeMap<String, String>) -> String {
+    super::rewrite_dotenv_ports(original, managed)
 }
 
 fn temp_repo(name: &str) -> PathBuf {
@@ -491,9 +432,27 @@ fn compose_ports_require_a_validating_proposal() {
     )
     .expect_err("port range");
     assert!(error.message().contains("1 to 65535"));
-    let error = super::apply_answers(&snapshot, "supported", "", &token, &alone)
-        .expect_err("valid proposal awaits the integration layer");
-    assert!(error.message().contains("not wired into this build layer"));
+    // A valid proposal writes the worktree .env now that the rewrite is wired.
+    super::apply_answers(&snapshot, "supported", "", &token, &alone).expect("valid proposal");
+    let env = fs::read_to_string(repo.join(".env")).expect("env file");
+    assert!(env.starts_with(super::PORT_BLOCK_HEADER), "{env}");
+    assert!(env.contains("BOOT_PORT=8080\n"), "{env}");
+}
+
+#[test]
+fn compose_ports_rejects_config_alias_and_invalid_utf8() {
+    let repo = temp_repo("ports-preserve-bytes");
+    write_config(&repo, "");
+    let mut snapshot = super::SetupSnapshot::collect(&repo, Vec::new());
+    snapshot.compose_env_file = String::from(".makevn/../.makevn/config");
+    let proposal = json!({"MAKEVN_TEST_PORT_UNEXPORTED": 32123});
+    assert!(super::apply_compose_ports(&snapshot, &proposal).is_err());
+    snapshot.compose_env_file.clear();
+    let bytes = b"OTHER=\xff\n";
+    fs::write(repo.join(".env"), bytes).unwrap();
+    assert!(super::apply_compose_ports(&snapshot, &proposal).is_err());
+    assert_eq!(fs::read(repo.join(".env")).unwrap(), bytes);
+    fs::remove_dir_all(&repo).ok();
 }
 
 #[test]
@@ -778,4 +737,71 @@ fn python_json_control_escapes_match_legacy_token_bytes() {
 fn line_feed_splits_are_rejected_for_continuations() {
     let text = "A=1 \\\nB=2\n";
     assert!(crate::doctor_config::parse_state_text(text, "config").is_err());
+}
+
+#[test]
+fn compose_env_file_path_rejects_the_config_and_non_regular_files() {
+    let repo = temp_repo("env-path-guards");
+    write_config(&repo, "MAKEVN_COMPOSE_ENV_FILE=custom.env\n");
+    let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
+    assert_eq!(snapshot.compose_env_file, "custom.env");
+
+    // A config-pointing selection is refused.
+    fs::write(
+        repo.join(".makevn/config"),
+        "MAKEVN_COMPOSE_ENV_FILE=.makevn/config\n",
+    )
+    .unwrap();
+    let pointing = super::SetupSnapshot::collect(&repo, sample_questions());
+    let error = super::apply_compose_ports(&pointing, &json!({"BOOT_PORT": 8080}))
+        .expect_err("config-pointed env file");
+    assert!(
+        error.message().contains("other than .makevn/config"),
+        "{error:?}"
+    );
+
+    // A directory target never receives the block.
+    fs::create_dir_all(repo.join(".makevn/env-dir")).unwrap();
+    fs::write(
+        repo.join(".makevn/config"),
+        "MAKEVN_COMPOSE_ENV_FILE=.makevn/env-dir\n",
+    )
+    .unwrap();
+    let directory = super::SetupSnapshot::collect(&repo, sample_questions());
+    let error = super::apply_compose_ports(&directory, &json!({"BOOT_PORT": 8080}))
+        .expect_err("directory env file");
+    assert!(error.message().contains("regular file"), "{error:?}");
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+fn compose_env_publish_rejects_racing_changes_and_keeps_the_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = temp_repo("env-publish");
+    write_config(&repo, "");
+    let env = repo.join(".env");
+    fs::write(&env, "OTHER=1\n").unwrap();
+    fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
+    let token = snapshot.token();
+    let answers = Map::from_iter([(String::from("compose_ports"), json!({"BOOT_PORT": 8080}))]);
+    super::apply_answers(&snapshot, "supported", "", &token, &answers).expect("apply");
+    let text = fs::read_to_string(&env).unwrap();
+    assert!(text.contains("BOOT_PORT=8080\n"), "{text}");
+    assert!(text.contains("OTHER=1\n"), "{text}");
+    let mode = fs::metadata(&env).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "the previous mode is preserved");
+
+    // A second application updates the block in place, keeping the unmanaged bytes.
+    let ported = Map::from_iter([(String::from("compose_ports"), json!({"BOOT_PORT": 9090}))]);
+    let refreshed = super::SetupSnapshot::collect(&repo, sample_questions());
+    let token = refreshed.token();
+    super::apply_answers(&refreshed, "supported", "", &token, &ported).expect("reapply");
+    let text = fs::read_to_string(&env).unwrap();
+    assert!(text.contains("BOOT_PORT=9090\n"), "{text}");
+    assert!(text.contains("OTHER=1\n"), "{text}");
+    assert_eq!(text.matches("BOOT_PORT=").count(), 1, "{text}");
+    fs::remove_dir_all(&repo).ok();
 }
