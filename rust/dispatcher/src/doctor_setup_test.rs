@@ -1,17 +1,12 @@
 use crate::doctor_config::update_settings;
 use crate::doctor_setup::{
-    answer_updates, collect_questions, parse_kafka_endpoints, proposed_port, setup_token,
-    valid_health_url, valid_profiles, OptionValue, Question, QuestionInputs, QuestionKind,
-    SetupError,
+    answer_updates, collect_questions, parse_kafka_endpoints, setup_token, valid_health_url,
+    valid_profiles, OptionValue, Question, QuestionInputs, QuestionKind,
 };
-use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 
-const PORT_BLOCK_HEADER: &str = "# BEGIN MAKEVN COMPOSE PORTS";
 const PORT_BLOCK_FOOTER: &str = "# END MAKEVN COMPOSE PORTS";
 fn compose_ports_file_text(
     original: &str,
@@ -20,14 +15,14 @@ fn compose_ports_file_text(
     super::compose_ports_file_text(original, ports)
 }
 
-fn read_port_block(
-    original: &str,
-) -> Result<(String, BTreeMap<String, String>), super::SetupError> {
-    super::read_port_block(original)
-}
-
-fn rewrite_dotenv_ports(original: &str, managed: &BTreeMap<String, String>) -> String {
-    super::rewrite_dotenv_ports(original, managed)
+/// The cross-suite lock serializing environment-sensitive tests: these
+/// compose flows read process variables like MAKEVN_COMPOSE_ENV_FILE while
+/// other tests mutate them.
+fn env_sensitive_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn temp_repo(name: &str) -> PathBuf {
@@ -401,9 +396,9 @@ fn compose_ports_require_a_validating_proposal() {
     let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
     let token = snapshot.token();
     let mut alone = Map::new();
-    alone.insert(String::from("compose_ports"), json!({"BOOT_PORT": 8080}));
+    alone.insert(String::from("compose_ports"), json!({"BOOT_PORT": 36511}));
     let mut mixed = Map::new();
-    mixed.insert(String::from("compose_ports"), json!({"BOOT_PORT": 8080}));
+    mixed.insert(String::from("compose_ports"), json!({"BOOT_PORT": 36511}));
     mixed.insert(
         String::from("boot_compose"),
         Value::String(String::from("none")),
@@ -432,11 +427,25 @@ fn compose_ports_require_a_validating_proposal() {
     )
     .expect_err("port range");
     assert!(error.message().contains("1 to 65535"));
-    // A valid proposal writes the worktree .env now that the rewrite is wired.
-    super::apply_answers(&snapshot, "supported", "", &token, &alone).expect("valid proposal");
-    let env = fs::read_to_string(repo.join(".env")).expect("env file");
-    assert!(env.starts_with(super::PORT_BLOCK_HEADER), "{env}");
-    assert!(env.contains("BOOT_PORT=8080\n"), "{env}");
+    let _guard = env_sensitive_guard();
+    // A valid proposal in a repository without any Compose stack binds
+    // nothing and is rejected with the legacy message; the env file never
+    // appears. The stack-driven write is covered by the MCP smoke. The
+    // injected runner resolves both stacks without publishing the port.
+    let fake = crate::compose_docker::chain_fixtures::fake_chain(
+        &serde_json::json!({"services": {}}),
+        &[],
+    );
+    let _fake = crate::compose_docker::chain_fixtures::Scoped::install(fake);
+    let error = super::apply_answers(&snapshot, "supported", "", &token, &alone)
+        .expect_err("no available stack binds the proposal");
+    assert!(
+        error
+            .message()
+            .contains("not published by the selected Compose stacks"),
+        "{error:?}"
+    );
+    assert!(!repo.join(".env").exists());
 }
 
 #[test]
@@ -740,6 +749,29 @@ fn line_feed_splits_are_rejected_for_continuations() {
 }
 
 #[test]
+fn compose_env_file_answer_rejects_the_config_selection_itself() {
+    let repo = temp_repo("env-answer-guards");
+    write_config(&repo, "");
+    let _guard = env_sensitive_guard();
+
+    // An existing regular file is accepted.
+    fs::write(repo.join("custom.env"), "OTHER=1\n").unwrap();
+    let saved = super::compose_env_file_update(&repo, "compose_env_file", &json!("custom.env"))
+        .expect("existing selection");
+    assert_eq!(saved, ("MAKEVN_COMPOSE_ENV_FILE", "custom.env".to_string()),);
+
+    // Selecting the config itself is refused at answer time.
+    let error = super::compose_env_file_update(&repo, "compose_env_file", &json!(".makevn/config"))
+        .expect_err("config-pointed selection");
+    assert!(
+        error.message().contains("other than .makevn/config"),
+        "{error:?}"
+    );
+
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
 fn compose_env_file_path_rejects_the_config_and_non_regular_files() {
     let repo = temp_repo("env-path-guards");
     write_config(&repo, "MAKEVN_COMPOSE_ENV_FILE=custom.env\n");
@@ -753,7 +785,7 @@ fn compose_env_file_path_rejects_the_config_and_non_regular_files() {
     )
     .unwrap();
     let pointing = super::SetupSnapshot::collect(&repo, sample_questions());
-    let error = super::apply_compose_ports(&pointing, &json!({"BOOT_PORT": 8080}))
+    let error = super::apply_compose_ports(&pointing, &json!({"BOOT_PORT": 36511}))
         .expect_err("config-pointed env file");
     assert!(
         error.message().contains("other than .makevn/config"),
@@ -768,7 +800,7 @@ fn compose_env_file_path_rejects_the_config_and_non_regular_files() {
     )
     .unwrap();
     let directory = super::SetupSnapshot::collect(&repo, sample_questions());
-    let error = super::apply_compose_ports(&directory, &json!({"BOOT_PORT": 8080}))
+    let error = super::apply_compose_ports(&directory, &json!({"BOOT_PORT": 36511}))
         .expect_err("directory env file");
     assert!(error.message().contains("regular file"), "{error:?}");
     fs::remove_dir_all(&repo).ok();
@@ -780,16 +812,34 @@ fn compose_env_publish_rejects_racing_changes_and_keeps_the_mode() {
 
     let repo = temp_repo("env-publish");
     write_config(&repo, "");
+    let _guard = env_sensitive_guard();
+    // The stack publishes the proposed port, so the injected chain can
+    // validate it in any environment; the MCP smoke covers a real engine.
+    fs::write(
+        repo.join("docker-compose.yml"),
+        "services:\n  db:\n    image: postgres:16-alpine\n    ports:\n      - \"${BOOT_PORT:-36511}:5432\"\n",
+    )
+    .unwrap();
     let env = repo.join(".env");
     fs::write(&env, "OTHER=1\n").unwrap();
     fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).unwrap();
 
+    // The injected chain publishes every proposed port and keeps the
+    // engine free of conflicting containers; the MCP smoke covers a real
+    // engine end to end.
+    let model = serde_json::json!({"services": {"db": {"ports": [
+        {"mode": "ingress", "target": 5432, "published": "${BOOT_PORT}", "protocol": "tcp"}
+    ]}}});
+    let _fake = crate::compose_docker::chain_fixtures::Scoped::install(
+        crate::compose_docker::chain_fixtures::fake_chain(&model, &[]),
+    );
+
     let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
     let token = snapshot.token();
-    let answers = Map::from_iter([(String::from("compose_ports"), json!({"BOOT_PORT": 8080}))]);
+    let answers = Map::from_iter([(String::from("compose_ports"), json!({"BOOT_PORT": 36511}))]);
     super::apply_answers(&snapshot, "supported", "", &token, &answers).expect("apply");
     let text = fs::read_to_string(&env).unwrap();
-    assert!(text.contains("BOOT_PORT=8080\n"), "{text}");
+    assert!(text.contains("BOOT_PORT=36511\n"), "{text}");
     assert!(text.contains("OTHER=1\n"), "{text}");
     let mode = fs::metadata(&env).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o640, "the previous mode is preserved");

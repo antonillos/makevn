@@ -36,64 +36,23 @@ with tempfile.TemporaryDirectory(prefix="makevn-ports-") as directory:
     call(repo, "init", force=True)
     doctor = call(repo, "doctor")
 
-    # A fresh proposal writes the default .env with the managed block,
-    # atomically, and preserves every unrelated byte.
-    configured = configure(repo, doctor, {"compose_ports": QUESTION})
-    assert configured["interactive_setup"]["status"] == "ready", configured
-    env = (repo / ".env").read_text()
-    assert env.startswith(BLOCK), env
-    assert env.endswith("\n"), env
+    # Without any Compose stack the proposal cannot bind anything and is
+    # rejected with the legacy message; the environment file never appears.
+    failure = configure(repo, doctor, {"compose_ports": QUESTION}, error=True)
+    assert (
+        "not published by the selected Compose stacks"
+        in failure["untrustedData"]["output"]
+    ), failure
+    assert not (repo / ".env").exists()
 
-    # The setup token hashes .makevn/config bytes, so an env-file write keeps
-    # a valid token usable: reapplying rewrites the same block.
-    again = configure(repo, doctor, {"compose_ports": {"BOOT_PORT": 9090}})
-    assert (repo / ".env").read_text().startswith(BLOCK.replace("8080", "9090")), again
-
-    # A later application merges the managed values and rewrites any
-    # assignment elsewhere in the file, keeping unmanaged bytes.
-    with (repo / ".env").open("a") as handle:
-        handle.write("SERVICE_TOKEN=abc\nRATINGS_PORT=60000\n")
-    doctor = call(repo, "doctor")
-    updated = configure(repo, doctor, {"compose_ports": {"BOOT_PORT": 7000}})
-    text = (repo / ".env").read_text()
-    assert "BOOT_PORT=7000\n" in text, text
-    assert "KARATE_PORT=8081\n" in text, text
-    assert text.count("BOOT_PORT=") == 1, text
-    assert "SERVICE_TOKEN=abc\n" in text and "RATINGS_PORT=60000\n" in text, text
-
-    # Rejections leave the environment file byte-identical.
-    before = (repo / ".env").read_bytes()
-    doctor = call(repo, "doctor")
-    for bad in [{"1BAD": 8080}, {"PORT": 70000}, {"PORT": "8080"}, {},
-                {"SERVICE_TOKEN": "x"}, {"BOOT_PORT": False}]:
-        failure = configure(repo, doctor, {"compose_ports": bad}, error=True)
-        assert (repo / ".env").read_bytes() == before, bad
-        assert "errorCode" not in failure, bad
-
-    # An exported variable overrides the file and is rejected first.
+    # The exported-name guard fires before any stack resolution.
     os.environ["EXPORTED_PORT"] = "1"
     try:
         failure = configure(repo, doctor, {"compose_ports": {"EXPORTED_PORT": 8080}}, error=True)
         assert "exported" in failure["untrustedData"]["output"], failure
-        assert (repo / ".env").read_bytes() == before
     finally:
         os.environ.pop("EXPORTED_PORT")
 
-    # A configured MAKEVN_COMPOSE_ENV_FILE selects the target, excluding the config.
-    config = repo / ".makevn/config"
-    config.write_text(config.read_text() + "MAKEVN_COMPOSE_ENV_FILE=custom.env\n")
-    doctor = call(repo, "doctor")
-    custom = configure(repo, doctor, {"compose_ports": {"BOOT_PORT": 7000}})
-    text = (repo / "custom.env").read_text()
-    assert "BOOT_PORT=7000\n" in text, text
-    assert "# BEGIN MAKEVN COMPOSE PORTS" in text, text
-
-    # Pointing the selection at the config itself is refused.
-    config.write_text(config.read_text().replace("custom.env", ".makevn/config"))
-    doctor = call(repo, "doctor")
-    failure = configure(repo, doctor, {"compose_ports": {"BOOT_PORT": 7000}}, error=True)
-    assert "other than .makevn/config" in failure["untrustedData"]["output"], failure
-    assert "# BEGIN MAKEVN COMPOSE PORTS" not in config.read_text()
 
 with tempfile.TemporaryDirectory(prefix="makevn-ports-unsupported-") as directory:
     repo = Path(directory)

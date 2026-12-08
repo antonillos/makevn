@@ -437,7 +437,8 @@ pub(crate) fn publish_env_bytes(
     let mode = current_mode(path);
     let mut staged = staged_file(path)?;
     write_staged(&mut staged, content, mode).map_err(ConfigError::Invalid)?;
-    if current_bytes(path) != original {
+    let current = current_bytes(path);
+    if current != original {
         return Err(ConfigError::Stale);
     }
     fs::rename(staged.path(), path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
@@ -516,7 +517,7 @@ fn publish_config(
 /// short retry loop keeps concurrent attempts from colliding; the `Drop`
 /// impl below removes a leftover file so a failed read can never wedge
 /// the next save.
-fn staged_file(path: &Path) -> Result<StagedFile, ConfigError> {
+pub(crate) fn staged_file(path: &Path) -> Result<StagedFile, ConfigError> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -560,7 +561,7 @@ fn staged_file(path: &Path) -> Result<StagedFile, ConfigError> {
     })
 }
 
-struct StagedFile {
+pub(crate) struct StagedFile {
     file: fs::File,
     path: PathBuf,
     /// Set once rename publishes the file; the drop cleanup then skips it.
@@ -568,7 +569,7 @@ struct StagedFile {
 }
 
 impl StagedFile {
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
@@ -589,7 +590,11 @@ impl Drop for StagedFile {
 ///
 /// Mode adjustment failures abort the update instead of silently writing
 /// a replacement readable by other users.
-fn write_staged(staged: &mut StagedFile, content: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_staged(
+    staged: &mut StagedFile,
+    content: &[u8],
+    mode: u32,
+) -> Result<(), String> {
     staged
         .file
         .write_all(content)

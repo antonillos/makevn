@@ -525,7 +525,16 @@ fn compose_env_file(repo: &Path, value: &str) -> Result<String, SetupError> {
             "compose_env_file requires a single-line path or an empty string.".to_string(),
         ));
     }
-    if !value.is_empty() && !repo.join(value).is_file() {
+    if value.is_empty() {
+        return Ok(value.to_string());
+    }
+    let path = repo.join(value);
+    if path == repo.join(".makevn/config") {
+        return Err(SetupError::Invalid(
+            "Select a Compose environment file other than .makevn/config.".to_string(),
+        ));
+    }
+    if !path.is_file() {
         return Err(SetupError::Invalid(format!(
             "Compose environment file {value:?} must be an existing file. Resolve relative paths from the worktree root."
         )));
@@ -736,21 +745,40 @@ pub(crate) struct SetupSnapshot {
     pub(crate) config: Option<Vec<u8>>,
     pub(crate) config_path: PathBuf,
     pub(crate) compose_env_file: String,
+    pub(crate) boot_compose_file: String,
+    pub(crate) e2e_compose_file: String,
 }
 
 impl SetupSnapshot {
     pub(crate) fn collect(repo: &Path, questions: Vec<Question>) -> SetupSnapshot {
         let config_path = repo.join(".makevn/config");
         let config = fs::read(&config_path).ok();
-        let compose_env_file = config
+        let (assignments, compose_env_file) = config
             .as_deref()
-            .and_then(|bytes| selected_compose_env_file(bytes));
+            .and_then(|bytes| {
+                let assignments = crate::doctor_config::parse_state_text(
+                    &String::from_utf8_lossy(bytes),
+                    "config",
+                )
+                .ok()?;
+                let compose_env_file = assignments
+                    .iter()
+                    .filter(|entry| entry.key == "MAKEVN_COMPOSE_ENV_FILE")
+                    .next_back()
+                    .map(|entry| entry.value.clone());
+                Some((assignments, compose_env_file))
+            })
+            .unwrap_or_else(|| (Vec::new(), None));
+        let (boot_compose_file, e2e_compose_file) =
+            crate::doctor_core::compose_snapshot_files(repo, &assignments);
         SetupSnapshot {
             repo: repo.to_path_buf(),
             questions,
             config,
             config_path,
             compose_env_file: compose_env_file.unwrap_or_default(),
+            boot_compose_file,
+            e2e_compose_file,
         }
     }
 
@@ -843,11 +871,53 @@ pub(crate) fn apply_compose_ports(
     ports: &Value,
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
+    let original_env = prepare_candidate(snapshot, proposal)?;
+    reject_conflicts(original_env.verified?)?;
+    crate::doctor_config::publish_env_bytes(
+        &original_env.path,
+        original_env.content.as_bytes(),
+        Some(&original_env.original),
+    )
+    .map_err(into_setup_error)?;
+    Ok(ApplyOutcome::Saved)
+}
+
+/// The staged candidate: the rewritten environment text verified by the
+/// full Docker chain before the caller publishes it.
+struct VerifiedCandidate {
+    path: std::path::PathBuf,
+    content: String,
+    original: Vec<u8>,
+    verified: Result<Vec<crate::compose_docker::Conflict>, SetupError>,
+}
+
+/// Build the candidate environment text, stage it next to the target, run
+/// the verification chain over it, and always remove the staged file.
+fn prepare_candidate(
+    snapshot: &SetupSnapshot,
+    proposal: &serde_json::Map<String, Value>,
+) -> Result<VerifiedCandidate, SetupError> {
     let path = compose_env_file_path(snapshot)?;
     let (original, content) = compose_ports_content(&path, proposal)?;
-    crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
-        .map_err(into_setup_error)?;
-    Ok(ApplyOutcome::Saved)
+    let stacks = crate::compose_docker::stack_files_for(
+        &snapshot.boot_compose_file,
+        &snapshot.e2e_compose_file,
+    );
+    let candidate = stage_candidate(&path, &content)?;
+    let verified = crate::compose_docker::verify_chain(
+        &snapshot.repo,
+        &stacks,
+        candidate.path(),
+        &validated_ports(proposal),
+        content.as_bytes(),
+    )
+    .map_err(SetupError::Invalid);
+    Ok(VerifiedCandidate {
+        path,
+        content,
+        original,
+        verified,
+    })
 }
 
 fn compose_ports_content(
@@ -868,8 +938,17 @@ fn compose_ports_content(
     Ok((original, content))
 }
 
-/// The validated proposal object, with the legacy nonempty-object rule and
-/// the exported-name guard.
+/// Write the candidate scratch file beside the target environment file.
+fn stage_candidate(
+    path: &Path,
+    content: &str,
+) -> Result<crate::doctor_config::StagedFile, SetupError> {
+    let mut candidate = crate::doctor_config::staged_file(path).map_err(into_setup_error)?;
+    crate::doctor_config::write_staged(&mut candidate, content.as_bytes(), 0o600)
+        .map_err(SetupError::Invalid)?;
+    Ok(candidate)
+}
+
 fn compose_ports_proposal(ports: &Value) -> Result<&serde_json::Map<String, Value>, SetupError> {
     let proposal = ports.as_object().ok_or_else(|| {
         SetupError::Invalid(
@@ -894,19 +973,37 @@ fn compose_ports_proposal(ports: &Value) -> Result<&serde_json::Map<String, Valu
     Ok(proposal)
 }
 
+/// The proposal as validated integer ports for the Docker chain.
+fn validated_ports(
+    proposal: &serde_json::Map<String, Value>,
+) -> std::collections::BTreeMap<String, u16> {
+    proposal
+        .iter()
+        .map(|(name, value)| {
+            let port = u16::try_from(value.as_u64().expect("validated integer ports"))
+                .expect("validated port range");
+            (name.clone(), port)
+        })
+        .collect()
+}
+
+/// The legacy conflict failure: reasons joined like PortConflict.
+fn reject_conflicts(conflicts: Vec<crate::compose_docker::Conflict>) -> Result<(), SetupError> {
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    let joined = conflicts
+        .iter()
+        .map(|conflict| conflict.reason.clone())
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(SetupError::Invalid(joined))
+}
+
 /// The environment file the proposal writes, mirroring the legacy guard
 /// chain: a configured selection or `.env`, never the config itself, and
 /// always a regular in-worktree file.
 /// The `MAKEVN_COMPOSE_ENV_FILE` assignment in the config snapshot, if any.
-fn selected_compose_env_file(config: &[u8]) -> Option<String> {
-    let text = String::from_utf8(config.to_vec()).ok()?;
-    let assignments = crate::doctor_config::parse_state_text(&text, "config").ok()?;
-    assignments
-        .into_iter()
-        .filter(|entry| entry.key == "MAKEVN_COMPOSE_ENV_FILE")
-        .next_back()
-        .map(|entry| entry.value)
-}
 
 fn compose_env_file_path(snapshot: &SetupSnapshot) -> Result<std::path::PathBuf, SetupError> {
     let relative = if snapshot.compose_env_file.is_empty() {

@@ -1061,6 +1061,12 @@ fn recommendation_next(init_status: &str, supported: bool) -> String {
     }
 }
 
+/// The snapshot values for the selected boot and e2e compose stacks.
+pub(crate) fn compose_snapshot_files(repo_root: &Path, config: &[Assignment]) -> (String, String) {
+    let verdict = ComposeVerdict::derive(repo_root, config);
+    (verdict.boot, verdict.e2e)
+}
+
 struct ComposeVerdict {
     boot: String,
     e2e: String,

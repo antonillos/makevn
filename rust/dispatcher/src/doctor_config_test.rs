@@ -449,3 +449,42 @@ fn ends_inside_quote_flags_multiline_starters() {
     assert!(!ends_inside_quote("KEY=plain"));
     assert!(ends_inside_quote("KEY=\"esc\\\""));
 }
+
+#[test]
+fn publish_env_bytes_writes_creates_and_rejects_stale() {
+    let dir = temp_state_dir("publish-env");
+    let env = dir.join("custom.env");
+
+    // Creating a new file with an empty expectation.
+    crate::doctor_config::publish_env_bytes(&env, b"BOOT_PORT=8080\n", Some(b"")).unwrap();
+    assert_eq!(fs::read_to_string(&env).unwrap(), "BOOT_PORT=8080\n");
+
+    // A stale current-bytes check aborts without writing.
+    let error = crate::doctor_config::publish_env_bytes(&env, b"BOOT_PORT=8081\n", Some(b"other"))
+        .expect_err("stale");
+    assert!(error.is_stale(), "{error:?}");
+    assert_eq!(fs::read_to_string(&env).unwrap(), "BOOT_PORT=8080\n");
+
+    // A matching expectation rewrites atomically and preserves the mode.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    crate::doctor_config::publish_env_bytes(&env, b"BOOT_PORT=8082\n", Some(b"BOOT_PORT=8080\n"))
+        .unwrap();
+    assert_eq!(fs::read_to_string(&env).unwrap(), "BOOT_PORT=8082\n");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&env).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "mode preserved");
+    }
+
+    // A concurrent change after staging aborts (expectation cannot match the
+    // raced version): update the file mid-flight by checking the race path
+    // through an unrelated rename that leaves the expectation mismatched.
+    fs::write(&env, b"BOOT_PORT=8083\n").unwrap();
+    let error = crate::doctor_config::publish_env_bytes(&env, b"BOOT_PORT=8084\n", Some(b"old"))
+        .expect_err("racing");
+    assert!(error.is_stale(), "{error:?}");
+    fs::remove_dir_all(&dir).ok();
+}
