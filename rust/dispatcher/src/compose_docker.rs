@@ -1,0 +1,693 @@
+//! Docker/Compose verification chain for the makevn compose-ports flow.
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// One ports entry a Compose model publishes for a service.
+#[derive(Debug, Clone)]
+pub(crate) struct PortRequest {
+    pub(crate) service: String,
+    pub(crate) port: u16,
+    pub(crate) protocol: String,
+    pub(crate) host: Option<String>,
+}
+
+/// A conflict verdict the legacy report renders.
+#[derive(Debug)]
+pub(crate) struct Conflict {
+    pub(crate) reason: String,
+}
+
+/// The command the chain uses, mirroring compose_command: the standalone
+/// binary first, then the docker compose plugin.
+pub(crate) fn compose_command(repo: &Path) -> Option<Vec<String>> {
+    if standalone_exists() {
+        return Some(vec![String::from("docker-compose")]);
+    }
+    let version = query(repo, &["docker", "compose", "version"])?;
+    version
+        .status
+        .success()
+        .then(|| vec![String::from("docker"), String::from("compose")])
+}
+
+fn standalone_exists() -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join("docker-compose"))
+            .any(|candidate| candidate.is_file())
+    })
+}
+
+/// Run one query with the legacy capture shape.
+pub(crate) fn query(repo: &Path, argv: &[&str]) -> Option<std::process::Output> {
+    let mut command = Command::new(argv[0]);
+    command.args(&argv[1..]);
+    // Compose/docker model commands need the repo as cwd; pure queries do
+    // not, and a concurrently-removed cwd must not fail the spawn.
+    if repo.is_dir() {
+        command.current_dir(repo);
+    }
+    command.output().ok()
+}
+
+/// One resolved Compose invocation argument build, mirroring compose_args:
+/// project scope first, the candidate env file, and the compose + override
+/// files resolved.
+pub(crate) fn compose_args(
+    repo: &Path,
+    compose: &Path,
+    override_path: Option<&Path>,
+    candidate_env: Option<&Path>,
+) -> Vec<String> {
+    let mut args = project_args_scope(repo, compose);
+    if let Some(env_file) = candidate_env {
+        args.push("--env-file".to_owned());
+        args.push(env_file.display().to_string());
+    }
+    args.push("-f".to_owned());
+    args.push(resolve_display(compose));
+    if let Some(over) = override_path.filter(|path| path.is_file()) {
+        args.push("-f".to_owned());
+        args.push(resolve_display(over));
+    }
+    args
+}
+
+fn resolve_display(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+/// The legacy worktree-scoped project name: a ten-character digest over the
+/// repo and compose pair, only when MAKEVN_COMPOSE_PROJECT_SCOPE=worktree.
+fn project_args_scope(repo: &Path, compose: &Path) -> Vec<String> {
+    if std::env::var("MAKEVN_COMPOSE_PROJECT_SCOPE").as_deref() != Ok("worktree") {
+        return Vec::new();
+    }
+    let repo_display = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let compose_display = std::fs::canonicalize(compose).unwrap_or_else(|_| compose.to_path_buf());
+    let raw = format!("{}\0{}", repo_display.display(), compose_display.display());
+    let digest = digest_hex(raw.as_bytes());
+    vec![String::from("-p"), format!("makevn-{digest}")]
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize()[..10]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The fixed port requests of a resolved Compose model.
+pub(crate) fn fixed_port_requests(model: &serde_json::Value) -> Vec<PortRequest> {
+    model
+        .get("services")
+        .and_then(Value::as_object)
+        .map(|services| {
+            services
+                .iter()
+                .flat_map(|(service, definition)| service_ports(service, definition))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn service_ports(service: &str, definition: &Value) -> Vec<PortRequest> {
+    definition
+        .get("ports")
+        .and_then(Value::as_array)
+        .map(|ports| {
+            ports
+                .iter()
+                .filter_map(|port| fixed_request(service, port))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn fixed_request(service: &str, port: &Value) -> Option<PortRequest> {
+    // The legacy check stringifies first, so `"25543"` and `25543` both count
+    // as fixed publishes, and `0` (or `"0"`) means dynamic and skips.
+    let published = match port.get("published") {
+        Some(Value::String(text)) => text.parse::<u32>().ok(),
+        Some(number) => number
+            .as_u64()
+            .and_then(|value| u16::try_from(value).ok())
+            .map(u32::from),
+        None => None,
+    }?;
+    let value = u16::try_from(published).ok().filter(|value| *value != 0)?;
+    Some(PortRequest {
+        service: service.to_owned(),
+        port: value,
+        protocol: port
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or("tcp")
+            .to_owned(),
+        host: port
+            .get("host_ip")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+/// Resolve the Compose model the current env file candidate yields.
+pub(crate) fn resolved_model(
+    repo: &Path,
+    command: &[String],
+    compose: &Path,
+    override_path: Option<&Path>,
+    candidate_env: &Path,
+) -> Result<serde_json::Value, String> {
+    let mut argv = command.to_vec();
+    argv.extend(compose_args(
+        repo,
+        compose,
+        override_path,
+        Some(candidate_env),
+    ));
+    argv.extend([
+        String::from("config"),
+        String::from("--format"),
+        String::from("json"),
+    ]);
+    let output = query(repo, &argv.iter().map(String::as_str).collect::<Vec<_>>())
+        .ok_or_else(|| String::from("Docker Compose is unavailable."))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "The Compose model could not be resolved: {}",
+            detail.lines().next().unwrap_or_default()
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("Compose returned an invalid model: {error}"))
+}
+
+/// Whether two address strings overlap like the legacy addresses_overlap.
+pub(crate) fn addresses_overlap(requested: Option<&str>, bound: &str) -> bool {
+    let Some(requested) = requested.filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    if let (Ok(requested), Ok(bound)) = (
+        requested.parse::<std::net::IpAddr>(),
+        bound.parse::<std::net::IpAddr>(),
+    ) {
+        return requested == bound || requested.is_unspecified() || bound.is_unspecified();
+    }
+    requested == bound
+}
+
+/// Conflicts among the running containers' published bindings.
+pub(crate) fn published_conflicts(
+    requests: &[PortRequest],
+    records: &[serde_json::Value],
+) -> Vec<Conflict> {
+    let mut conflicts = Vec::new();
+    for record in records {
+        collect_record_conflicts(record, requests, &mut conflicts);
+    }
+    conflicts
+}
+
+/// Every request one container record's bindings collide with.
+fn collect_record_conflicts(
+    record: &serde_json::Value,
+    requests: &[PortRequest],
+    conflicts: &mut Vec<Conflict>,
+) {
+    let container = record["Name"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_start_matches('/');
+    let bindings = match record["NetworkSettings"]["Ports"].as_object() {
+        Some(bindings) => bindings,
+        None => return,
+    };
+    for (container_port, endpoints) in bindings {
+        let protocol = container_port.split('/').nth(1).unwrap_or("tcp");
+        let endpoints = endpoints.as_array().map(Vec::as_slice).unwrap_or_default();
+        for endpoint in endpoints {
+            collect_endpoint_conflicts(container, protocol, endpoint, requests, conflicts);
+        }
+    }
+}
+
+/// Requests one published endpoint collides with.
+fn collect_endpoint_conflicts(
+    container: &str,
+    protocol: &str,
+    endpoint: &serde_json::Value,
+    requests: &[PortRequest],
+    conflicts: &mut Vec<Conflict>,
+) {
+    let host_port = endpoint["HostPort"].as_str();
+    let host_ip = endpoint["HostIp"].as_str().unwrap_or_default();
+    for request in requests {
+        if protocol == request.protocol
+            && host_port == Some(&request.port.to_string())
+            && addresses_overlap(request.host.as_deref(), host_ip)
+        {
+            conflicts.push(Conflict {
+                reason: format!(
+                    "{} port {} is published by Docker container {} at {}:{}.",
+                    protocol.to_uppercase(),
+                    request.port,
+                    container,
+                    host_ip,
+                    host_port.unwrap_or_default(),
+                ),
+            });
+        }
+    }
+}
+
+/// Conflicts for one proposed binding measured through host probes.
+pub(crate) fn host_conflicts(request: &PortRequest) -> Vec<Conflict> {
+    propose_binds(request.host.as_deref())
+        .iter()
+        .filter_map(|bind| probe(bind, request))
+        .collect()
+}
+
+fn propose_binds(host: Option<&str>) -> Vec<String> {
+    match host {
+        Some(value) if !value.is_empty() => vec![value.to_owned()],
+        _ => vec![String::from("0.0.0.0"), String::from("::")],
+    }
+}
+
+fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
+    use std::net::{IpAddr, TcpListener, UdpSocket};
+    let address: IpAddr = bind.parse().ok()?;
+    let endpoint = std::net::SocketAddr::new(address, request.port);
+    let bind_error = if request.protocol == "tcp" {
+        TcpListener::bind(endpoint).err()
+    } else {
+        UdpSocket::bind(endpoint).err()
+    }?;
+    let detail = match bind_error.kind() {
+        std::io::ErrorKind::AddrInUse => "address already in use".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        other => format!("system error {other:?}"),
+    };
+    Some(Conflict {
+        reason: format!(
+            "{} port {} is unavailable on {}: {}.",
+            request.protocol.to_uppercase(),
+            request.port,
+            bind,
+            detail,
+        ),
+    })
+}
+
+/// The binding requests the proposed ports must cover, like effective_ports:
+/// duplicates inside one stack with overlapping addresses conflict first.
+pub(crate) fn effective_ports(
+    stacks: &BTreeMap<String, Vec<PortRequest>>,
+    proposal: &BTreeMap<String, u16>,
+) -> Result<Vec<PortRequest>, String> {
+    let wanted: BTreeSet<u16> = proposal.values().copied().collect();
+    let matches = matched_requests(stacks, &wanted)?;
+    ensure_published(&matches, &wanted)?;
+    Ok(sorted_matches(matches))
+}
+
+/// The model requests the proposal needs, rejecting in-stack duplicates.
+fn matched_requests(
+    stacks: &BTreeMap<String, Vec<PortRequest>>,
+    wanted: &BTreeSet<u16>,
+) -> Result<Vec<PortRequest>, String> {
+    let mut matches = Vec::new();
+    for (name, stack) in stacks {
+        for (index, request) in stack.iter().enumerate() {
+            if !wanted.contains(&request.port) {
+                continue;
+            }
+            if let Some(earlier) = earlier_duplicate(stack[..index].iter(), request) {
+                return Err(format!(
+                    "{} services {} and {} both publish {} port {}.",
+                    name,
+                    request.service,
+                    earlier.service,
+                    request.protocol.to_uppercase(),
+                    request.port,
+                ));
+            }
+            matches.push(request.clone());
+        }
+    }
+    Ok(matches)
+}
+
+/// The first earlier same-stack binding the request duplicates.
+fn earlier_duplicate<'a>(
+    earlier: impl Iterator<Item = &'a PortRequest>,
+    request: &PortRequest,
+) -> Option<&'a PortRequest> {
+    earlier.into_iter().find(|other| {
+        other.port == request.port
+            && other.protocol == request.protocol
+            && (addresses_overlap(
+                request.host.as_deref(),
+                other.host.as_deref().unwrap_or_default(),
+            ) || addresses_overlap(
+                other.host.as_deref(),
+                request.host.as_deref().unwrap_or_default(),
+            ))
+    })
+}
+
+/// The legacy missing-ports check.
+fn ensure_published(matches: &[PortRequest], wanted: &BTreeSet<u16>) -> Result<(), String> {
+    let missing: Vec<u16> = wanted
+        .iter()
+        .filter(|port| !matches.iter().any(|request| request.port == **port))
+        .copied()
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "The proposed ports are not published by the selected Compose stacks: {}",
+        missing
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+    ))
+}
+
+fn sorted_matches(mut matches: Vec<PortRequest>) -> Vec<PortRequest> {
+    matches.sort_by_key(|request| {
+        format!(
+            "{}:{}:{}",
+            request.port,
+            request.protocol,
+            request.host.clone().unwrap_or_default()
+        )
+    });
+    matches
+}
+
+/// The running containers' published bindings (the legacy docker ps +
+/// docker inspect fetch behind docker_port_conflicts).
+pub(crate) fn running_records(repo: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let listed = query(repo, &["docker", "ps", "-q"])
+        .ok_or_else(|| String::from("Running Docker containers could not be checked."))?;
+    if !listed.status.success() {
+        return Err(String::from(
+            "Running Docker containers could not be checked.",
+        ));
+    }
+    let ids: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut argv: Vec<String> = vec![String::from("docker"), String::from("inspect")];
+    argv.extend(ids);
+    let str_argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let records = query(repo, &str_argv)
+        .ok_or_else(|| String::from("Docker port bindings could not be verified."))?;
+    if !records.status.success() {
+        return Err(String::from("Docker port bindings could not be verified."));
+    }
+    serde_json::from_slice(&records.stdout)
+        .map_err(|error| format!("Docker returned invalid container records: {error}"))
+}
+
+/// The legacy require_local_docker: verify the endpoint is a local socket
+/// when a context or host is configured; the default engine is accepted.
+pub(crate) fn require_local_socket(repo: &Path) -> Result<(), String> {
+    let configured = docker_endpoint_envs();
+    if configured.is_none() {
+        return Ok(());
+    }
+    verified_local_endpoint(repo, configured.as_ref())
+}
+
+/// The configured `DOCKER_CONTEXT`/`DOCKER_HOST` pair, when anything is set.
+enum EndpointSource {
+    Context(String),
+    Host(String),
+}
+
+fn docker_endpoint_envs() -> Option<EndpointSource> {
+    let context = std::env::var("DOCKER_CONTEXT")
+        .ok()
+        .filter(|value| !value.is_empty());
+    if let Some(context) = context {
+        return Some(EndpointSource::Context(context));
+    }
+    let host = std::env::var("DOCKER_HOST")
+        .ok()
+        .filter(|value| !value.is_empty());
+    host.map(EndpointSource::Host)
+}
+
+/// The context-inspect query for one configured source.
+fn inspect_argv(source: Option<&EndpointSource>) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        String::from("docker"),
+        String::from("context"),
+        String::from("inspect"),
+        String::from("--format"),
+        String::from("{{.Endpoints.docker.Host}}"),
+    ];
+    if let Some(EndpointSource::Context(context)) = source {
+        argv.push(context.clone());
+    }
+    argv
+}
+
+fn verified_local_endpoint(repo: &Path, source: Option<&EndpointSource>) -> Result<(), String> {
+    let argv = inspect_argv(source);
+    let str_argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let output = query(repo, &str_argv)
+        .ok_or_else(|| String::from("Docker context could not be verified."))?;
+    if !output.status.success() {
+        // With DOCKER_HOST alone the CLI refuses to inspect the default
+        // context (rc 8, empty stderr); the requirement is still verifiable
+        // from the configured endpoint itself.
+        if let Some(EndpointSource::Host(host)) = source {
+            if host.starts_with("unix://") {
+                return Ok(());
+            }
+        }
+        return Err(String::from("Docker context could not be verified."));
+    }
+    let endpoint = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if endpoint.starts_with("unix://") {
+        Ok(())
+    } else {
+        Err(String::from(
+            "Compose port configuration requires a local Docker socket to verify host ports.",
+        ))
+    }
+}
+
+/// The stack files the legacy proposal resolves: boot and e2e compose from
+/// the doctor snapshot.
+pub(crate) struct StackFiles {
+    pub(crate) name: &'static str,
+    pub(crate) path: Option<PathBuf>,
+}
+
+/// The two stacks a doctor snapshot exposes, mapped to chain inputs.
+pub(crate) fn stack_files_for(boot: &str, e2e: &str) -> Vec<StackFiles> {
+    vec![stack_file(boot, "boot"), stack_file(e2e, "Karate")]
+}
+
+fn stack_file(value: &str, name: &'static str) -> StackFiles {
+    let usable = !value.is_empty()
+        && value != "none"
+        && value != "not found"
+        && !value.starts_with("ambiguous");
+    StackFiles {
+        name,
+        path: usable.then(|| PathBuf::from(value)),
+    }
+}
+
+/// The complete legacy verification: local socket, resolved models,
+/// effective ports, sentinel proof, Docker bindings, then host probes.
+pub(crate) fn verify_chain(
+    repo: &Path,
+    stacks: &[StackFiles],
+    candidate_env: &Path,
+    proposal: &BTreeMap<String, u16>,
+    content: &[u8],
+) -> Result<Vec<Conflict>, String> {
+    let command = prepare_chain(repo)?;
+    let resolved = resolve_stacks(repo, &command, stacks, candidate_env)?;
+    let published = effective_ports(&resolved, proposal)?;
+    let records = running_records(repo)?;
+    let conflicts = conflict_report(&published, &records)?;
+    finalize_chain(
+        repo,
+        &command,
+        stacks,
+        candidate_env,
+        proposal,
+        content,
+        conflicts,
+    )
+}
+
+/// The prerequisite steps: the local-socket guard and the Compose command.
+fn prepare_chain(repo: &Path) -> Result<Vec<String>, String> {
+    require_local_socket(repo)?;
+    compose_command(repo).ok_or_else(|| String::from("Docker Compose is unavailable."))
+}
+
+/// The legacy tail: resolve the sentinel proof only when no conflict was
+/// found, then hand the conflict list back either way.
+#[allow(clippy::too_many_arguments)]
+fn finalize_chain(
+    repo: &Path,
+    command: &[String],
+    stacks: &[StackFiles],
+    candidate_env: &Path,
+    proposal: &BTreeMap<String, u16>,
+    content: &[u8],
+    conflicts: Vec<Conflict>,
+) -> Result<Vec<Conflict>, String> {
+    if !conflicts.is_empty() {
+        return Ok(conflicts);
+    }
+    sentinel_proof(repo, command, stacks, candidate_env, proposal, content)?;
+    Ok(conflicts)
+}
+
+/// The running-container and host-listener conflicts the legacy reports.
+fn conflict_report(
+    published: &[PortRequest],
+    records: &[serde_json::Value],
+) -> Result<Vec<Conflict>, String> {
+    let mut conflicts = published_conflicts(published, records);
+    if !conflicts.is_empty() {
+        return Ok(conflicts);
+    }
+    for request in published {
+        if records.iter().any(|record| covers_binding(record, request)) {
+            continue;
+        }
+        conflicts.extend(host_conflicts(request));
+    }
+    Ok(conflicts)
+}
+
+/// The legacy sentinel proof: re-resolve the stack models with distinct
+/// high sentinel ports substituted into the candidate file, proving every
+/// proposed variable controls a published binding.
+fn sentinel_proof(
+    repo: &Path,
+    command: &[String],
+    stacks: &[StackFiles],
+    candidate_env: &Path,
+    proposal: &BTreeMap<String, u16>,
+    content: &[u8],
+) -> Result<(), String> {
+    let sentinels = sentinel_values(proposal)?;
+    let original = std::str::from_utf8(content).map_err(|error| error.to_string())?;
+    let sentinel_bytes =
+        crate::doctor_setup::compose_ports_file_text(original, &sentinel_json(&sentinels))
+            .map_err(|error| error.message().to_owned())?;
+    let scratch =
+        candidate_env.with_file_name(format!(".makevn-ports-sentinel-{}", std::process::id()));
+    std::fs::write(&scratch, sentinel_bytes.as_bytes()).map_err(|error| error.to_string())?;
+    let resolved = resolve_stacks(repo, command, stacks, &scratch)?;
+    let proven = effective_ports(&resolved, &sentinels)
+        .map_err(|error| format!("Sentinel resolution rejected: {error}"));
+    let _ = std::fs::remove_file(&scratch);
+    proven.map(|_| ())
+}
+
+fn resolve_stacks(
+    repo: &Path,
+    command: &[String],
+    stacks: &[StackFiles],
+    candidate_env: &Path,
+) -> Result<BTreeMap<String, Vec<PortRequest>>, String> {
+    let mut resolved = BTreeMap::new();
+    for stack in stacks {
+        let Some(compose) = stack.path.as_ref() else {
+            continue;
+        };
+        if !compose.is_file() {
+            return Err(format!(
+                "Resolve the {} Compose selection before configuring ports.",
+                stack.name,
+            ));
+        }
+        let model = resolved_model(repo, command, compose, None, candidate_env)?;
+        resolved.insert(stack.name.to_owned(), fixed_port_requests(&model));
+    }
+    Ok(resolved)
+}
+
+fn sentinel_json(
+    values: &std::collections::BTreeMap<String, u16>,
+) -> serde_json::Map<String, serde_json::Value> {
+    values
+        .iter()
+        .map(|(name, port)| (name.clone(), serde_json::json!(port)))
+        .collect()
+}
+
+/// The legacy sentinel assignment: distinct ports above the excluded set.
+fn sentinel_values(
+    proposal: &std::collections::BTreeMap<String, u16>,
+) -> Result<std::collections::BTreeMap<String, u16>, String> {
+    let excluded: std::collections::BTreeSet<u16> = proposal.values().copied().collect();
+    let mut sentinels = std::collections::BTreeMap::new();
+    let mut candidate: u16 = 65535;
+    for name in proposal.keys() {
+        while excluded.contains(&candidate) {
+            candidate -= 1;
+        }
+        sentinels.insert(name.clone(), candidate);
+        candidate -= 1;
+    }
+    if sentinels.len() != proposal.len() {
+        return Err(String::from(
+            "Too many Compose port variables in one proposal.",
+        ));
+    }
+    Ok(sentinels)
+}
+
+/// Whether one container record already publishes the proposed binding.
+fn covers_binding(record: &serde_json::Value, request: &PortRequest) -> bool {
+    let bindings = record["NetworkSettings"]["Ports"].as_object();
+    let Some(bindings) = bindings else {
+        return false;
+    };
+    bindings.iter().any(|(container_port, endpoints)| {
+        container_port.split('/').nth(1).unwrap_or("tcp") == request.protocol
+            && endpoints
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .any(|endpoint| endpoint["HostPort"].as_str() == Some(&request.port.to_string()))
+    })
+}
+
+#[cfg(test)]
+#[path = "compose_docker_test.rs"]
+mod tests;

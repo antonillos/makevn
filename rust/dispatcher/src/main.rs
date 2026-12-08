@@ -31,6 +31,7 @@ mod agent_skills;
 mod agent_transaction;
 mod docker_resources;
 mod doctor_core;
+mod compose_docker;
 mod doctor_detection;
 mod doctor_profile;
 mod karate_workflow;

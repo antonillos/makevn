@@ -432,34 +432,45 @@ pub(crate) fn publish_env_bytes(
     expect: Option<&[u8]>,
 ) -> Result<(), ConfigError> {
     let _lock = hold_exclusive_lock(path).map_err(ConfigError::Invalid)?;
-    let original = if path.is_file() {
-        fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?
-    } else {
-        Vec::new()
-    };
-    if Some(original.as_slice()).as_ref() != expect.as_ref() {
-        return Err(ConfigError::Stale);
-    }
-    let mode = if path.is_file() {
-        fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode())
-            .map_err(|error| ConfigError::Invalid(error.to_string()))?
-    } else {
-        0o600
-    };
+    let original = current_bytes(path);
+    verify_expectation(&original, expect)?;
+    let mode = current_mode(path);
     let mut staged = staged_file(path)?;
     write_staged(&mut staged, content, mode).map_err(ConfigError::Invalid)?;
-    let current = if path.is_file() {
-        fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?
-    } else {
-        Vec::new()
-    };
+    let current = current_bytes(path);
     if current != original {
         return Err(ConfigError::Stale);
     }
     fs::rename(staged.path(), path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
     staged.mark_published();
     Ok(())
+}
+
+/// The on-disk bytes, or empty when the file does not exist yet.
+fn current_bytes(path: &Path) -> Vec<u8> {
+    if path.is_file() {
+        fs::read(path).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+fn verify_expectation(original: &[u8], expect: Option<&[u8]>) -> Result<(), ConfigError> {
+    if Some(original) != expect {
+        return Err(ConfigError::Stale);
+    }
+    Ok(())
+}
+
+/// The current file mode, or owner-only for a new file.
+fn current_mode(path: &Path) -> u32 {
+    if path.is_file() {
+        fs::metadata(path)
+            .map(|metadata| metadata.permissions().mode())
+            .unwrap_or(0o600)
+    } else {
+        0o600
+    }
 }
 
 pub(crate) fn update_settings(
