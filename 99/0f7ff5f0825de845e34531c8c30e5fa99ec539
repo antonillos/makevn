@@ -1,0 +1,16 @@
+libexec/makevn/common/doctor_setup.py
+  h_b22ae856ec9caf 170-175
+test/smoke/doctor_setup_test.py
+  h_b22ae856ec9caf 143-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "990f7ff5f0825de845e34531c8c30e5fa99ec539",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
