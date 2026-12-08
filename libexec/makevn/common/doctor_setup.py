@@ -167,7 +167,12 @@ def answer_updates(repo, setup, answers):
 def compose_env_file(repo, value):
     if not isinstance(value, str) or any(character in value for character in "\0\r\n"):
         raise ValueError("compose_env_file requires a single-line path or an empty string.")
-    if value and not (Path(repo) / value).is_file():
+    if not value:
+        return value
+    path = Path(repo) / value
+    if path.resolve() == (Path(repo) / ".makevn/config").resolve():
+        raise ValueError("Select a Compose environment file other than .makevn/config.")
+    if not path.is_file():
         raise ValueError(f"Compose environment file {value!r} must be an existing file. Resolve relative paths from the worktree root.")
     return value
 
