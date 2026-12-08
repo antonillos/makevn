@@ -525,7 +525,16 @@ fn compose_env_file(repo: &Path, value: &str) -> Result<String, SetupError> {
             "compose_env_file requires a single-line path or an empty string.".to_string(),
         ));
     }
-    if !value.is_empty() && !repo.join(value).is_file() {
+    if value.is_empty() {
+        return Ok(value.to_string());
+    }
+    let path = repo.join(value);
+    if path == repo.join(".makevn/config") {
+        return Err(SetupError::Invalid(
+            "Select a Compose environment file other than .makevn/config.".to_string(),
+        ));
+    }
+    if !path.is_file() {
         return Err(SetupError::Invalid(format!(
             "Compose environment file {value:?} must be an existing file. Resolve relative paths from the worktree root."
         )));

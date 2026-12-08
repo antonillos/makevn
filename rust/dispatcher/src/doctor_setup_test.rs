@@ -733,6 +733,29 @@ fn line_feed_splits_are_rejected_for_continuations() {
 }
 
 #[test]
+fn compose_env_file_answer_rejects_the_config_selection_itself() {
+    let repo = temp_repo("env-answer-guards");
+    write_config(&repo, "");
+    let _guard = env_sensitive_guard();
+
+    // An existing regular file is accepted.
+    fs::write(repo.join("custom.env"), "OTHER=1\n").unwrap();
+    let saved = super::compose_env_file_update(&repo, "compose_env_file", &json!("custom.env"))
+        .expect("existing selection");
+    assert_eq!(saved, ("MAKEVN_COMPOSE_ENV_FILE", "custom.env".to_string()),);
+
+    // Selecting the config itself is refused at answer time.
+    let error = super::compose_env_file_update(&repo, "compose_env_file", &json!(".makevn/config"))
+        .expect_err("config-pointed selection");
+    assert!(
+        error.message().contains("other than .makevn/config"),
+        "{error:?}"
+    );
+
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
 fn compose_env_file_path_rejects_the_config_and_non_regular_files() {
     let repo = temp_repo("env-path-guards");
     write_config(&repo, "MAKEVN_COMPOSE_ENV_FILE=custom.env\n");
