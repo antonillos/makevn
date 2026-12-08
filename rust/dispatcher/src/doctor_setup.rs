@@ -844,8 +844,17 @@ pub(crate) fn apply_compose_ports(
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
     let path = compose_env_file_path(snapshot)?;
-    let original = std::fs::read(&path).unwrap_or_default();
-    let content = compose_ports_file_text(&String::from_utf8_lossy(&original), proposal)?;
+    let original = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(SetupError::Invalid(error.to_string())),
+    };
+    let text = std::str::from_utf8(&original).map_err(|error| {
+        SetupError::Invalid(format!(
+            "Invalid UTF-8 in Compose environment file: {error}"
+        ))
+    })?;
+    let content = compose_ports_file_text(text, proposal)?;
     crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
         .map_err(into_setup_error)?;
     Ok(ApplyOutcome::Saved)
@@ -898,7 +907,13 @@ fn compose_env_file_path(snapshot: &SetupSnapshot) -> Result<std::path::PathBuf,
         snapshot.compose_env_file.clone()
     };
     let path = snapshot.repo.join(&relative);
-    if path == snapshot.config_path {
+    if path == snapshot.config_path
+        || (path
+            .canonicalize()
+            .ok()
+            .zip(snapshot.config_path.canonicalize().ok())
+            .is_some_and(|(selected, config)| selected == config))
+    {
         return Err(SetupError::Invalid(
             "Select a Compose environment file other than .makevn/config.".to_string(),
         ));
