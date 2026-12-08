@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
@@ -38,6 +39,7 @@ mod karate_workflow;
 mod pom_scan;
 mod doctor_config;
 mod doctor_setup;
+mod jdk_engine;
 mod mcp_doctor;
 mod mcp_diagram;
 mod execution_logs;

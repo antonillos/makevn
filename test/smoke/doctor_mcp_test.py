@@ -1,5 +1,6 @@
 """Exercise explicit init recommendations through the real MCP response."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -7,6 +8,9 @@ import tempfile
 from mcp_client import request as mcp_request
 
 mcp = sys.argv[1]
+# Keep the JDK candidates machine-neutral: an empty candidate list.
+os.environ["MAKEVN_JDK_CANDIDATE_BASES"] = "/makevn-doctor-mcp-no-jdks"
+os.environ["JAVA_HOME"] = ""
 with tempfile.TemporaryDirectory() as tmp:
     repo = Path(tmp)
     (repo / "pom.xml").write_text(

@@ -27,6 +27,7 @@ pub(crate) struct DoctorDiagnosis {
     pub(crate) analysis: RepoAnalysis,
     pub(crate) mvnd: MvndStatus,
     pub(crate) maven_pin_diagnostic: String,
+    pub(crate) java: crate::jdk_engine::JavaResolution,
     pub(crate) supported: bool,
     pub(crate) maven_base_path: String,
     pub(crate) init_status: String,
@@ -60,6 +61,26 @@ fn config_value(config: &[Assignment], key: &str) -> String {
         .find(|assignment| assignment.key == key)
         .map(|assignment| assignment.value.clone())
         .unwrap_or_default()
+}
+
+/// The `.tool-versions` java major behind a resolved tool-versions path.
+fn code_tool_versions_java_version(code_tool_versions: &str) -> String {
+    let path = Path::new(code_tool_versions);
+    if code_tool_versions == "unresolved" || !path.is_file() {
+        return String::new();
+    }
+    crate::doctor_profile::tool_versions_java_major(path).unwrap_or_default()
+}
+
+/// The legacy `code_tool_versions` selection argument: an empty string
+/// when no tool-versions file was detected (the report field shows
+/// "unresolved" instead).
+fn code_tool_versions_path(code_tool_versions: &str) -> String {
+    if code_tool_versions == "unresolved" {
+        String::new()
+    } else {
+        code_tool_versions.to_owned()
+    }
 }
 
 /// Resolve the unambiguous outer Maven project, mirroring
@@ -645,6 +666,14 @@ impl DoctorDiagnosis {
         );
         let mvnd = crate::doctor_profile::mvnd_status(repo_root, &base, &config, supported);
         let maven_pin_diagnostic = mvnd_diagnostic_text(&base, mvnd.pin == "Maven Wrapper (mvnw)");
+        let java = crate::jdk_engine::resolve(
+            repo_root,
+            &base,
+            &config_value(&config, "MAKEVN_CODE_JAVA_HOME"),
+            &analysis.code_java_version,
+            &code_tool_versions_java_version(&analysis.code_tool_versions),
+            &code_tool_versions_path(&analysis.code_tool_versions),
+        );
         let required = supported
             && (setup_verdict(&compose, &questions) || mvnd.status == "confirmation");
         Ok(DoctorDiagnosis {
@@ -652,6 +681,7 @@ impl DoctorDiagnosis {
             analysis,
             mvnd,
             maven_pin_diagnostic,
+            java,
             supported,
             maven_base_path: base.to_string_lossy().into_owned(),
             init_status,
@@ -698,9 +728,9 @@ impl DoctorDiagnosis {
             local_containers_pending: self.local_containers_pending,
             health_pending: self.health_pending,
             profiles_pending: self.profiles_pending,
-            java_homes: "",
-            java_recommended: "",
-            java_details: "",
+            java_homes: &self.java.java_homes,
+            java_recommended: &self.java.java_recommended,
+            java_details: &self.java.java_details,
             mvnd_pending: self.mvnd.status == "confirmation",
             mvnd_pin: &self.mvnd_pin_with_diagnostic(),
             karate_profiles_status: &self.karate_profiles_status,
@@ -790,6 +820,13 @@ impl DoctorDiagnosis {
             "checkstyle_available": self.analysis.checkstyle_available,
             "mutation_available": self.analysis.mutation_available,
             "mutation_goal": self.analysis.mutation_goal,
+            "resolved_code_java_home": self.java.code_java_home,
+            "compatible_code_java_homes": self.java.compatible_code_java_homes,
+            "code_java_home_recommendation": self.java.code_java_home_recommendation,
+            "resolved_code_java_version": self.java.code_java_version_line,
+            "resolved_karate_java_home": self.java.karate_java_home,
+            "resolved_karate_java_version": self.java.karate_java_version_line,
+            "code_java_error": self.java.code_java_error,
         })
     }
 
