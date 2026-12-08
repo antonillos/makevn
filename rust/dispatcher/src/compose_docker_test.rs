@@ -1,18 +1,10 @@
 //! Tests for the Docker/Compose verification chain.
 
+use super::chain_fixtures::{fake_chain, Scoped};
 use super::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
-
-fn has_live_docker() -> bool {
-    Command::new("docker")
-        .args(["ps", "-q"])
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
-}
 
 fn scratch(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("makevn-cdocker-{name}-{}", std::process::id()));
@@ -180,29 +172,6 @@ fn host_conflicts_detect_an_occupied_port() {
     assert!(host_conflicts(&free).is_empty());
 }
 
-#[test]
-fn debug_docker_context_query() {
-    let repo = scratch("dbg");
-    let argv = vec![
-        "docker",
-        "context",
-        "inspect",
-        "--format",
-        "{{.Endpoints.docker.Host}}",
-    ];
-    let output = query(&repo, &argv);
-    println!(
-        "query result: {:?}",
-        output.map(|o| (
-            o.status.success(),
-            String::from_utf8_lossy(&o.stdout).to_string(),
-            String::from_utf8_lossy(&o.stderr).to_string()
-        ))
-    );
-    println!("host_env: {:?}", std::env::var("DOCKER_HOST"));
-    println!("cwd exists: {}", repo.exists());
-}
-
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
@@ -265,50 +234,32 @@ fn require_local_socket_inspects_a_named_context() {
 }
 
 #[test]
-#[ignore = "requires a local Docker engine; run with --ignored"]
-fn verify_chain_reports_a_docker_conflict_before_the_sentinel() {
-    if !has_live_docker() {
-        return;
-    }
+fn fail_reports_a_docker_conflict_before_the_sentinel() {
     let repo = scratch("chain-conflict");
-    std::fs::write(
-        repo.join("docker-compose.yml"),
+    let compose = write_compose(
+        &repo,
         "services:\n  db:\n    image: postgres:16-alpine\n    ports:\n      - \"${BOOT_PORT:-36512}:5432\"\n",
-    )
-    .unwrap();
+    );
+    std::fs::write(repo.join(".env"), b"BOOT_PORT=36512\n").ok();
+    let records = vec![json!({
+        "Name": "/other-db-1",
+        "NetworkSettings": {"Ports": {"9999/tcp": [{"HostIp": "0.0.0.0", "HostPort": "36512"}]}}
+    })];
+    let model = json!({"services": {"db": {"ports": [
+        {"mode": "ingress", "target": 5432, "published": "${BOOT_PORT}", "protocol": "tcp"}
+    ]}}});
+    let _fake = Scoped::install(fake_chain(&model, &records));
     let stacks = vec![StackFiles {
         name: "boot",
-        path: Some(repo.join("docker-compose.yml")),
+        path: Some(compose.clone()),
     }];
-    // A container already publishes the proposed port.
-    let container = Command::new("docker")
-        .args([
-            "run",
-            "-d",
-            "--rm",
-            "-p",
-            "36512:9999",
-            "alpine:3",
-            "sleep",
-            "60",
-        ])
-        .output()
-        .expect("container");
-    assert!(
-        container.status.success(),
-        "{}",
-        String::from_utf8_lossy(&container.stderr)
-    );
-    let id = String::from_utf8_lossy(&container.stdout).trim().to_owned();
-    let proposal = proposal(&[("BOOT_PORT", 36512)]);
     let result = verify_chain(
         &repo,
         &stacks,
         &repo.join(".env"),
-        &proposal,
+        &proposal(&[("BOOT_PORT", 36512)]),
         b"BOOT_PORT=36512\n",
     );
-    let _ = Command::new("docker").args(["rm", "-f", &id]).output();
     let conflicts = result.expect("conflicts");
     assert!(
         conflicts[0]

@@ -22,9 +22,11 @@ pub(crate) struct Conflict {
 }
 
 /// The command the chain uses, mirroring compose_command: the standalone
-/// binary first, then the docker compose plugin.
+/// binary first, then the docker compose plugin. A standalone entry that
+/// does not answer `version --short` with text (an unrelated shim) is
+/// not compose and falls back to the plugin probe.
 pub(crate) fn compose_command(repo: &Path) -> Option<Vec<String>> {
-    if standalone_exists() {
+    if standalone_compose(repo) {
         return Some(vec![String::from("docker-compose")]);
     }
     let version = query(repo, &["docker", "compose", "version"])?;
@@ -32,6 +34,20 @@ pub(crate) fn compose_command(repo: &Path) -> Option<Vec<String>> {
         .status
         .success()
         .then(|| vec![String::from("docker"), String::from("compose")])
+}
+
+fn standalone_compose(repo: &Path) -> bool {
+    verbose_standalone(repo).unwrap_or_else(|| standalone_exists())
+}
+
+/// Whether the standalone binary answers a version probe with text.
+/// `None` when the PATH has no standalone entry at all.
+fn verbose_standalone(repo: &Path) -> Option<bool> {
+    if !standalone_exists() {
+        return None;
+    }
+    let answer = query(repo, &["docker-compose", "version", "--short"])?;
+    Some(answer.status.success() && !String::from_utf8_lossy(&answer.stdout).trim().is_empty())
 }
 
 fn standalone_exists() -> bool {
@@ -44,6 +60,13 @@ fn standalone_exists() -> bool {
 
 /// Run one query with the legacy capture shape.
 pub(crate) fn query(repo: &Path, argv: &[&str]) -> Option<std::process::Output> {
+    if let Some(run) = installed_runner() {
+        return run(repo, argv);
+    }
+    spawn(repo, argv)
+}
+
+fn spawn(repo: &Path, argv: &[&str]) -> Option<std::process::Output> {
     let mut command = Command::new(argv[0]);
     command.args(&argv[1..]);
     // Compose/docker model commands need the repo as cwd; pure queries do
@@ -52,6 +75,29 @@ pub(crate) fn query(repo: &Path, argv: &[&str]) -> Option<std::process::Output> 
         command.current_dir(repo);
     }
     command.output().ok()
+}
+
+/// The test-installed replacement for command execution. Tests run their
+/// chain steps through this seam, so the whole verification chain is
+/// environment-neutral in CI; the thread-local scope keeps the fake from
+/// leaking into tests running in parallel on other threads.
+fn installed_runner() -> Option<std::rc::Rc<dyn Fn(&Path, &[&str]) -> Option<std::process::Output>>>
+{
+    TEST_RUNNER.with(|cell| cell.borrow().clone())
+}
+
+/// Install (or clear with `None`) the fake runner for this test thread.
+#[cfg(test)]
+pub(crate) fn set_test_runner(
+    runner: Option<std::rc::Rc<dyn Fn(&Path, &[&str]) -> Option<std::process::Output>>>,
+) {
+    TEST_RUNNER.with(|cell| *cell.borrow_mut() = runner);
+}
+
+thread_local! {
+    static TEST_RUNNER: std::cell::RefCell<
+        Option<std::rc::Rc<dyn Fn(&Path, &[&str]) -> Option<std::process::Output>>>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 /// One resolved Compose invocation argument build, mirroring compose_args:
@@ -404,17 +450,7 @@ fn sorted_matches(mut matches: Vec<PortRequest>) -> Vec<PortRequest> {
 /// The running containers' published bindings (the legacy docker ps +
 /// docker inspect fetch behind docker_port_conflicts).
 pub(crate) fn running_records(repo: &Path) -> Result<Vec<serde_json::Value>, String> {
-    let listed = query(repo, &["docker", "ps", "-q"])
-        .ok_or_else(|| String::from("Running Docker containers could not be checked."))?;
-    if !listed.status.success() {
-        return Err(String::from(
-            "Running Docker containers could not be checked.",
-        ));
-    }
-    let ids: Vec<String> = String::from_utf8_lossy(&listed.stdout)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let ids = listed_container_ids(repo)?;
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -428,6 +464,21 @@ pub(crate) fn running_records(repo: &Path) -> Result<Vec<serde_json::Value>, Str
     }
     serde_json::from_slice(&records.stdout)
         .map_err(|error| format!("Docker returned invalid container records: {error}"))
+}
+
+/// The running container ids, empty when no engine answers.
+fn listed_container_ids(repo: &Path) -> Result<Vec<String>, String> {
+    let listed = query(repo, &["docker", "ps", "-q"])
+        .ok_or_else(|| String::from("Running Docker containers could not be checked."))?;
+    if !listed.status.success() {
+        return Err(String::from(
+            "Running Docker containers could not be checked.",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&listed.stdout)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The legacy require_local_docker: verify the endpoint is a local socket
@@ -688,6 +739,9 @@ fn covers_binding(record: &serde_json::Value, request: &PortRequest) -> bool {
     })
 }
 
+#[cfg(test)]
+#[path = "compose_docker_fixtures.rs"]
+pub(crate) mod chain_fixtures;
 #[cfg(test)]
 #[path = "compose_docker_test.rs"]
 mod tests;

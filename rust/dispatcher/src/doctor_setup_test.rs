@@ -25,15 +25,6 @@ fn env_sensitive_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Whether the live Docker/Compose chain can run in this environment.
-fn live_compose_available() -> bool {
-    std::process::Command::new("docker")
-        .args(["compose", "version"])
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
-}
-
 fn temp_repo(name: &str) -> PathBuf {
     let stamp = format!("makevn-doctor-{}-{}", name, std::process::id());
     let path = std::env::temp_dir().join(stamp);
@@ -436,13 +427,16 @@ fn compose_ports_require_a_validating_proposal() {
     )
     .expect_err("port range");
     assert!(error.message().contains("1 to 65535"));
-    if !live_compose_available() {
-        return; // the docker chain needs a live engine; CI smoke covers it.
-    }
     let _guard = env_sensitive_guard();
     // A valid proposal in a repository without any Compose stack binds
     // nothing and is rejected with the legacy message; the env file never
-    // appears. The stack-driven write is covered by the MCP smoke.
+    // appears. The stack-driven write is covered by the MCP smoke. The
+    // injected runner resolves both stacks without publishing the port.
+    let fake = crate::compose_docker::chain_fixtures::fake_chain(
+        &serde_json::json!({"services": {}}),
+        &[],
+    );
+    let _fake = crate::compose_docker::chain_fixtures::Scoped::install(fake);
     let error = super::apply_answers(&snapshot, "supported", "", &token, &alone)
         .expect_err("no available stack binds the proposal");
     assert!(
@@ -779,11 +773,9 @@ fn compose_env_publish_rejects_racing_changes_and_keeps_the_mode() {
 
     let repo = temp_repo("env-publish");
     write_config(&repo, "");
-    if !live_compose_available() {
-        return; // the docker chain needs a live engine; CI smoke covers it.
-    }
     let _guard = env_sensitive_guard();
-    // The stack publishes the proposed port, so the live chain can validate.
+    // The stack publishes the proposed port, so the injected chain can
+    // validate it in any environment; the MCP smoke covers a real engine.
     fs::write(
         repo.join("docker-compose.yml"),
         "services:\n  db:\n    image: postgres:16-alpine\n    ports:\n      - \"${BOOT_PORT:-36511}:5432\"\n",
@@ -792,6 +784,16 @@ fn compose_env_publish_rejects_racing_changes_and_keeps_the_mode() {
     let env = repo.join(".env");
     fs::write(&env, "OTHER=1\n").unwrap();
     fs::set_permissions(&env, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    // The injected chain publishes every proposed port and keeps the
+    // engine free of conflicting containers; the MCP smoke covers a real
+    // engine end to end.
+    let model = serde_json::json!({"services": {"db": {"ports": [
+        {"mode": "ingress", "target": 5432, "published": "${BOOT_PORT}", "protocol": "tcp"}
+    ]}}});
+    let _fake = crate::compose_docker::chain_fixtures::Scoped::install(
+        crate::compose_docker::chain_fixtures::fake_chain(&model, &[]),
+    );
 
     let snapshot = super::SetupSnapshot::collect(&repo, sample_questions());
     let token = snapshot.token();

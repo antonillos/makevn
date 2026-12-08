@@ -862,33 +862,70 @@ pub(crate) fn apply_compose_ports(
     ports: &Value,
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
+    let original_env = prepare_candidate(snapshot, proposal)?;
+    reject_conflicts(original_env.verified?)?;
+    crate::doctor_config::publish_env_bytes(
+        &original_env.path,
+        original_env.content.as_bytes(),
+        Some(&original_env.original),
+    )
+    .map_err(into_setup_error)?;
+    Ok(ApplyOutcome::Saved)
+}
+
+/// The staged candidate: the rewritten environment text verified by the
+/// full Docker chain before the caller publishes it.
+struct VerifiedCandidate {
+    path: std::path::PathBuf,
+    content: String,
+    original: Vec<u8>,
+    verified: Result<Vec<crate::compose_docker::Conflict>, SetupError>,
+}
+
+/// Build the candidate environment text, stage it next to the target, run
+/// the verification chain over it, and always remove the staged file.
+fn prepare_candidate(
+    snapshot: &SetupSnapshot,
+    proposal: &serde_json::Map<String, Value>,
+) -> Result<VerifiedCandidate, SetupError> {
     let path = compose_env_file_path(snapshot)?;
     let original = std::fs::read(&path).unwrap_or_default();
     let content = compose_ports_file_text(&String::from_utf8_lossy(&original), proposal)?;
-    let validated = validated_ports(proposal);
     let stacks = crate::compose_docker::stack_files_for(
         &snapshot.boot_compose_file,
         &snapshot.e2e_compose_file,
     );
-    let candidate_dir = path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| snapshot.repo.clone());
-    let candidate = candidate_dir.join(format!(".makevn-ports-{}", std::process::id()));
-    std::fs::write(&candidate, &content).map_err(|error| SetupError::Invalid(error.to_string()))?;
+    let candidate = stage_candidate(&path, &snapshot.repo, &content)?;
     let verified = crate::compose_docker::verify_chain(
         &snapshot.repo,
         &stacks,
         &candidate,
-        &validated,
+        &validated_ports(proposal),
         content.as_bytes(),
     )
     .map_err(SetupError::Invalid);
     let _ = std::fs::remove_file(&candidate);
-    reject_conflicts(verified?)?;
-    crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
-        .map_err(into_setup_error)?;
-    Ok(ApplyOutcome::Saved)
+    Ok(VerifiedCandidate {
+        path,
+        content,
+        original,
+        verified,
+    })
+}
+
+/// Write the candidate scratch file beside the target environment file.
+fn stage_candidate(
+    path: &Path,
+    fallback: &Path,
+    content: &str,
+) -> Result<std::path::PathBuf, SetupError> {
+    let directory = path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| fallback.to_path_buf());
+    let candidate = directory.join(format!(".makevn-ports-{}", std::process::id()));
+    std::fs::write(&candidate, content).map_err(|error| SetupError::Invalid(error.to_string()))?;
+    Ok(candidate)
 }
 
 /// The validated proposal object, with the legacy nonempty-object rule.
