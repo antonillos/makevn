@@ -170,7 +170,7 @@ def compose_env_file(repo, value):
     if not value:
         return value
     path = Path(repo) / value
-    if path == Path(repo) / ".makevn/config":
+    if path.resolve() == (Path(repo) / ".makevn/config").resolve():
         raise ValueError("Select a Compose environment file other than .makevn/config.")
     if not path.is_file():
         raise ValueError(f"Compose environment file {value!r} must be an existing file. Resolve relative paths from the worktree root.")

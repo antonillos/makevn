@@ -760,13 +760,16 @@ fn compose_env_file_answer_rejects_the_config_selection_itself() {
         .expect("existing selection");
     assert_eq!(saved, ("MAKEVN_COMPOSE_ENV_FILE", "custom.env".to_string()),);
 
-    // Selecting the config itself is refused at answer time.
-    let error = super::compose_env_file_update(&repo, "compose_env_file", &json!(".makevn/config"))
-        .expect_err("config-pointed selection");
-    assert!(
-        error.message().contains("other than .makevn/config"),
-        "{error:?}"
-    );
+    // Selecting the config itself or an equivalent path is refused.
+    std::os::unix::fs::symlink(repo.join(".makevn/config"), repo.join("config-link")).unwrap();
+    for value in [".makevn/config", ".makevn/../.makevn/config", "config-link"] {
+        let error = super::compose_env_file_update(&repo, "compose_env_file", &json!(value))
+            .expect_err("config-pointed selection");
+        assert!(
+            error.message().contains("other than .makevn/config"),
+            "{value}: {error:?}"
+        );
+    }
 
     fs::remove_dir_all(&repo).ok();
 }

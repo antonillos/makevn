@@ -529,7 +529,13 @@ fn compose_env_file(repo: &Path, value: &str) -> Result<String, SetupError> {
         return Ok(value.to_string());
     }
     let path = repo.join(value);
-    if path == repo.join(".makevn/config") {
+    if path == repo.join(".makevn/config")
+        || path
+            .canonicalize()
+            .ok()
+            .zip(repo.join(".makevn/config").canonicalize().ok())
+            .is_some_and(|(selected, config)| selected == config)
+    {
         return Err(SetupError::Invalid(
             "Select a Compose environment file other than .makevn/config.".to_string(),
         ));

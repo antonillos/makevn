@@ -142,10 +142,12 @@ class DoctorSetupTests(unittest.TestCase):
 
     def test_config_selection_is_refused_at_answer_time(self):
         before = self.path.read_bytes()
-        with self.assertRaises(ValueError) as caught:
-            self.apply({"compose_env_file": ".makevn/config"})
-        self.assertIn("other than .makevn/config", str(caught.exception))
-        self.assertEqual(self.path.read_bytes(), before)
+        (self.repo / "config-link").symlink_to(self.path)
+        for value in (".makevn/config", ".makevn/../.makevn/config", str(self.repo / "config-link")):
+            with self.subTest(value=value), self.assertRaises(ValueError) as caught:
+                self.apply({"compose_env_file": value})
+            self.assertIn("other than .makevn/config", str(caught.exception))
+            self.assertEqual(self.path.read_bytes(), before)
 
     def test_partial_answer_only_changes_answered_setting(self):
         self.apply({"local_containers": True})
