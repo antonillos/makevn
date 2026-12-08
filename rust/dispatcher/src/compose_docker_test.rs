@@ -197,16 +197,14 @@ fn require_local_socket_honors_the_legacy_env_branches() {
     assert!(result.is_err(), "{result:?}");
 
     // And when the engine answers, a unix endpoint passes.
-    std::env::set_var(
-        "DOCKER_HOST",
-        "unix:///Users/antonio.saco/.colima/default/docker.sock",
-    );
-    if super::query(&repo, &["docker", "context", "inspect"])
-        .map(|output| output.status.success())
-        .unwrap_or(false)
-    {
-        assert!(super::require_local_socket(&repo).is_ok());
-    }
+    std::env::set_var("DOCKER_HOST", "unix:///tmp/colima/docker.sock");
+    std::env::set_var("DOCKER_CONTEXT", "default");
+    let fixture = super::chain_fixtures::Scoped::install(super::chain_fixtures::fake_chain(
+        &serde_json::json!({}),
+        &[],
+    ));
+    assert!(super::require_local_socket(&repo).is_ok());
+    drop(fixture);
 
     std::env::remove_var("DOCKER_HOST");
     std::env::remove_var("DOCKER_CONTEXT");
@@ -217,17 +215,14 @@ fn require_local_socket_honors_the_legacy_env_branches() {
 fn require_local_socket_inspects_a_named_context() {
     let _lock = env_lock();
     let repo = scratch("socket-context");
-    std::env::set_var(
-        "DOCKER_HOST",
-        "unix:///Users/antonio.saco/.colima/default/docker.sock",
-    );
+    std::env::set_var("DOCKER_HOST", "unix:///tmp/colima/docker.sock");
     std::env::set_var("DOCKER_CONTEXT", "default");
-    if super::query(&repo, &["docker", "context", "inspect"])
-        .map(|output| output.status.success())
-        .unwrap_or(false)
-    {
-        assert!(super::require_local_socket(&repo).is_ok());
-    }
+    let fixture = super::chain_fixtures::Scoped::install(super::chain_fixtures::fake_chain(
+        &serde_json::json!({}),
+        &[],
+    ));
+    assert!(super::require_local_socket(&repo).is_ok());
+    drop(fixture);
     std::env::remove_var("DOCKER_HOST");
     std::env::remove_var("DOCKER_CONTEXT");
     std::fs::remove_dir_all(&repo).ok();
