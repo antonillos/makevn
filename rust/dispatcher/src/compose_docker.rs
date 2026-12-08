@@ -312,14 +312,9 @@ fn propose_binds(host: Option<&str>) -> Vec<String> {
 }
 
 fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
-    use std::net::{IpAddr, TcpListener, UdpSocket};
-    let address: IpAddr = bind.parse().ok()?;
+    let address = bind.parse().ok()?;
     let endpoint = std::net::SocketAddr::new(address, request.port);
-    let bind_error = if request.protocol == "tcp" {
-        TcpListener::bind(endpoint).err()
-    } else {
-        UdpSocket::bind(endpoint).err()
-    }?;
+    let bind_error = bind_port(endpoint, &request.protocol)?;
     if ignore_implicit_ipv6_error(bind, request.host.as_deref(), bind_error.raw_os_error()) {
         return None;
     }
@@ -337,6 +332,14 @@ fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
             detail,
         ),
     })
+}
+
+fn bind_port(endpoint: std::net::SocketAddr, protocol: &str) -> Option<std::io::Error> {
+    if protocol == "tcp" {
+        std::net::TcpListener::bind(endpoint).err()
+    } else {
+        std::net::UdpSocket::bind(endpoint).err()
+    }
 }
 
 fn ignore_implicit_ipv6_error(bind: &str, host: Option<&str>, error: Option<i32>) -> bool {

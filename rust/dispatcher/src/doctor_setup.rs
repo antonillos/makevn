@@ -898,17 +898,7 @@ fn prepare_candidate(
     proposal: &serde_json::Map<String, Value>,
 ) -> Result<VerifiedCandidate, SetupError> {
     let path = compose_env_file_path(snapshot)?;
-    let original = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(SetupError::Invalid(error.to_string())),
-    };
-    let text = std::str::from_utf8(&original).map_err(|error| {
-        SetupError::Invalid(format!(
-            "Invalid UTF-8 in Compose environment file: {error}"
-        ))
-    })?;
-    let content = compose_ports_file_text(text, proposal)?;
+    let (original, content) = compose_ports_content(&path, proposal)?;
     let stacks = crate::compose_docker::stack_files_for(
         &snapshot.boot_compose_file,
         &snapshot.e2e_compose_file,
@@ -928,6 +918,24 @@ fn prepare_candidate(
         original,
         verified,
     })
+}
+
+fn compose_ports_content(
+    path: &Path,
+    proposal: &serde_json::Map<String, Value>,
+) -> Result<(Vec<u8>, String), SetupError> {
+    let original = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(SetupError::Invalid(error.to_string())),
+    };
+    let text = std::str::from_utf8(&original).map_err(|error| {
+        SetupError::Invalid(format!(
+            "Invalid UTF-8 in Compose environment file: {error}"
+        ))
+    })?;
+    let content = compose_ports_file_text(text, proposal)?;
+    Ok((original, content))
 }
 
 /// Write the candidate scratch file beside the target environment file.
