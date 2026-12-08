@@ -449,6 +449,22 @@ fn compose_ports_require_a_validating_proposal() {
 }
 
 #[test]
+fn compose_ports_rejects_config_alias_and_invalid_utf8() {
+    let repo = temp_repo("ports-preserve-bytes");
+    write_config(&repo, "");
+    let mut snapshot = super::SetupSnapshot::collect(&repo, Vec::new());
+    snapshot.compose_env_file = String::from(".makevn/../.makevn/config");
+    let proposal = json!({"MAKEVN_TEST_PORT_UNEXPORTED": 32123});
+    assert!(super::apply_compose_ports(&snapshot, &proposal).is_err());
+    snapshot.compose_env_file.clear();
+    let bytes = b"OTHER=\xff\n";
+    fs::write(repo.join(".env"), bytes).unwrap();
+    assert!(super::apply_compose_ports(&snapshot, &proposal).is_err());
+    assert_eq!(fs::read(repo.join(".env")).unwrap(), bytes);
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
 fn boolean_answers_persist_true_false_or_empty() {
     let repo = temp_repo("boolean-persistence");
     fs::create_dir_all(&repo).expect("dir");
