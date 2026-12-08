@@ -286,7 +286,8 @@ fn management_base_path(line: &str) -> Option<&str> {
 fn management_health_enabled(line: &str) -> bool {
     let line = line.trim_start();
     line.starts_with("management.endpoint.health.")
-        || (line.starts_with("management.endpoints.web.exposure.include") && line.contains("health"))
+        || (line.starts_with("management.endpoints.web.exposure.include")
+            && line.contains("health"))
 }
 
 fn detect_app_port(base: &Path) -> String {
@@ -396,7 +397,9 @@ fn detect_context_path(base: &Path) -> Option<String> {
         .find_map(|text| text.lines().find_map(context_path_from_line))
         .or_else(|| {
             [false, true].into_iter().find_map(|nested| {
-                configs.iter().find_map(|text| yaml_context_path(text, nested))
+                configs
+                    .iter()
+                    .find_map(|text| yaml_context_path(text, nested))
             })
         })
 }
@@ -420,7 +423,9 @@ fn yaml_context_path(text: &str, nested: bool) -> Option<String> {
 }
 
 fn is_yaml_server_block(line: &str, nested: bool) -> bool {
-    line.split('#').next().is_some_and(|key| key.trim() == "server:")
+    line.split('#')
+        .next()
+        .is_some_and(|key| key.trim() == "server:")
         && (indentation(line) > 0) == nested
 }
 
@@ -464,7 +469,9 @@ fn app_config_files(base: &Path) -> Vec<PathBuf> {
         }
     }
     files.sort_unstable_by(|a, b| {
-        config_priority(a).cmp(&config_priority(b)).then_with(|| a.cmp(b))
+        config_priority(a)
+            .cmp(&config_priority(b))
+            .then_with(|| a.cmp(b))
     });
     files
 }
@@ -673,9 +680,10 @@ impl DoctorDiagnosis {
             &analysis.code_java_version,
             &code_tool_versions_java_version(&analysis.code_tool_versions),
             &code_tool_versions_path(&analysis.code_tool_versions),
+            &config_value(&config, "MAKEVN_JAVA_HOME"),
         );
-        let required = supported
-            && (setup_verdict(&compose, &questions) || mvnd.status == "confirmation");
+        let required =
+            supported && (setup_verdict(&compose, &questions) || mvnd.status == "confirmation");
         Ok(DoctorDiagnosis {
             repo_root: repo_root.to_path_buf(),
             analysis,
@@ -875,7 +883,11 @@ impl DiagnosisQuestions {
                 evidence.runnable,
                 &evidence.karate_tool_versions,
             ),
-            app_health_url: reported_health_url(configured_url, health_path.as_deref(), &suggestion),
+            app_health_url: reported_health_url(
+                configured_url,
+                health_path.as_deref(),
+                &suggestion,
+            ),
             suggested_health_url: suggestion,
             karate_candidates: evidence.candidates,
             karate_status: evidence.status,
@@ -911,12 +923,11 @@ impl PendingEvidence {
             && environment_allows_profiles()
             && profile_choice_pending(&configured, &profile_evidence.status);
         let runnable = supported && app_runnable_signal(repo_root, base);
-        let karate_tool_versions =
-            crate::doctor_profile::detect_karate_tool_versions(
-                repo_root,
-                &config_value(config, "MAKEVN_KARATE_TOOL_VERSIONS"),
-            )
-            .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
+        let karate_tool_versions = crate::doctor_profile::detect_karate_tool_versions(
+            repo_root,
+            &config_value(config, "MAKEVN_KARATE_TOOL_VERSIONS"),
+        )
+        .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
         PendingEvidence {
             karate_tool_versions,
             profiles,
@@ -991,7 +1002,9 @@ fn health_pending(
 
 fn containers_pending(config: &[Assignment], base: &Path, supported: bool) -> bool {
     supported
-        && !config.iter().any(|entry| entry.key == "MAKEVN_LOCAL_CONTAINERS")
+        && !config
+            .iter()
+            .any(|entry| entry.key == "MAKEVN_LOCAL_CONTAINERS")
         && !env_exported("LOCAL_CONTAINERS")
         && testcontainers_signal(base)
 }
@@ -1011,7 +1024,9 @@ fn mvnd_diagnostic_text(base: &Path, wrapper_pin: bool) -> String {
 /// The Apache Maven version a wrapper distributionUrl declares.
 fn wrapper_declaration(base: &Path) -> Option<String> {
     let text = fs::read_to_string(base.join(".mvn/wrapper/maven-wrapper.properties")).ok()?;
-    let line = text.lines().find(|line| line.starts_with("distributionUrl"))?;
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("distributionUrl"))?;
     let regex = regex::Regex::new(r"apache-maven-([0-9]+(?:\.[0-9]+)*)-bin").ok()?;
     let captures = regex.captures(line)?;
     Some(format!(
@@ -1080,10 +1095,7 @@ impl InitializationRecommendation {
         } else {
             String::from("no automatic recommendation: Maven repository signals were not detected")
         };
-        InitializationRecommendation {
-            next,
-            note,
-        }
+        InitializationRecommendation { next, note }
     }
 }
 

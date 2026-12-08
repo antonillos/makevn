@@ -169,39 +169,40 @@ fn java_home_utility_homes() -> Vec<PathBuf> {
         .collect()
 }
 
+fn brew_output(args: &[&str]) -> Option<String> {
+    let output = probe_command("brew", args)?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
 fn brew_homes() -> Vec<PathBuf> {
-    // `brew list --formula` output shapes the inventory; without brew both
-    // probes fail the same way, so one helper answer covers both systems.
-    let (Some(list), Some(prefix)) = (
-        probe_command("brew", &["list", "--formula"]),
-        probe_command("brew", &["--prefix"]),
-    ) else {
-        return Vec::new();
-    };
-    if !list.status.success() || !prefix.status.success() {
-        return Vec::new();
-    }
-    let root = String::from_utf8_lossy(&prefix.stdout).trim().to_owned();
-    if root.is_empty() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&list.stdout)
-        .lines()
-        .filter(|formula| {
-            let base = formula.split('@').next().unwrap_or_default();
-            is_digits(
-                formula
-                    .strip_prefix(&format!("{base}@"))
-                    .unwrap_or_default(),
-            ) && matches!(base, "openjdk" | "temurin" | "zulu" | "liberica")
-        })
-        .map(|formula| {
-            PathBuf::from(&root)
-                .join("opt")
-                .join(formula)
-                .join("libexec/openjdk.jdk/Contents/Home")
-        })
-        .collect()
+    brew_installed_homes().unwrap_or_default()
+}
+
+fn brew_installed_homes() -> Option<Vec<PathBuf>> {
+    let list = brew_output(&["list", "--formula"])?;
+    let root = brew_output(&["--prefix"])?;
+    Some(
+        list.lines()
+            .filter(|formula| {
+                let base = formula.split('@').next().unwrap_or_default();
+                is_digits(
+                    formula
+                        .strip_prefix(&format!("{base}@"))
+                        .unwrap_or_default(),
+                ) && matches!(base, "openjdk" | "temurin" | "zulu" | "liberica")
+            })
+            .map(|formula| {
+                PathBuf::from(&root)
+                    .join("opt")
+                    .join(formula)
+                    .join("libexec/openjdk.jdk/Contents/Home")
+            })
+            .collect(),
+    )
 }
 
 /// One command probe; spawning failures answer None.
@@ -610,6 +611,8 @@ fn pom_models(pom: &Path) -> Result<Vec<PomModel>, String> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut current = pom.to_path_buf();
     loop {
+        current = std::fs::canonicalize(&current)
+            .map_err(|error| format!("cannot resolve {}: {error}", current.display()))?;
         if seen.iter().any(|visited| visited == &current) {
             return Err(String::from("cyclic local parent POM"));
         }
@@ -620,10 +623,15 @@ fn pom_models(pom: &Path) -> Result<Vec<PomModel>, String> {
             .map_err(|error| format!("invalid POM XML {}: {error}", current.display()))?;
         let root = X::from_document(&document);
         let parent = parent_reference(&root);
+        let relative = root
+            .child(&["parent"])
+            .and_then(|node| node.text_of("relativePath"))
+            .unwrap_or("../pom.xml")
+            .to_owned();
         let reference = parent.clone();
         chain.push((current.clone(), PomModel { root, parent }));
         let Some(reference) = reference else { break };
-        current = resolve_parent_path(&current, &reference)?;
+        current = resolve_parent_path(&current, &reference, &relative)?;
     }
     Ok(chain.into_iter().map(|(_, model)| model).rev().collect())
 }
@@ -675,9 +683,10 @@ fn artifact_path(group: &str, artifact: &str, version: &str) -> Option<PathBuf> 
 fn resolve_parent_path(
     pom: &Path,
     reference: &(String, String, String),
+    relative: &str,
 ) -> Result<PathBuf, String> {
-    let local = pom.parent().unwrap_or(Path::new("/")).join("pom.xml");
-    if local.is_file() {
+    let local = pom.parent().unwrap_or(Path::new("/")).join(relative);
+    if !relative.is_empty() && local.is_file() {
         return Ok(local);
     }
     artifact_path(&reference.0, &reference.1, &reference.2).ok_or_else(|| {
@@ -736,12 +745,6 @@ fn substitute_once(current: &str, properties: &HashMap<String, String>) -> Strin
         return current.to_owned();
     }
     updated
-}
-
-/// True when the POM mentions Enforcer or a parent, like the legacy
-/// python3-less fallback probe.
-fn mentions_enforcer_or_parent(pom_text: &str) -> bool {
-    pom_text.contains("requireJavaVersion") || pom_text.contains("<parent")
 }
 
 /// Legacy `merge_execution_configuration`: the execution configuration
@@ -822,11 +825,18 @@ fn merge_execution(shared: Option<&X>, declared: &X) -> X {
 fn effective_enforcer_configuration(models: &[PomModel]) -> (Option<X>, Vec<X>) {
     let mut shared: Option<X> = None;
     let mut executions: Vec<(String, X)> = Vec::new();
+    let mut inherited = true;
     for model in models {
+        if !inherited {
+            shared = None;
+            executions.clear();
+        }
+        executions.retain(|(_, execution)| execution.text_of("inherited") != Some("false"));
         let plugin = enforcer_plugin(&model.root);
         let Some(plugin) = plugin else {
             continue;
         };
+        inherited = plugin.text_of("inherited") != Some("false");
         let configuration = plugin.child(&["configuration"]);
         shared = merge_configuration(shared.as_ref(), configuration);
         for execution in plugin
@@ -850,9 +860,6 @@ fn effective_enforcer_configuration(models: &[PomModel]) -> (Option<X>, Vec<X>) 
                 executions.push((id, merged));
             }
         }
-        // executions inherited=false cut: legacy drops executions whose
-        // inherited flag is false at the next child level.
-        executions.retain(|(id, _)| id != "inherited-false");
     }
     (
         shared,
@@ -964,16 +971,20 @@ fn execution_rules(
 /// Legacy `reactor_rules`: aggregate rules from the root and its modules.
 pub(crate) fn reactor_rules(pom: &Path) -> Result<Vec<RuleValue>, String> {
     let mut values: Vec<String> = Vec::new();
-    let mut pending: Vec<PathBuf> = vec![pom.to_path_buf()];
-    while let Some(current) = pending.pop() {
-        if values.len() > 256 {
-            return Err(String::from("excessive reactor module POM depth"));
+    let mut pending = vec![(pom.to_path_buf(), Vec::<PathBuf>::new())];
+    while let Some((current, mut ancestors)) = pending.pop() {
+        let canonical = std::fs::canonicalize(&current)
+            .map_err(|error| format!("cannot resolve {}: {error}", current.display()))?;
+        if ancestors.contains(&canonical) {
+            return Err(String::from("cyclic reactor module POM"));
         }
+        ancestors.push(canonical);
         let models = pom_models(&current)?;
-        pending.extend(module_paths(
-            models.last().map(|leaf| &leaf.root),
-            &current,
-        )?);
+        pending.extend(
+            module_paths(models.last().map(|leaf| &leaf.root), &current)?
+                .into_iter()
+                .map(|path| (path, ancestors.clone())),
+        );
         for rule in enforcer_rules(&models)? {
             values.push(rule.text().to_owned());
         }
@@ -1020,24 +1031,13 @@ pub(crate) fn enforcer_ranges_text(base: &Path) -> String {
     if !pom.is_file() {
         return String::new();
     }
-    let text = std::fs::read_to_string(&pom).unwrap_or_default();
-    if !std::env::var_os("MAKEVN_NO_PYTHON").is_some() {
-        // python3 is assumed present on doctor paths; the engine mirrors the
-        // parsed-port behavior either way.
-    }
     match reactor_rules(&pom) {
         Ok(ranges) => ranges
             .iter()
             .map(|rule| rule.text().to_owned())
             .collect::<Vec<_>>()
             .join("\n"),
-        Err(message) => {
-            if mentions_enforcer_or_parent(&text) {
-                format!("!{message}")
-            } else {
-                String::new()
-            }
-        }
+        Err(message) => format!("!{message}"),
     }
 }
 
@@ -1075,6 +1075,7 @@ struct Resolved<'a> {
     java_recommended: String,
     java_details: String,
     ranges: Vec<(String, RuleValue)>,
+    inspection_failed: bool,
     code_java_version: &'a str,
     tool_versions_path: &'a str,
 }
@@ -1088,8 +1089,11 @@ pub(crate) fn resolve(
     code_java_version: &str,
     code_tool_versions_java_version: &str,
     code_tool_versions_path: &str,
+    global_java_home: &str,
 ) -> JavaResolution {
-    let ranges = parse_ranges(enforcer_ranges_text(base));
+    let ranges_text = enforcer_ranges_text(base);
+    let inspection_failed = ranges_text.starts_with('!');
+    let ranges = parse_ranges(ranges_text);
     if !base.join("pom.xml").is_file() && !root_has_pom(repo_root) {
         // Legacy returns without candidates when the Maven base is missing.
         return JavaResolution::unresolved();
@@ -1100,7 +1104,15 @@ pub(crate) fn resolve(
         None => String::new(),
     };
     let mut state = Resolved {
-        code_java_home: resolve_code_home(config_code_java_home),
+        code_java_home: resolve_code_home(
+            config_code_java_home,
+            global_java_home,
+            code_java_version,
+            code_tool_versions_java_version,
+            code_tool_versions_path,
+            &ranges,
+            inspection_failed,
+        ),
         recommendation: String::new(),
         compatible_csv: String::from("none"),
         code_java_error: String::new(),
@@ -1108,6 +1120,7 @@ pub(crate) fn resolve(
         java_recommended: String::new(),
         java_details: String::new(),
         ranges,
+        inspection_failed,
         code_java_version,
         tool_versions_path: code_tool_versions_path,
     };
@@ -1160,6 +1173,13 @@ impl Resolved<'_> {
     /// then the Enforcer override.
     fn apply_recommendation(&mut self, base: &Path, tool_versions_version: &str) {
         if self.code_java_home.is_none() {
+            if self.inspection_failed {
+                self.recommendation = format!(
+                    "Cannot inspect Maven Enforcer requirements: {}",
+                    enforcer_ranges_text(base).trim_start_matches('!')
+                );
+                return;
+            }
             let csv = self.tool_gap(base, tool_versions_version);
             let csv = self.version_gap(csv);
             self.compatible_csv = csv;
@@ -1213,17 +1233,24 @@ impl Resolved<'_> {
             self.pin_error(tool_versions_declared, &enforcer_ranges_text(base));
             return;
         }
-        self.multi_jdk_question(tool_versions_declared);
+        if !self.inspection_failed {
+            self.multi_jdk_question(tool_versions_declared);
+        }
+        if self.java_homes.is_empty() {
+            self.pin_error(false, &enforcer_ranges_text(base));
+        }
     }
 
-    /// Legacy prompts the multi-JDK question only with no declared
-    /// requirement (jdk_selection.sh returns right after prompting).
+    /// Prompt when multiple JDKs satisfy the declared requirement.
     fn multi_jdk_question(&mut self, tool_versions_declared: bool) {
-        let declared = self.code_java_version.parse::<u32>().is_ok() || tool_versions_declared;
-        if declared {
+        if tool_versions_declared {
             return;
         }
-        let compatible = compatible_homes(None, &self.ranges);
+        let required = self.code_java_version.parse::<u32>().ok();
+        if required.is_none() && self.ranges.is_empty() {
+            return;
+        }
+        let compatible = compatible_homes(required, &self.ranges);
         if compatible.len() <= 1 {
             return;
         }
@@ -1233,8 +1260,8 @@ impl Resolved<'_> {
             self.java_details
                 .push_str(&format!("{}: {}\n", display(&jdk.home), jdk.version_line));
         }
-        self.java_recommended =
-            recommended_home(None, &self.ranges).map_or_else(String::new, |jdk| display(&jdk.home));
+        self.java_recommended = recommended_home(required, &self.ranges)
+            .map_or_else(String::new, |jdk| display(&jdk.home));
         self.recommendation = String::from(
             "Multiple compatible JDKs detected. Choose code_java_home through doctor_configure or interactive makevn doctor.",
         );
@@ -1310,9 +1337,65 @@ fn csv_of(jdks: &[Jdk]) -> String {
         .join(", ")
 }
 
-/// Legacy `makevn_effective_java_home` for the code context: config pin.
-fn resolve_code_home(config_code_java_home: &str) -> Option<PathBuf> {
-    (!config_code_java_home.is_empty()).then(|| PathBuf::from(config_code_java_home))
+/// Resolve explicit pins and the unambiguous compatible JDK.
+fn resolve_code_home(
+    pin: &str,
+    global: &str,
+    version: &str,
+    tool_version: &str,
+    tool_path: &str,
+    ranges: &[(String, RuleValue)],
+    inspection_failed: bool,
+) -> Option<PathBuf> {
+    if !pin.is_empty() {
+        return Some(PathBuf::from(pin));
+    }
+    let tool_declared = !tool_path.is_empty() && tool_path != "unresolved";
+    if !tool_declared && !global.is_empty() {
+        return Some(PathBuf::from(global));
+    }
+    if inspection_failed {
+        return None;
+    }
+    let required = if tool_declared {
+        tool_version.parse::<u32>().ok()?
+    } else if let Ok(major) = version.parse::<u32>() {
+        major
+    } else if !ranges.is_empty() {
+        1
+    } else {
+        return None;
+    };
+    let homes = compatible_homes(Some(required), ranges);
+    let java_home = std::env::var_os("JAVA_HOME")
+        .map(PathBuf::from)
+        .map(|path| home_to_normalize(&path));
+    select_code_home(&homes, required, tool_declared, java_home.as_deref())
+}
+
+fn select_code_home(
+    homes: &[Jdk],
+    required: u32,
+    tool_declared: bool,
+    java_home: Option<&Path>,
+) -> Option<PathBuf> {
+    if tool_declared {
+        return homes
+            .iter()
+            .find(|jdk| jdk.major == required)
+            .or_else(|| homes.iter().min_by_key(|jdk| jdk.major))
+            .map(|jdk| jdk.home.clone());
+    }
+    if let Some(home) = java_home {
+        if homes.iter().any(|jdk| jdk.home == home) {
+            return Some(home.to_path_buf());
+        }
+    }
+    if homes.len() == 1 {
+        Some(homes[0].home.clone())
+    } else {
+        None
+    }
 }
 
 /// Legacy karate context: `MAKEVN_KARATE_JAVA_HOME`, otherwise JAVA_HOME.

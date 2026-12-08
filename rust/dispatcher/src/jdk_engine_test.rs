@@ -283,6 +283,85 @@ fn merge_configuration_prefers_override_and_specific() {
     assert!(merged.child(&["b"]).is_some());
 }
 
+#[test]
+fn reactor_cycle_reports_error() {
+    let dir = tempfile();
+    let pom = write_pom(
+        &dir,
+        "<project><modules><module>.</module></modules></project>",
+    );
+    let error = reactor_rules(&pom).err().expect("cycle must fail");
+    assert!(error.contains("cyclic reactor"), "{error}");
+    assert!(enforcer_ranges_text(&dir).starts_with("!cyclic reactor"));
+}
+
+#[test]
+fn noninherited_enforcer_execution_is_only_active_in_its_declaring_model() {
+    let parent = tree_of(
+        r#"<project><build><plugins><plugin>
+      <artifactId>maven-enforcer-plugin</artifactId><executions><execution>
+      <id>jdk</id><inherited>false</inherited><goals><goal>enforce</goal></goals>
+      <configuration><rules><requireJavaVersion><version>21</version></requireJavaVersion></rules></configuration>
+      </execution></executions></plugin></plugins></build></project>"#,
+    );
+    let child = tree_of("<project/>");
+    let parent_model = || PomModel {
+        root: parent.clone(),
+        parent: None,
+    };
+    assert_eq!(
+        enforcer_rules(&[parent_model()])
+            .expect("parent rules")
+            .len(),
+        1
+    );
+    assert!(enforcer_rules(&[
+        parent_model(),
+        PomModel {
+            root: child,
+            parent: None
+        }
+    ])
+    .expect("child rules")
+    .is_empty());
+}
+
+#[test]
+fn explicit_global_home_resolves_without_code_pin() {
+    assert_eq!(
+        resolve_code_home("", "/jdk/global", "17", "", "", &[], false),
+        Some(PathBuf::from("/jdk/global"))
+    );
+    assert_eq!(
+        resolve_code_home("/jdk/code", "/jdk/global", "17", "", "", &[], false),
+        Some(PathBuf::from("/jdk/code"))
+    );
+}
+
+#[test]
+fn automatic_home_selection_obeys_requirement_and_ambiguity() {
+    let jdk = |major| Jdk {
+        home: PathBuf::from(format!("/jdk/{major}")),
+        major,
+        version_line: String::new(),
+    };
+    let homes = vec![jdk(21), jdk(17)];
+    assert_eq!(
+        select_code_home(&homes[1..], 17, false, None),
+        Some(PathBuf::from("/jdk/17"))
+    );
+    assert_eq!(select_code_home(&homes, 17, false, None), None);
+    assert_eq!(
+        select_code_home(&homes, 17, false, Some(Path::new("/jdk/21"))),
+        Some(PathBuf::from("/jdk/21"))
+    );
+    assert_eq!(
+        select_code_home(&homes, 17, true, None),
+        Some(PathBuf::from("/jdk/17"))
+    );
+    assert_eq!(resolve_code_home("", "", "17", "", "", &[], true), None);
+}
+
 fn tree_of(xml: &str) -> X {
     let document = roxmltree::Document::parse(xml).expect("xml");
     X::from_document(&document)

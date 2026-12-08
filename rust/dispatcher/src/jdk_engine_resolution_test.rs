@@ -48,7 +48,7 @@ fn recommendation_text_names_the_enforcer_requirement() {
   </build>
 </project>"#,
     );
-    let resolution = resolve(&repo, &repo, "", "unresolved", "", "");
+    let resolution = resolve(&repo, &repo, "", "unresolved", "", "", "");
     assert_eq!(
         resolution.code_java_home_recommendation,
         "No stable JDK satisfies Maven Enforcer requireJavaVersion: 31. Install an accepted stable JDK; do not bypass Enforcer."
@@ -70,6 +70,7 @@ fn tool_versions_gap_recommends_compatible_newers() {
         "unresolved",
         "31",
         "31-tool-versions-declared",
+        "",
     );
     assert!(
         resolution
@@ -92,6 +93,7 @@ fn pin_drops_the_recommendation() {
         "unresolved",
         "",
         "unresolved",
+        "",
     );
     assert_eq!(
         resolution.code_java_home,
@@ -104,7 +106,7 @@ fn snapshot_json_carries_the_legacy_java_keys() {
     // The doctor snapshot assembly is covered by the mcp_doctor tests; here
     // the resolution struct fields pin the legacy key semantics.
     let repo = fixture_repo("snapshot-keys", TRIVIAL_POM);
-    let resolution = resolve(&repo, &repo, "", "unresolved", "", "unresolved");
+    let resolution = resolve(&repo, &repo, "", "unresolved", "", "unresolved", "");
     assert!(
         "unresolved".to_string() == resolution.code_java_home
             || std::path::Path::new(&resolution.code_java_home).is_absolute()
