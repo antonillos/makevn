@@ -904,16 +904,15 @@ fn prepare_candidate(
         &snapshot.boot_compose_file,
         &snapshot.e2e_compose_file,
     );
-    let candidate = stage_candidate(&path, &snapshot.repo, &content)?;
+    let candidate = stage_candidate(&path, &content)?;
     let verified = crate::compose_docker::verify_chain(
         &snapshot.repo,
         &stacks,
-        &candidate,
+        candidate.path(),
         &validated_ports(proposal),
         content.as_bytes(),
     )
     .map_err(SetupError::Invalid);
-    let _ = std::fs::remove_file(&candidate);
     Ok(VerifiedCandidate {
         path,
         content,
@@ -925,15 +924,11 @@ fn prepare_candidate(
 /// Write the candidate scratch file beside the target environment file.
 fn stage_candidate(
     path: &Path,
-    fallback: &Path,
     content: &str,
-) -> Result<std::path::PathBuf, SetupError> {
-    let directory = path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| fallback.to_path_buf());
-    let candidate = directory.join(format!(".makevn-ports-{}", std::process::id()));
-    std::fs::write(&candidate, content).map_err(|error| SetupError::Invalid(error.to_string()))?;
+) -> Result<crate::doctor_config::StagedFile, SetupError> {
+    let mut candidate = crate::doctor_config::staged_file(path).map_err(into_setup_error)?;
+    crate::doctor_config::write_staged(&mut candidate, content.as_bytes(), 0o600)
+        .map_err(SetupError::Invalid)?;
     Ok(candidate)
 }
 

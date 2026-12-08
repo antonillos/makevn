@@ -26,6 +26,91 @@ fn proposal(entries: &[(&str, u16)]) -> BTreeMap<String, u16> {
 }
 
 #[test]
+fn sentinels_exclude_every_existing_publication() {
+    let ports = sentinel_values(
+        &proposal(&[("UNUSED", 30000)]),
+        &BTreeSet::from([30000, 65535]),
+    )
+    .unwrap();
+    assert_eq!(ports["UNUSED"], 65534);
+}
+
+#[test]
+fn resolution_includes_sibling_override() {
+    let repo = scratch("override-model");
+    let compose = write_compose(&repo, "services: {}\n");
+    let override_path = repo.join("docker-compose.override.yml");
+    std::fs::write(&override_path, "services: {}\n").unwrap();
+    let expected = override_path
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let _runner = Scoped::install(move |_, args| {
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-f", expected.as_str()]));
+        Some(std::process::Output {
+            status: std::os::unix::process::ExitStatusExt::from_raw(0),
+            stdout: b"{\"services\":{}}".to_vec(),
+            stderr: Vec::new(),
+        })
+    });
+    let stacks = [StackFiles {
+        name: "boot",
+        path: Some(compose),
+    }];
+    resolve_stacks(
+        &repo,
+        &["docker".into(), "compose".into()],
+        &stacks,
+        &repo.join(".env"),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+fn implicit_ipv6_ignores_only_unsupported_address_errors() {
+    for error in [
+        libc::EAFNOSUPPORT,
+        libc::EADDRNOTAVAIL,
+        libc::EPROTONOSUPPORT,
+    ] {
+        assert!(ignore_implicit_ipv6_error("::", None, Some(error)));
+        assert!(!ignore_implicit_ipv6_error("::", Some("::"), Some(error)));
+    }
+    assert!(!ignore_implicit_ipv6_error(
+        "::",
+        None,
+        Some(libc::EADDRINUSE)
+    ));
+    assert!(!ignore_implicit_ipv6_error(
+        "0.0.0.0",
+        None,
+        Some(libc::EAFNOSUPPORT)
+    ));
+}
+
+#[test]
+fn private_staged_files_are_removed_on_drop() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = scratch("private-stage");
+    let path;
+    {
+        let mut staged = crate::doctor_config::staged_file(&repo.join(".env")).unwrap();
+        crate::doctor_config::write_staged(&mut staged, b"SECRET=value", 0o600).unwrap();
+        path = staged.path().to_path_buf();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(!path.exists());
+    std::fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
 fn compose_args_follow_the_legacy_shape() {
     let repo = scratch("args");
     let compose = write_compose(

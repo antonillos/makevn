@@ -4,6 +4,19 @@ use std::collections::BTreeMap;
 use std::process::Output;
 use std::rc::Rc;
 
+type Runner = Rc<dyn Fn(&Path, &[&str]) -> Option<Output>>;
+thread_local! {
+    static TEST_RUNNER: std::cell::RefCell<Option<Runner>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn installed_runner() -> Option<Runner> {
+    TEST_RUNNER.with(|cell| cell.borrow().clone())
+}
+
+fn set_test_runner(runner: Option<Runner>) {
+    TEST_RUNNER.with(|cell| *cell.borrow_mut() = runner);
+}
+
 /// A fake runner covering the whole chain in any environment: compose
 /// version probes, model resolution, container listings, and context
 /// inspection are answered from fixtures keyed by the requested argv.

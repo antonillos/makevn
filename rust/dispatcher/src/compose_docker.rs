@@ -60,7 +60,8 @@ fn standalone_exists() -> bool {
 
 /// Run one query with the legacy capture shape.
 pub(crate) fn query(repo: &Path, argv: &[&str]) -> Option<std::process::Output> {
-    if let Some(run) = installed_runner() {
+    #[cfg(test)]
+    if let Some(run) = chain_fixtures::installed_runner() {
         return run(repo, argv);
     }
     spawn(repo, argv)
@@ -75,29 +76,6 @@ fn spawn(repo: &Path, argv: &[&str]) -> Option<std::process::Output> {
         command.current_dir(repo);
     }
     command.output().ok()
-}
-
-/// The test-installed replacement for command execution. Tests run their
-/// chain steps through this seam, so the whole verification chain is
-/// environment-neutral in CI; the thread-local scope keeps the fake from
-/// leaking into tests running in parallel on other threads.
-fn installed_runner() -> Option<std::rc::Rc<dyn Fn(&Path, &[&str]) -> Option<std::process::Output>>>
-{
-    TEST_RUNNER.with(|cell| cell.borrow().clone())
-}
-
-/// Install (or clear with `None`) the fake runner for this test thread.
-#[cfg(test)]
-pub(crate) fn set_test_runner(
-    runner: Option<std::rc::Rc<dyn Fn(&Path, &[&str]) -> Option<std::process::Output>>>,
-) {
-    TEST_RUNNER.with(|cell| *cell.borrow_mut() = runner);
-}
-
-thread_local! {
-    static TEST_RUNNER: std::cell::RefCell<
-        Option<std::rc::Rc<dyn Fn(&Path, &[&str]) -> Option<std::process::Output>>>,
-    > = const { std::cell::RefCell::new(None) };
 }
 
 /// One resolved Compose invocation argument build, mirroring compose_args:
@@ -342,6 +320,9 @@ fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
     } else {
         UdpSocket::bind(endpoint).err()
     }?;
+    if ignore_implicit_ipv6_error(bind, request.host.as_deref(), bind_error.raw_os_error()) {
+        return None;
+    }
     let detail = match bind_error.kind() {
         std::io::ErrorKind::AddrInUse => "address already in use".to_owned(),
         std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
@@ -356,6 +337,15 @@ fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
             detail,
         ),
     })
+}
+
+fn ignore_implicit_ipv6_error(bind: &str, host: Option<&str>, error: Option<i32>) -> bool {
+    bind == "::"
+        && host.is_none_or(str::is_empty)
+        && matches!(
+            error,
+            Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL | libc::EPROTONOSUPPORT)
+        )
 }
 
 /// The binding requests the proposed ports must cover, like effective_ports:
@@ -596,6 +586,7 @@ pub(crate) fn verify_chain(
         proposal,
         content,
         conflicts,
+        &resolved,
     )
 }
 
@@ -616,11 +607,20 @@ fn finalize_chain(
     proposal: &BTreeMap<String, u16>,
     content: &[u8],
     conflicts: Vec<Conflict>,
+    resolved: &BTreeMap<String, Vec<PortRequest>>,
 ) -> Result<Vec<Conflict>, String> {
     if !conflicts.is_empty() {
         return Ok(conflicts);
     }
-    sentinel_proof(repo, command, stacks, candidate_env, proposal, content)?;
+    sentinel_proof(
+        repo,
+        command,
+        stacks,
+        candidate_env,
+        proposal,
+        content,
+        resolved,
+    )?;
     Ok(conflicts)
 }
 
@@ -652,19 +652,24 @@ fn sentinel_proof(
     candidate_env: &Path,
     proposal: &BTreeMap<String, u16>,
     content: &[u8],
+    resolved: &BTreeMap<String, Vec<PortRequest>>,
 ) -> Result<(), String> {
-    let sentinels = sentinel_values(proposal)?;
+    let excluded = resolved
+        .values()
+        .flatten()
+        .map(|request| request.port)
+        .collect();
+    let sentinels = sentinel_values(proposal, &excluded)?;
     let original = std::str::from_utf8(content).map_err(|error| error.to_string())?;
     let sentinel_bytes =
         crate::doctor_setup::compose_ports_file_text(original, &sentinel_json(&sentinels))
             .map_err(|error| error.message().to_owned())?;
-    let scratch =
-        candidate_env.with_file_name(format!(".makevn-ports-sentinel-{}", std::process::id()));
-    std::fs::write(&scratch, sentinel_bytes.as_bytes()).map_err(|error| error.to_string())?;
-    let resolved = resolve_stacks(repo, command, stacks, &scratch)?;
+    let mut scratch =
+        crate::doctor_config::staged_file(candidate_env).map_err(|error| error.message())?;
+    crate::doctor_config::write_staged(&mut scratch, sentinel_bytes.as_bytes(), 0o600)?;
+    let resolved = resolve_stacks(repo, command, stacks, scratch.path())?;
     let proven = effective_ports(&resolved, &sentinels)
         .map_err(|error| format!("Sentinel resolution rejected: {error}"));
-    let _ = std::fs::remove_file(&scratch);
     proven.map(|_| ())
 }
 
@@ -685,7 +690,8 @@ fn resolve_stacks(
                 stack.name,
             ));
         }
-        let model = resolved_model(repo, command, compose, None, candidate_env)?;
+        let override_path = compose.with_file_name("docker-compose.override.yml");
+        let model = resolved_model(repo, command, compose, Some(&override_path), candidate_env)?;
         resolved.insert(stack.name.to_owned(), fixed_port_requests(&model));
     }
     Ok(resolved)
@@ -703,16 +709,20 @@ fn sentinel_json(
 /// The legacy sentinel assignment: distinct ports above the excluded set.
 fn sentinel_values(
     proposal: &std::collections::BTreeMap<String, u16>,
+    published: &BTreeSet<u16>,
 ) -> Result<std::collections::BTreeMap<String, u16>, String> {
-    let excluded: std::collections::BTreeSet<u16> = proposal.values().copied().collect();
+    let excluded: BTreeSet<u16> = proposal
+        .values()
+        .copied()
+        .chain(published.iter().copied())
+        .collect();
     let mut sentinels = std::collections::BTreeMap::new();
-    let mut candidate: u16 = 65535;
+    let mut candidates = (1..=u16::MAX).rev().filter(|port| !excluded.contains(port));
     for name in proposal.keys() {
-        while excluded.contains(&candidate) {
-            candidate -= 1;
-        }
+        let candidate = candidates
+            .next()
+            .ok_or_else(|| String::from("Too many Compose port variables in one proposal."))?;
         sentinels.insert(name.clone(), candidate);
-        candidate -= 1;
     }
     if sentinels.len() != proposal.len() {
         return Err(String::from(
