@@ -1,0 +1,22 @@
+rust/dispatcher/src/compose_docker.rs
+  h_b22ae856ec9caf 25-27,29,39-52,63-69,80-102,453,469-483,742-744
+rust/dispatcher/src/compose_docker_fixtures.rs
+  h_b22ae856ec9caf 1-126
+rust/dispatcher/src/compose_docker_test.rs
+  h_b22ae856ec9caf 3,237,239-240,242-251,254,260
+rust/dispatcher/src/doctor_setup.rs
+  h_b22ae856ec9caf 865-890,898,903,908-928
+rust/dispatcher/src/doctor_setup_test.rs
+  h_b22ae856ec9caf 433-439,777-778,788-797
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "75c18a04a7bde76f89d21e34a49bf73933f04cf3",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
