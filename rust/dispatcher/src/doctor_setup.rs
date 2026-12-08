@@ -842,6 +842,18 @@ pub(crate) fn apply_compose_ports(
     snapshot: &SetupSnapshot,
     ports: &Value,
 ) -> Result<ApplyOutcome, SetupError> {
+    let proposal = compose_ports_proposal(ports)?;
+    let path = compose_env_file_path(snapshot)?;
+    let original = std::fs::read(&path).unwrap_or_default();
+    let content = compose_ports_file_text(&String::from_utf8_lossy(&original), proposal)?;
+    crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
+        .map_err(into_setup_error)?;
+    Ok(ApplyOutcome::Saved)
+}
+
+/// The validated proposal object, with the legacy nonempty-object rule and
+/// the exported-name guard.
+fn compose_ports_proposal(ports: &Value) -> Result<&serde_json::Map<String, Value>, SetupError> {
     let proposal = ports.as_object().ok_or_else(|| {
         SetupError::Invalid(
             "compose_ports requires a nonempty object mapping environment names to host ports."
@@ -862,12 +874,7 @@ pub(crate) fn apply_compose_ports(
             )));
         }
     }
-    let path = compose_env_file_path(snapshot)?;
-    let original = std::fs::read(&path).unwrap_or_default();
-    let content = compose_ports_file_text(&String::from_utf8_lossy(&original), proposal)?;
-    crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
-        .map_err(into_setup_error)?;
-    Ok(ApplyOutcome::Saved)
+    Ok(proposal)
 }
 
 /// The environment file the proposal writes, mirroring the legacy guard
