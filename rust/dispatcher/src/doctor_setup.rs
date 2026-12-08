@@ -844,7 +844,17 @@ pub(crate) fn apply_compose_ports(
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
     let path = compose_env_file_path(snapshot)?;
-    let original = match std::fs::read(&path) {
+    let (original, content) = compose_ports_content(&path, proposal)?;
+    crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
+        .map_err(into_setup_error)?;
+    Ok(ApplyOutcome::Saved)
+}
+
+fn compose_ports_content(
+    path: &Path,
+    proposal: &serde_json::Map<String, Value>,
+) -> Result<(Vec<u8>, String), SetupError> {
+    let original = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(SetupError::Invalid(error.to_string())),
@@ -855,9 +865,7 @@ pub(crate) fn apply_compose_ports(
         ))
     })?;
     let content = compose_ports_file_text(text, proposal)?;
-    crate::doctor_config::publish_env_bytes(&path, content.as_bytes(), Some(&original))
-        .map_err(into_setup_error)?;
-    Ok(ApplyOutcome::Saved)
+    Ok((original, content))
 }
 
 /// The validated proposal object, with the legacy nonempty-object rule and
