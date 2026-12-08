@@ -52,115 +52,118 @@ with tempfile.TemporaryDirectory(prefix="makevn-doctor-chat-") as directory:
             "      LOCAL_CONTAINERS: TRUE\n    steps:\n      - run: ./mvnw verify\n")
     for variable in ["SPRING_PROFILES_ACTIVE", "LOCAL_CONTAINERS", "MAKEVN_KARATE_APP_PROFILES"]:
         os.environ.pop(variable, None)
-    initial = call(repo, "doctor")
-    assert initial["suggested_next_step"]["next"] == "makevn init", initial
-    configure(repo, initial, {"local_containers": True}, error=True)
-    assert not (repo / ".makevn/config").exists()
-    call(repo, "init")
-    doctor = call(repo, "doctor")
-    health_question = questions(doctor)["app_health_url"]
-    assert "locally started application" in health_question["prompt"], health_question
-    config = repo / ".makevn/config"
-    config.write_text(config.read_text() + '# Keep user settings\nCUSTOM_SETTING="preserved"\n')
-    doctor = call(repo, "doctor")
-    available = questions(doctor)
-    assert set(available) - {"use_mvnd"} == {"boot_compose", "e2e_compose", "app_health_url",
-                                            "local_containers", "karate_app_profiles"}, doctor
-    assert doctor["interactive_setup"]["requires_tty"] is False
-    assert "configuration is pending" in doctor["message"]
-    composite = call(repo, "composite_run", error=True, **{"fail-fast": False},
-                     steps=[{"tool": "doctor"}, {"tool": "doctor"}])
-    workflow = composite["untrustedData"]["workflow"]
-    assert workflow["setupPending"] is True
-    assert workflow["executedSteps"] == 1
-    assert questions(workflow["steps"][0]) == available
-    assert workflow["steps"][0]["interactive_setup"]["setupToken"] == doctor["interactive_setup"]["setupToken"]
-    assert "ask the user" in composite["nextSuggestion"]
-    with patch.dict(os.environ, {"SPRING_PROFILES_ACTIVE": "", "LOCAL_CONTAINERS": ""}):
-        overridden = questions(call(repo, "doctor"))
-        assert "local_containers" not in overridden and "karate_app_profiles" not in overridden
-    before = config.read_bytes()
-    for answers in [{"local_containers": True, "app_health_url": "bad"},
-                    {"unknown": "x"}, {"boot_compose": "/no/such/file"}]:
-        invalid = configure(repo, doctor, answers, error=True)
+    # Keep the JDK candidates machine-neutral: an empty candidate list.
+    with patch.dict(os.environ, {"MAKEVN_JDK_CANDIDATE_BASES": str(repo / "no-jdks"),
+                                 "JAVA_HOME": ""}):
+        initial = call(repo, "doctor")
+        assert initial["suggested_next_step"]["next"] == "makevn init", initial
+        configure(repo, initial, {"local_containers": True}, error=True)
+        assert not (repo / ".makevn/config").exists()
+        call(repo, "init")
+        doctor = call(repo, "doctor")
+        health_question = questions(doctor)["app_health_url"]
+        assert "locally started application" in health_question["prompt"], health_question
+        config = repo / ".makevn/config"
+        config.write_text(config.read_text() + '# Keep user settings\nCUSTOM_SETTING="preserved"\n')
+        doctor = call(repo, "doctor")
+        available = questions(doctor)
+        assert set(available) - {"use_mvnd"} == {"boot_compose", "e2e_compose", "app_health_url",
+                                                "local_containers", "karate_app_profiles"}, doctor
+        assert doctor["interactive_setup"]["requires_tty"] is False
+        assert "configuration is pending" in doctor["message"]
+        composite = call(repo, "composite_run", error=True, **{"fail-fast": False},
+                         steps=[{"tool": "doctor"}, {"tool": "doctor"}])
+        workflow = composite["untrustedData"]["workflow"]
+        assert workflow["setupPending"] is True
+        assert workflow["executedSteps"] == 1
+        assert questions(workflow["steps"][0]) == available
+        assert workflow["steps"][0]["interactive_setup"]["setupToken"] == doctor["interactive_setup"]["setupToken"]
+        assert "ask the user" in composite["nextSuggestion"]
+        with patch.dict(os.environ, {"SPRING_PROFILES_ACTIVE": "", "LOCAL_CONTAINERS": ""}):
+            overridden = questions(call(repo, "doctor"))
+            assert "local_containers" not in overridden and "karate_app_profiles" not in overridden
+        before = config.read_bytes()
+        for answers in [{"local_containers": True, "app_health_url": "bad"},
+                        {"unknown": "x"}, {"boot_compose": "/no/such/file"}]:
+            invalid = configure(repo, doctor, answers, error=True)
+            assert config.read_bytes() == before
+            assert questions(invalid) == available
+            assert "errorCode" not in invalid
+            assert invalid["interactive_setup"]["setupToken"] == doctor["interactive_setup"]["setupToken"]
+        # Even a still-valid choice needs reconfirmation when the offered set changes.
+        added = repo / "boot-c/docker-compose.yml"
+        added.parent.mkdir()
+        added.write_text("services: {}\n")
+        stale = configure(repo, doctor, {"boot_compose": available["boot_compose"]["options"][0]}, error=True)
+        assert len(questions(stale)["boot_compose"]["options"]) == 4
         assert config.read_bytes() == before
-        assert questions(invalid) == available
-        assert "errorCode" not in invalid
-        assert invalid["interactive_setup"]["setupToken"] == doctor["interactive_setup"]["setupToken"]
-    # Even a still-valid choice needs reconfirmation when the offered set changes.
-    added = repo / "boot-c/docker-compose.yml"
-    added.parent.mkdir()
-    added.write_text("services: {}\n")
-    stale = configure(repo, doctor, {"boot_compose": available["boot_compose"]["options"][0]}, error=True)
-    assert len(questions(stale)["boot_compose"]["options"]) == 4
-    assert config.read_bytes() == before
-    assert stale["errorCode"] == "STALE_SETUP_TOKEN"
-    assert stale["exitCode"] == 2
-    assert stale["interactive_setup"]["setupToken"] is None
-    assert stale["suggested_next_step"]["tool"] == "doctor"
-    assert stale["suggested_next_step"]["arguments"] == {"repo": str(repo.resolve())}
-    assert "same worktree" in stale["nextSuggestion"]
-    doctor = call(repo, "doctor")
-    partial = configure(repo, doctor, {"local_containers": False})
-    assert "local_containers" not in questions(partial)
-    assert partial["interactive_setup"]["required"] is True
-    assert "app_health_url" in questions(partial)
-    before = config.read_bytes()
-    config.write_bytes(before + b"# changed during chat\n")
-    stale = configure(repo, partial, {"app_health_url": "http://localhost/health"}, error=True)
-    assert config.read_bytes() == before + b"# changed during chat\n"
-    assert stale["errorCode"] == "STALE_SETUP_TOKEN"
-    assert stale["interactive_setup"]["setupToken"] is None
-    refreshed = call(repo, "doctor")
-    available = questions(refreshed)
-    assert available == questions(partial)
-    special_url = "http://localhost/health?value='$(touch${IFS}SENTINEL)`id`&ok=yes"
-    answers = {"boot_compose": available["boot_compose"]["options"][0],
-               "e2e_compose": available["e2e_compose"]["options"][1],
-               "app_health_url": special_url, "karate_app_profiles": "standalone,local"}
-    if "use_mvnd" in available:
-        answers["use_mvnd"] = False
-    completed = configure(repo, refreshed, answers)
-    assert completed["interactive_setup"]["status"] == "ready", completed
-    assert completed["interactive_setup"]["required"] is False
-    assert questions(completed) == {}
-    assert questions(call(repo, "doctor")) == {}
-    assert not (repo / "SENTINEL").exists()
-    assert 'CUSTOM_SETTING="preserved"' in config.read_text()
-    result = subprocess.run(["bash", "-c", 'source "$1"; printf "%s" "$MAKEVN_APP_HEALTH_URL"',
-                             "bash", str(config)], cwd=repo, text=True, capture_output=True, check=True)
-    assert result.stdout == special_url
+        assert stale["errorCode"] == "STALE_SETUP_TOKEN"
+        assert stale["exitCode"] == 2
+        assert stale["interactive_setup"]["setupToken"] is None
+        assert stale["suggested_next_step"]["tool"] == "doctor"
+        assert stale["suggested_next_step"]["arguments"] == {"repo": str(repo.resolve())}
+        assert "same worktree" in stale["nextSuggestion"]
+        doctor = call(repo, "doctor")
+        partial = configure(repo, doctor, {"local_containers": False})
+        assert "local_containers" not in questions(partial)
+        assert partial["interactive_setup"]["required"] is True
+        assert "app_health_url" in questions(partial)
+        before = config.read_bytes()
+        config.write_bytes(before + b"# changed during chat\n")
+        stale = configure(repo, partial, {"app_health_url": "http://localhost/health"}, error=True)
+        assert config.read_bytes() == before + b"# changed during chat\n"
+        assert stale["errorCode"] == "STALE_SETUP_TOKEN"
+        assert stale["interactive_setup"]["setupToken"] is None
+        refreshed = call(repo, "doctor")
+        available = questions(refreshed)
+        assert available == questions(partial)
+        special_url = "http://localhost/health?value='$(touch${IFS}SENTINEL)`id`&ok=yes"
+        answers = {"boot_compose": available["boot_compose"]["options"][0],
+                   "e2e_compose": available["e2e_compose"]["options"][1],
+                   "app_health_url": special_url, "karate_app_profiles": "standalone,local"}
+        if "use_mvnd" in available:
+            answers["use_mvnd"] = False
+        completed = configure(repo, refreshed, answers)
+        assert completed["interactive_setup"]["status"] == "ready", completed
+        assert completed["interactive_setup"]["required"] is False
+        assert questions(completed) == {}
+        assert questions(call(repo, "doctor")) == {}
+        assert not (repo / "SENTINEL").exists()
+        assert 'CUSTOM_SETTING="preserved"' in config.read_text()
+        result = subprocess.run(["bash", "-c", 'source "$1"; printf "%s" "$MAKEVN_APP_HEALTH_URL"',
+                                 "bash", str(config)], cwd=repo, text=True, capture_output=True, check=True)
+        assert result.stdout == special_url
 
-    before = config.read_bytes()
-    configure(repo, completed, {"kafka_bootstrap_servers": "localhost:99999"}, error=True)
-    assert config.read_bytes() == before
-    scoped = configure(repo, completed, {
-        "compose_project_scope": "worktree",
-        "kafka_bootstrap_servers": "localhost:19092",
-    })
-    assert questions(scoped) == {}
-    assert scoped["compose_project_scope"] == "worktree", scoped
-    assert "MAKEVN_KAFKA_BOOTSTRAP_SERVERS=localhost:19092" in config.read_text()
-    assert configure(repo, completed, {"compose_project_scope": "compose"},
-                     error=True)["errorCode"] == "STALE_SETUP_TOKEN"
-    restored = configure(repo, scoped, {"compose_project_scope": "compose",
-                                        "kafka_bootstrap_servers": ""})
-    assert restored["compose_project_scope"] == "compose", restored
+        before = config.read_bytes()
+        configure(repo, completed, {"kafka_bootstrap_servers": "localhost:99999"}, error=True)
+        assert config.read_bytes() == before
+        scoped = configure(repo, completed, {
+            "compose_project_scope": "worktree",
+            "kafka_bootstrap_servers": "localhost:19092",
+        })
+        assert questions(scoped) == {}
+        assert scoped["compose_project_scope"] == "worktree", scoped
+        assert "MAKEVN_KAFKA_BOOTSTRAP_SERVERS=localhost:19092" in config.read_text()
+        assert configure(repo, completed, {"compose_project_scope": "compose"},
+                         error=True)["errorCode"] == "STALE_SETUP_TOKEN"
+        restored = configure(repo, scoped, {"compose_project_scope": "compose",
+                                            "kafka_bootstrap_servers": ""})
+        assert restored["compose_project_scope"] == "compose", restored
 
-    config.write_text("\n".join(line for line in config.read_text().splitlines()
-                                  if not line.startswith("MAKEVN_KARATE_APP_PROFILES=")) + "\n")
-    second_workflow = workflows / "karate-b.yml"
-    ambiguous_workflow = second_workflow.read_text()
-    second_workflow.unlink()
-    automatic = call(repo, "doctor")
-    profiles = questions(automatic)["karate_app_profiles"]
-    assert profiles["suggestedValue"] == "local", profiles
-    assert profiles["options"] == ["@auto"], profiles
-    confirmed = configure(repo, automatic, {"karate_app_profiles": "@auto"})
-    assert "karate_app_profiles" not in questions(confirmed)
-    assert "MAKEVN_KARATE_APP_PROFILES=@auto" in config.read_text()
-    second_workflow.write_text(ambiguous_workflow)
-    assert questions(call(repo, "doctor"))["karate_app_profiles"]["options"] == []
+        config.write_text("\n".join(line for line in config.read_text().splitlines()
+                                      if not line.startswith("MAKEVN_KARATE_APP_PROFILES=")) + "\n")
+        second_workflow = workflows / "karate-b.yml"
+        ambiguous_workflow = second_workflow.read_text()
+        second_workflow.unlink()
+        automatic = call(repo, "doctor")
+        profiles = questions(automatic)["karate_app_profiles"]
+        assert profiles["suggestedValue"] == "local", profiles
+        assert profiles["options"] == ["@auto"], profiles
+        confirmed = configure(repo, automatic, {"karate_app_profiles": "@auto"})
+        assert "karate_app_profiles" not in questions(confirmed)
+        assert "MAKEVN_KARATE_APP_PROFILES=@auto" in config.read_text()
+        second_workflow.write_text(ambiguous_workflow)
+        assert questions(call(repo, "doctor"))["karate_app_profiles"]["options"] == []
 
 with tempfile.TemporaryDirectory(prefix="makevn-doctor-unsupported-") as directory:
     repo = Path(directory)

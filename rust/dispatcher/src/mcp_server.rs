@@ -1148,11 +1148,6 @@ fn handle_native_doctor(
 // Keep diagnosis and configuration on the same backend so setup tokens
 // include the same questions when diagnosis still needs legacy capabilities.
 fn doctor_needs_legacy_backend(args: &Map<String, Value>) -> bool {
-    // The native JDK resolution is still mid-port: keep the candidate test hook
-    // and the toolchain pins that need the multi-JDK question on the legacy path.
-    if std::env::var_os("MAKEVN_JDK_CANDIDATE_BASES").is_some() {
-        return true;
-    }
     let Some(repo) = args.get("repo").and_then(Value::as_str) else {
         return true;
     };
@@ -1160,11 +1155,15 @@ fn doctor_needs_legacy_backend(args: &Map<String, Value>) -> bool {
     let Ok(Some(base)) = crate::doctor_core::detect_maven_base_path(repo) else {
         return false;
     };
-    has_toolchain_pin(repo) || has_toolchain_pin(&base) || needs_compose_backend(repo)
+    // The toolchain-pin and JDK candidate hooks now resolve natively; the
+    // Compose trigger stays until the native snapshot reports the live
+    // Docker checks the legacy backend computes (layer C2/C3 parity).
+    has_toolchain_pin(&base) || needs_compose_backend(repo)
 }
 
 fn needs_compose_backend(repo: &Path) -> bool {
-    (executable_on_path("docker") || executable_on_path("docker-compose"))
+    (crate::doctor_detection::executable_on_path("docker")
+        || crate::doctor_detection::executable_on_path("docker-compose"))
         && has_compose_inputs(repo)
 }
 
@@ -1189,10 +1188,6 @@ fn has_configured_compose(repo: &Path) -> bool {
                     && entry.value != "none"
             })
         })
-}
-
-fn executable_on_path(name: &str) -> bool {
-    crate::doctor_detection::executable_on_path(name)
 }
 
 fn has_toolchain_pin(base: &Path) -> bool {
