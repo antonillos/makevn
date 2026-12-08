@@ -362,6 +362,45 @@ fn automatic_home_selection_obeys_requirement_and_ambiguity() {
     assert_eq!(resolve_code_home("", "", "17", "", "", &[], true), None);
 }
 
+#[test]
+fn brew_formula_homes_filter_and_map_installed_jdks() {
+    let homes = brew_formula_homes("openjdk@17\nzulu@21\nother@17\n", "/brew");
+    assert_eq!(
+        homes,
+        vec![
+            PathBuf::from("/brew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"),
+            PathBuf::from("/brew/opt/zulu@21/libexec/openjdk.jdk/Contents/Home"),
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_home_enforces_stability_major_and_enforcer_ranges() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile();
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let java = bin.join("java");
+    let set_version = |version: &str| {
+        std::fs::write(
+            &java,
+            format!("#!/bin/sh\necho 'openjdk version \"{version}\"' >&2\n"),
+        )
+        .expect("java fixture");
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+    };
+    set_version("21.0.2");
+    let ranges = vec![(String::from("[17,22)"), rule("[17,22)"))];
+    assert!(probe_home(&home, Some(17), &ranges).is_some());
+    assert!(probe_home(&home, Some(22), &ranges).is_none());
+    let rejected = vec![(String::from("[17,21)"), rule("[17,21)"))];
+    assert!(probe_home(&home, Some(17), &rejected).is_none());
+    set_version("21-ea");
+    assert!(probe_home(&home, Some(17), &ranges).is_none());
+}
+
 fn tree_of(xml: &str) -> X {
     let document = roxmltree::Document::parse(xml).expect("xml");
     X::from_document(&document)

@@ -185,24 +185,26 @@ fn brew_homes() -> Vec<PathBuf> {
 fn brew_installed_homes() -> Option<Vec<PathBuf>> {
     let list = brew_output(&["list", "--formula"])?;
     let root = brew_output(&["--prefix"])?;
-    Some(
-        list.lines()
-            .filter(|formula| {
-                let base = formula.split('@').next().unwrap_or_default();
-                is_digits(
-                    formula
-                        .strip_prefix(&format!("{base}@"))
-                        .unwrap_or_default(),
-                ) && matches!(base, "openjdk" | "temurin" | "zulu" | "liberica")
-            })
-            .map(|formula| {
-                PathBuf::from(&root)
-                    .join("opt")
-                    .join(formula)
-                    .join("libexec/openjdk.jdk/Contents/Home")
-            })
-            .collect(),
-    )
+    Some(brew_formula_homes(&list, &root))
+}
+
+fn brew_formula_homes(list: &str, root: &str) -> Vec<PathBuf> {
+    list.lines()
+        .filter(|formula| {
+            let base = formula.split('@').next().unwrap_or_default();
+            is_digits(
+                formula
+                    .strip_prefix(&format!("{base}@"))
+                    .unwrap_or_default(),
+            ) && matches!(base, "openjdk" | "temurin" | "zulu" | "liberica")
+        })
+        .map(|formula| {
+            PathBuf::from(root)
+                .join("opt")
+                .join(formula)
+                .join("libexec/openjdk.jdk/Contents/Home")
+        })
+        .collect()
 }
 
 /// One command probe; spawning failures answer None.
@@ -973,12 +975,7 @@ pub(crate) fn reactor_rules(pom: &Path) -> Result<Vec<RuleValue>, String> {
     let mut values: Vec<String> = Vec::new();
     let mut pending = vec![(pom.to_path_buf(), Vec::<PathBuf>::new())];
     while let Some((current, mut ancestors)) = pending.pop() {
-        let canonical = std::fs::canonicalize(&current)
-            .map_err(|error| format!("cannot resolve {}: {error}", current.display()))?;
-        if ancestors.contains(&canonical) {
-            return Err(String::from("cyclic reactor module POM"));
-        }
-        ancestors.push(canonical);
+        extend_reactor_ancestors(&current, &mut ancestors)?;
         let models = pom_models(&current)?;
         pending.extend(
             module_paths(models.last().map(|leaf| &leaf.root), &current)?
@@ -991,6 +988,16 @@ pub(crate) fn reactor_rules(pom: &Path) -> Result<Vec<RuleValue>, String> {
     }
     values.dedup();
     values.iter().map(|value| RuleValue::parse(value)).collect()
+}
+
+fn extend_reactor_ancestors(current: &Path, ancestors: &mut Vec<PathBuf>) -> Result<(), String> {
+    let canonical = std::fs::canonicalize(current)
+        .map_err(|error| format!("cannot resolve {}: {error}", current.display()))?;
+    if ancestors.contains(&canonical) {
+        return Err(String::from("cyclic reactor module POM"));
+    }
+    ancestors.push(canonical);
+    Ok(())
 }
 
 /// The expanded module pom paths of one reactor leaf.
@@ -1254,7 +1261,11 @@ impl Resolved<'_> {
         if compatible.len() <= 1 {
             return;
         }
-        for jdk in &compatible {
+        self.set_java_question(&compatible, required);
+    }
+
+    fn set_java_question(&mut self, compatible: &[Jdk], required: Option<u32>) {
+        for jdk in compatible {
             self.java_homes.push_str(&display(&jdk.home));
             self.java_homes.push('\n');
             self.java_details
@@ -1357,20 +1368,29 @@ fn resolve_code_home(
     if inspection_failed {
         return None;
     }
-    let required = if tool_declared {
-        tool_version.parse::<u32>().ok()?
-    } else if let Ok(major) = version.parse::<u32>() {
-        major
-    } else if !ranges.is_empty() {
-        1
-    } else {
-        return None;
-    };
+    let required = required_java_major(tool_declared, tool_version, version, ranges)?;
     let homes = compatible_homes(Some(required), ranges);
     let java_home = std::env::var_os("JAVA_HOME")
         .map(PathBuf::from)
         .map(|path| home_to_normalize(&path));
     select_code_home(&homes, required, tool_declared, java_home.as_deref())
+}
+
+fn required_java_major(
+    tool_declared: bool,
+    tool_version: &str,
+    version: &str,
+    ranges: &[(String, RuleValue)],
+) -> Option<u32> {
+    if tool_declared {
+        tool_version.parse().ok()
+    } else if let Ok(major) = version.parse() {
+        Some(major)
+    } else if !ranges.is_empty() {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 fn select_code_home(
