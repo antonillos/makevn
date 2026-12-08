@@ -928,7 +928,6 @@ fn stage_candidate(
     Ok(candidate)
 }
 
-/// The validated proposal object, with the legacy nonempty-object rule.
 fn compose_ports_proposal(ports: &Value) -> Result<&serde_json::Map<String, Value>, SetupError> {
     let proposal = ports.as_object().ok_or_else(|| {
         SetupError::Invalid(
