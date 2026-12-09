@@ -599,10 +599,9 @@ fn build_tree(node: roxmltree::Node<'_, '_>) -> X {
     }
 }
 
-/// One POM model: the parsed root plus the parent chain that resolved it.
+/// One POM model: the parsed root of the ancestor chain.
 struct PomModel {
     root: X,
-    parent: Option<(String, String, String)>,
 }
 
 /// Legacy `models()`: ancestor-first chain through relativePath parents.
@@ -613,29 +612,48 @@ fn pom_models(pom: &Path) -> Result<Vec<PomModel>, String> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut current = pom.to_path_buf();
     loop {
-        current = std::fs::canonicalize(&current)
-            .map_err(|error| format!("cannot resolve {}: {error}", current.display()))?;
+        current = canonicalized(&current)?;
         if seen.iter().any(|visited| visited == &current) {
             return Err(String::from("cyclic local parent POM"));
         }
         seen.push(current.clone());
-        let text = std::fs::read_to_string(&current)
-            .map_err(|error| format!("cannot read {}: {error}", current.display()))?;
-        let document = roxmltree::Document::parse(&text)
-            .map_err(|error| format!("invalid POM XML {}: {error}", current.display()))?;
-        let root = X::from_document(&document);
-        let parent = parent_reference(&root);
-        let relative = root
-            .child(&["parent"])
-            .and_then(|node| node.text_of("relativePath"))
-            .unwrap_or("../pom.xml")
-            .to_owned();
-        let reference = parent.clone();
-        chain.push((current.clone(), PomModel { root, parent }));
-        let Some(reference) = reference else { break };
-        current = resolve_parent_path(&current, &reference, &relative)?;
+        let root = read_pom(&current)?;
+        let reference = parent_reference(&root);
+        let next = reference.map(|reference| next_parent_path(&root, &current, &reference));
+        chain.push((current.clone(), PomModel { root }));
+        current = match next {
+            Some(result) => result?,
+            None => break,
+        };
     }
     Ok(chain.into_iter().map(|(_, model)| model).rev().collect())
+}
+
+fn canonicalized(path: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path)
+        .map_err(|error| format!("cannot resolve {}: {error}", path.display()))
+}
+
+fn read_pom(path: &Path) -> Result<X, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let document = roxmltree::Document::parse(&text)
+        .map_err(|error| format!("invalid POM XML {}: {error}", path.display()))?;
+    Ok(X::from_document(&document))
+}
+
+/// The next parent POM path, honoring the declared `relativePath`.
+fn next_parent_path(
+    root: &X,
+    current: &Path,
+    reference: &(String, String, String),
+) -> Result<PathBuf, String> {
+    let relative = root
+        .child(&["parent"])
+        .and_then(|node| node.text_of("relativePath"))
+        .unwrap_or("../pom.xml")
+        .to_owned();
+    resolve_parent_path(current, reference, &relative)
 }
 
 fn parent_reference(root: &X) -> Option<(String, String, String)> {
@@ -1187,7 +1205,7 @@ impl Resolved<'_> {
                 );
                 return;
             }
-            let csv = self.tool_gap(base, tool_versions_version);
+            let csv = self.tool_gap(tool_versions_version);
             let csv = self.version_gap(csv);
             self.compatible_csv = csv;
             self.enforcer_gap(base);
@@ -1195,7 +1213,7 @@ impl Resolved<'_> {
     }
 
     /// The tool-versions branch of the legacy recommendation chain.
-    fn tool_gap(&mut self, base: &Path, tool_versions_version: &str) -> String {
+    fn tool_gap(&mut self, tool_versions_version: &str) -> String {
         if tool_versions_version.is_empty() {
             return self.compatible_csv.clone();
         }
