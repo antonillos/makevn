@@ -176,6 +176,27 @@ fn enforcer_rules_fail_closed_on_unresolvable_parent() {
     assert!(ranges.starts_with('!'), "got: {ranges}");
 }
 
+#[test]
+fn parent_chain_cycle_reports_error() {
+    // A parent chain that walks out and back follows a cyclic loop.
+    let dir = tempfile();
+    let parent = write_pom(
+        &dir,
+        "<project><parent><groupId>x</groupId><artifactId>y</artifactId><version>1</version>\
+         <relativePath>child/pom.xml</relativePath></parent><modelVersion>4.0.0</modelVersion>\
+         <groupId>a</groupId><artifactId>p</artifactId></project>",
+    );
+    std::fs::create_dir_all(dir.join("child")).expect("child dir");
+    write_pom(
+        &dir.join("child"),
+        "<project><parent><groupId>a</groupId><artifactId>p</artifactId><version>1</version>\
+         <relativePath>../pom.xml</relativePath></parent><modelVersion>4.0.0</modelVersion>\
+         <groupId>a</groupId><artifactId>c</artifactId></project>",
+    );
+    let error = pom_models(&parent).err().expect("cycle must fail");
+    assert!(error.contains("cyclic local parent POM"), "{error}");
+}
+
 fn tempfile() -> PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -307,7 +328,6 @@ fn noninherited_enforcer_execution_is_only_active_in_its_declaring_model() {
     let child = tree_of("<project/>");
     let parent_model = || PomModel {
         root: parent.clone(),
-        parent: None,
     };
     assert_eq!(
         enforcer_rules(&[parent_model()])
@@ -315,15 +335,9 @@ fn noninherited_enforcer_execution_is_only_active_in_its_declaring_model() {
             .len(),
         1
     );
-    assert!(enforcer_rules(&[
-        parent_model(),
-        PomModel {
-            root: child,
-            parent: None
-        }
-    ])
-    .expect("child rules")
-    .is_empty());
+    assert!(enforcer_rules(&[parent_model(), PomModel { root: child }])
+        .expect("child rules")
+        .is_empty());
 }
 
 #[test]
