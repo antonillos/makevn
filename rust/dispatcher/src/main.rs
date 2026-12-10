@@ -52,6 +52,17 @@ mod mcp_supervisor;
 mod pom_scan;
 
 fn main() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--makevn-native-doctor")
+    {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        let result = doctor_cli::run(&args);
+        match result {
+            Ok(()) => return,
+            Err(error) => exit_with_error(error),
+        }
+    }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("execution-logs")) {
         match execution_logs::cli(env::args_os().skip(2).collect()) {
             Ok(()) => return,
@@ -1195,17 +1206,11 @@ fn dispatch_backend_invocations(
             .unwrap_or_else(|| String::from("command"));
         let use_frontend_loader = loader_available;
         let state_command = !backend_invocation.frontend_loader;
-        if let Some(run) = native_doctor_run(&backend_invocation, started_at.elapsed())? {
-            last_exit_code = run.exit_code;
-            let mut summary = run.summary;
-            for line in &summary.detail_lines {
-                let _ = writeln!(io::stdout(), "{}", detail_line(line));
-            }
-            append_command_diagnostics(&mut completed_summaries, summary.clone(), false);
-            summary.detail_lines = Vec::new();
-            completed_summaries.push(summary);
-            continue;
-        }
+        // MCP sets these variables when it explicitly needs the legacy snapshot or setup.
+        let native_doctor = fallback_title == "doctor"
+            && env::var_os("MAKEVN_MCP_DOCTOR_METADATA_OUT").is_none()
+            && env::var_os("MAKEVN_MCP_DOCTOR_ANSWERS").is_none()
+            && !defer_doctor_to_backend(&backend_invocation.args[3..]);
         // Keep the live block across commands, including metadata startup waits.
         if use_frontend_loader && renderer.is_none() {
             renderer = SpinnerRenderer::new_with_input(true).ok();
@@ -1252,11 +1257,18 @@ fn dispatch_backend_invocations(
         } else {
             None
         };
-        let mut command = process::Command::new("bash");
+        let mut command = if native_doctor {
+            let mut command = process::Command::new(current_exe);
+            command.arg("--makevn-native-doctor");
+            command
+        } else {
+            let mut command = process::Command::new("bash");
+            command.arg(backend_path);
+            command
+        };
         if let Some(phases) = &phase_files {
             command.env("MAKEVN_BACKEND_PHASE_DIR", &phases.0);
         }
-        command.arg(backend_path);
         command.args(&backend_invocation.args);
         command.env("MAKEVN_BIN_PATH", current_exe);
         command.env("MAKEVN_INSTALL_ROOT", install_root);
@@ -1600,82 +1612,13 @@ fn summary_from_backend_metadata(
     }
 }
 
-/// Run one `doctor` invocation natively when it carries no backend-only
-/// flags; `None` keeps the legacy dispatch for reset-config and compose
-/// setup paths (layers C2-3/C2-4).
-fn native_doctor_run(
-    invocation: &BackendInvocation,
-    _elapsed: Duration,
-) -> Result<Option<BackendRunResult>, String> {
-    let Some((command, repo_argument, arguments)) = doctor_invocation_parts(&invocation.args)
-    else {
-        return Ok(None);
-    };
-    if command != "doctor" || defer_doctor_to_backend(&arguments) {
-        return Ok(None);
-    }
-    let started = Instant::now();
-    let repo_root = PathBuf::from(repo_argument);
-    let snapshot = crate::doctor_core::DoctorDiagnosis::collect(&repo_root)
-        .map_err(|error| error)?
-        .to_snapshot_json();
-    let compact = invocation.compact || arguments.iter().any(is_compact_flag);
-    let base = snapshot["repository_analysis"]["maven_base_path"]
-        .as_str()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo_root.clone());
-    let impact = crate::doctor_cli::impact_line(&repo_root, &base);
-    for line in crate::doctor_cli::render(&snapshot, compact, impact) {
-        let _ = writeln!(io::stdout(), "{line}");
-    }
-    let exit_code = 0;
-    Ok(Some(BackendRunResult {
-        exit_code,
-        summary: CommandSummary {
-            title: String::from("makevn doctor"),
-            duration: format_duration(started.elapsed()),
-            log_path: None,
-            relative_log_path: None,
-            exit_code,
-            detail_lines: Vec::new(),
-        },
-    }))
-}
-
-/// Split `doctor --repo PATH ...` invocation args.
-/// The flags that keep the legacy backend path for doctor (layers C2-3/C2-4).
 fn defer_doctor_to_backend(arguments: &[OsString]) -> bool {
     arguments.iter().any(|argument| {
         matches!(
             argument.to_str(),
-            Some("--reset-config") | Some("--compose-env-file") | Some("--compose-ports")
+            Some("--reset-config" | "--compose-env-file" | "--compose-ports")
         )
     })
-}
-
-fn is_compact_flag(argument: &OsString) -> bool {
-    argument == &OsString::from("--compact")
-}
-
-fn doctor_invocation_parts(args: &[OsString]) -> Option<(String, String, Vec<OsString>)> {
-    let command = args.first()?.to_string_lossy().into_owned();
-    let repo = invocation_repo(args)?;
-    Some((command, repo, arguments_after_repo(args)))
-}
-
-fn invocation_repo(args: &[OsString]) -> Option<String> {
-    let marker = OsString::from("--repo");
-    let index = args.iter().position(|argument| *argument == marker)?;
-    args.get(index + 1)?.to_string_lossy().into_owned().into()
-}
-
-fn arguments_after_repo(args: &[OsString]) -> Vec<OsString> {
-    let marker = OsString::from("--repo");
-    let index = args
-        .iter()
-        .position(|argument| *argument == marker)
-        .unwrap_or(0);
-    args.iter().skip(index + 2).cloned().collect()
 }
 
 fn docker_connection_failed(lower: &str) -> bool {

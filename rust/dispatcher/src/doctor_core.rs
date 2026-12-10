@@ -544,6 +544,38 @@ struct KarateProfileEvidence {
     source: String,
 }
 
+pub(crate) fn detected_profile_application(
+    repo: &Path,
+    base: Option<&Path>,
+) -> [(&'static str, String); 6] {
+    let karate = karate_profile_evidence(repo);
+    let source = if karate.status == "missing" {
+        String::new()
+    } else {
+        karate.source
+    };
+    [
+        (
+            "APP_RUNNABLE",
+            if app_runnable_signal(repo, base.unwrap_or(repo)) {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_owned(),
+        ),
+        ("KARATE_APP_PROFILES", karate.profiles_value),
+        ("KARATE_APP_PROFILES_SOURCE", source),
+        ("KARATE_APP_PROFILES_STATUS", karate.status),
+        ("KARATE_APP_PROFILES_CANDIDATES", karate.candidates),
+        (
+            "APP_HEALTH_URL",
+            base.and_then(|base| detected_health_path(base).map(|path| health_url(base, &path)))
+                .unwrap_or_default(),
+        ),
+    ]
+}
+
 fn karate_profile_evidence(repo_root: &Path) -> KarateProfileEvidence {
     let mut found: Vec<(String, String)> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
@@ -670,15 +702,28 @@ fn ambiguous_candidates(found: &[(String, String)], unresolved: &[String]) -> St
 impl DoctorDiagnosis {
     /// Collect the diagnosis fields the MCP result contract consumes.
     pub(crate) fn collect(repo_root: &Path) -> Result<DoctorDiagnosis, String> {
+        Self::collect_with_progress(repo_root, false, |_| Ok(()))
+    }
+
+    pub(crate) fn collect_with_progress(
+        repo_root: &Path,
+        refresh_profile: bool,
+        mut phase: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<DoctorDiagnosis, String> {
+        phase("Inspecting repository layout")?;
+        let maven_base_path = detect_maven_base_path(repo_root)?;
         let config =
             read_assignments(&repo_root.join(".makevn/config"), "config")?.unwrap_or_default();
         let (_initialized, init_status) = initialization_status(repo_root)?;
-        let maven_base_path = detect_maven_base_path(repo_root)?;
+        if refresh_profile && repo_root.join(".makevn").is_dir() {
+            phase("Refreshing persisted profile")?;
+            crate::doctor_profile::refresh_profile(repo_root, maven_base_path.as_deref())?;
+        }
         let supported = maven_base_path.is_some();
         let base = maven_base_path.unwrap_or_else(|| repo_root.to_path_buf());
+        phase("Scanning workflow and Maven signals")?;
         let questions = DiagnosisQuestions::derive(repo_root, &base, &config, supported);
         let init = InitializationRecommendation::derive(init_status.clone(), supported);
-        let compose = ComposeVerdict::derive(repo_root, &config);
         let analysis = RepoAnalysis::collect(
             repo_root,
             &base,
@@ -687,6 +732,9 @@ impl DoctorDiagnosis {
             &crate::doctor_profile::CoverageConfig::from_assignments(&config),
         );
         let mvnd = crate::doctor_profile::mvnd_status(repo_root, &base, &config, supported);
+        phase("Resolving Docker compose files")?;
+        let compose = ComposeVerdict::derive(repo_root, &config);
+        phase("Resolving Java homes")?;
         let java = crate::jdk_engine::resolve(
             repo_root,
             &base,

@@ -7,6 +7,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "doctor_profile_state.rs"]
+mod state;
+pub(crate) use state::refresh_profile;
+
 /// The maven-invocation evidence a workflow line contributes to a profile.
 #[derive(Default)]
 pub(crate) struct InvocationEvidence {
@@ -311,10 +315,14 @@ fn coverage_profile_flag(token: &str) -> Option<String> {
         .strip_prefix("--activate-profiles")
         .map(str::trim_start)
         .or_else(|| token.strip_prefix("-P").filter(|values| !values.is_empty()))?;
-    profiles
+    let mut matched = Vec::new();
+    for entry in profiles
         .split(',')
-        .any(|entry| entry.eq_ignore_ascii_case("jacoco"))
-        .then(|| String::from("-Pjacoco"))
+        .filter(|entry| entry.contains("jacoco") || entry.contains("coverage"))
+    {
+        push_unique(&mut matched, entry);
+    }
+    (!matched.is_empty()).then(|| format!("-P{}", matched.join(",")))
 }
 
 /// Parse one invocation for coverage activation signals, mirroring
@@ -370,7 +378,7 @@ fn coverage_score(
     {
         score += 20;
     }
-    if cli_flags.iter().any(|flag| flag == "-Pjacoco") {
+    if cli_flags.iter().any(|flag| flag.starts_with("-Pjacoco")) {
         score += 20;
     }
     if prop_flags.iter().any(|flag| flag == "-Djacoco.skip=false") {
@@ -558,6 +566,21 @@ impl WorkflowDetections {
         }
     }
 
+    fn collect(repo_root: &Path) -> Self {
+        let mut workflows = Self::new();
+        for path in workflow_files_sorted(repo_root) {
+            let relative = path
+                .strip_prefix(repo_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            if let Ok(text) = fs::read_to_string(&path) {
+                workflows.scan(&relative, &text);
+            }
+        }
+        workflows
+    }
+
     /// Scan one workflow file, mirroring the legacy line walk.
     pub(crate) fn scan(&mut self, relative_path: &str, text: &str) {
         self.relative_files.push(relative_path.to_owned());
@@ -606,6 +629,9 @@ impl WorkflowDetections {
         }
         self.coverage = CoverageActivationSummary {
             summary: coverage_summary(&cli, &props),
+            source: relative_path.to_owned(),
+            cli_flags: cli.join(" "),
+            prop_flags: props.join(" "),
             score,
         };
     }
@@ -614,6 +640,9 @@ impl WorkflowDetections {
 /// The rendered coverage activation the snapshot exposes.
 pub(crate) struct CoverageActivationSummary {
     pub(crate) summary: String,
+    source: String,
+    cli_flags: String,
+    prop_flags: String,
     pub(crate) score: i32,
 }
 
@@ -633,6 +662,9 @@ impl CoverageActivationSummary {
     pub(crate) fn none() -> Self {
         Self {
             summary: String::from("none"),
+            source: String::new(),
+            cli_flags: String::new(),
+            prop_flags: String::new(),
             score: -1,
         }
     }
@@ -681,17 +713,7 @@ impl RepoAnalysis {
         karate_tool_versions_config: &str,
         coverage_config: &CoverageConfig,
     ) -> Self {
-        let mut workflows = WorkflowDetections::new();
-        for path in workflow_files_sorted(repo_root) {
-            let relative = path
-                .strip_prefix(repo_root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned();
-            if let Ok(text) = fs::read_to_string(&path) {
-                workflows.scan(&relative, &text);
-            }
-        }
+        let workflows = WorkflowDetections::collect(repo_root);
         let thresholds = workflow_thresholds(repo_root);
         let cache = maven_cache_source(base);
         let jacoco = jacoco_analysis(base);

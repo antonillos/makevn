@@ -2,6 +2,28 @@
 use super::*;
 
 #[test]
+fn generated_state_keeps_reactor_coverage_without_a_resources_directory() {
+    let dir = crate::BackendPhaseFiles::new().expect("temporary repository");
+    let base = dir.0.canonicalize().expect("canonical repository");
+    fs::create_dir(base.join(".makevn")).expect("state directory");
+    fs::create_dir(base.join("module")).expect("module directory");
+    fs::write(
+        base.join("pom.xml"),
+        "<project><packaging>pom</packaging><modules><module>module</module></modules></project>",
+    )
+    .expect("root pom");
+    fs::write(base.join("module/pom.xml"), "<project/>").expect("module pom");
+
+    generate_state(&base, &base).expect("impact state");
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(base.join(".makevn/impact.json")).expect("state file"))
+            .expect("state JSON");
+    assert_eq!(state["strategy"], "all-reactor-suites");
+    assert_eq!(state["modules"], serde_json::json!(["module"]));
+    assert!(state.get("reason").is_none());
+}
+
+#[test]
 fn literal_module_poms_return_only_in_scope_literal_paths() {
     let dir = std::env::temp_dir().join(format!("makevn-impact-mod-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("adapter")).expect("module dir");

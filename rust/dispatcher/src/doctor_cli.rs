@@ -5,6 +5,103 @@
 //! compact branch, the suggestion chains, and the Java error block.
 use crate::{accent_text, dim_text};
 use serde_json::Value;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
+use std::time::Instant;
+
+pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
+    let [command, marker, repo, flags @ ..] = args else {
+        return Err("Missing repository for native doctor".into());
+    };
+    if command != "doctor" || marker != "--repo" {
+        return Err("Invalid native doctor invocation".into());
+    }
+    let repo = PathBuf::from(repo);
+    let compact = flags.iter().any(|arg| arg == "--compact")
+        || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1");
+    let mut progress = DoctorProgress::new(repo.clone(), compact);
+    let result = (|| {
+        let snapshot =
+            crate::doctor_core::DoctorDiagnosis::collect_with_progress(&repo, !compact, |title| {
+                progress.start(title)
+            })?
+            .to_snapshot_json();
+        let base = snapshot["repository_analysis"]["maven_base_path"]
+            .as_str()
+            .map(std::path::Path::new)
+            .unwrap_or(&repo);
+        let impact = impact_line(&repo, base);
+        progress.start("Reporting repository analysis")?;
+        let mut stdout = io::stdout().lock();
+        let lines = render(&snapshot, compact, impact);
+        let first = usize::from(progress.directory.is_some());
+        for line in &lines[first..] {
+            let line = if progress.directory.is_some() {
+                line.strip_prefix("│ ")
+                    .or_else(|| line.strip_prefix(":: "))
+                    .unwrap_or(line)
+            } else {
+                line
+            };
+            writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })();
+    progress.complete(i32::from(result.is_err()))?;
+    result
+}
+
+struct DoctorProgress {
+    repo: PathBuf,
+    directory: Option<PathBuf>,
+    detail: Option<PathBuf>,
+    phase: Option<(usize, String, Instant)>,
+    compact: bool,
+}
+
+impl DoctorProgress {
+    fn new(repo: PathBuf, compact: bool) -> Self {
+        Self {
+            repo,
+            directory: std::env::var_os("MAKEVN_BACKEND_PHASE_DIR").map(PathBuf::from),
+            detail: std::env::var_os("MAKEVN_BACKEND_DETAIL_OUT").map(PathBuf::from),
+            phase: None,
+            compact,
+        }
+    }
+
+    fn start(&mut self, title: &str) -> Result<(), String> {
+        self.complete(0)?;
+        let index = self.phase.as_ref().map_or(1, |(index, _, _)| index + 1);
+        self.phase = Some((index, title.to_owned(), Instant::now()));
+        if let Some(detail) = &self.detail {
+            fs::write(detail, format!("{title}\n")).map_err(|error| error.to_string())?;
+        } else if !self.compact && io::stderr().is_terminal() {
+            eprintln!("… {title}");
+        }
+        Ok(())
+    }
+
+    fn complete(&self, exit_code: i32) -> Result<(), String> {
+        if let (Some(directory), Some((index, title, started))) = (&self.directory, &self.phase) {
+            let path = directory.join(index.to_string());
+            let pending = path.with_extension("pending");
+            let repo = self.repo.to_string_lossy().replace('\n', " ");
+            fs::write(
+                &pending,
+                format!(
+                    "command=doctor\nrepo={repo}\ncwd={repo}\nlog_path=\nrelative_log_path=\ncommand_display=makevn doctor\ntitle={title}\nduration_seconds={}\nexit_code={exit_code}\n",
+                    started.elapsed().as_secs()
+                ),
+            )
+            .and_then(|()| fs::rename(pending, path))
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
 
 /// One legacy `makevn_print_item`: a dim bar, label, and value.
 fn item(label: &str, value: &str) -> String {

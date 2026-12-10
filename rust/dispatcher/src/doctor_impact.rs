@@ -38,7 +38,10 @@ pub(crate) fn generate_state(repo: &Path, base: &Path) -> Result<String, ()> {
         }
     }
     let serialized = legacy_order_json(&payload);
-    fs::write(&destination, serialized).map_err(|_| ())?;
+    let mut staged = crate::doctor_config::staged_file(&destination).map_err(|_| ())?;
+    crate::doctor_config::write_staged(&mut staged, serialized.as_bytes(), 0o600)
+        .map_err(|_| ())?;
+    fs::rename(staged.path(), &destination).map_err(|_| ())?;
     Ok(summary_text(has_rules))
 }
 
@@ -98,8 +101,12 @@ fn automatic_resource_rules(base: &Path, modules: &BTreeSet<String>) -> Result<b
         }
     }
     let prefix = base.join("src/test/resources");
-    let resolved = fs::canonicalize(&prefix).map_err(|_| ())?;
-    if resolved != prefix {
+    // Resolve the existing portion, since an aggregator need not have resources yet.
+    let existing = prefix
+        .ancestors()
+        .find(|path| fs::symlink_metadata(path).is_ok())
+        .ok_or(())?;
+    if fs::canonicalize(existing).map_err(|_| ())? != existing {
         return Err(());
     }
     Ok(true)

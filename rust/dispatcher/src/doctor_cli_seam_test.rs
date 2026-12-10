@@ -1,102 +1,66 @@
-//! Tests for the native doctor CLI seam in the dispatcher root.
 use super::*;
 
 #[test]
-fn doctor_invocation_parts_splits_and_defaults_without_repo() {
-    let args: Vec<OsString> = vec![
-        "doctor".into(),
-        "--repo".into(),
-        "/repo".into(),
-        "--compact".into(),
-    ];
-    let (command, repo, rest) = doctor_invocation_parts(&args).expect("parts");
-    assert_eq!(command, "doctor");
-    assert_eq!(repo, "/repo");
-    assert_eq!(rest, vec![OsString::from("--compact")]);
+fn doctor_setup_flags_stay_on_the_legacy_path() {
+    for flag in ["--reset-config", "--compose-env-file", "--compose-ports"] {
+        assert!(defer_doctor_to_backend(&[flag.into()]));
+    }
+    assert!(!defer_doctor_to_backend(&["--compact".into()]));
 }
 
 #[test]
-fn doctor_invocation_parts_requires_a_repo_marker_and_value() {
-    let without_marker: Vec<OsString> = vec!["doctor".into()];
-    assert!(doctor_invocation_parts(&without_marker).is_none());
-    let without_value: Vec<OsString> = vec!["doctor".into(), "--repo".into()];
-    assert!(doctor_invocation_parts(&without_value).is_none());
-}
+fn native_doctor_reports_the_diagnosis_phases_in_legacy_order() {
+    let directory = BackendPhaseFiles::new().expect("temporary repository");
+    let repo = &directory.0;
+    let profile = repo.join(".makevn/profile.env");
+    doctor_core::DoctorDiagnosis::collect_with_progress(repo, true, |_| Ok(()))
+        .expect("diagnosis without a state directory");
+    assert!(!repo.join(".makevn").exists());
 
-#[test]
-fn defer_doctor_to_backend_keeps_setup_flags_on_the_legacy_path() {
-    let flags: Vec<OsString> = vec!["--reset-config".into()];
-    assert!(defer_doctor_to_backend(&flags));
-    let flags: Vec<OsString> = vec!["--compose-ports".into(), "{}".into()];
-    assert!(defer_doctor_to_backend(&flags));
-    let flags: Vec<OsString> = vec!["--compact".into()];
-    assert!(!defer_doctor_to_backend(&flags));
-}
+    fs::create_dir(repo.join(".makevn")).expect("state directory");
+    fs::write(&profile, "# stale\n").expect("old profile");
+    doctor_core::DoctorDiagnosis::collect_with_progress(repo, false, |_| Ok(()))
+        .expect("compact diagnosis");
+    assert_eq!(fs::read_to_string(&profile).unwrap(), "# stale\n");
 
-#[test]
-fn is_compact_flag_matches_only_the_literal_flag() {
-    assert!(is_compact_flag(&OsString::from("--compact")));
-    assert!(!is_compact_flag(&OsString::from("--compact=output")));
-}
-
-#[test]
-fn native_doctor_run_renders_a_supported_repo() {
-    let repo = std::env::temp_dir().join(format!("makevn-seam-{}", std::process::id()));
-    std::fs::create_dir_all(&repo).expect("fixture");
-    std::fs::write(
+    fs::write(
         repo.join("pom.xml"),
-        "<project><modelVersion>4.0.0</modelVersion><groupId>x</groupId><artifactId>x</artifactId><version>1</version></project>",
+        "<project><java.version>21</java.version></project>",
     )
-    .expect("pom");
-    let invocation = BackendInvocation {
-        args: vec![
-            OsString::from("doctor"),
-            OsString::from("--repo"),
-            OsString::from(repo.to_string_lossy().into_owned()),
-            OsString::from("--compact"),
-        ],
-        frontend_loader: false,
-        tail: false,
-        compact: true,
-    };
-    let run = native_doctor_run(&invocation, Duration::from_secs(1))
-        .expect("native run")
-        .expect("native doctor handled");
-    assert_eq!(run.exit_code, 0);
-    assert_eq!(run.summary.title, "makevn doctor");
-}
-
-#[test]
-fn native_doctor_run_defers_setup_flags_to_the_backend() {
-    let invocation = BackendInvocation {
-        args: vec![
-            OsString::from("doctor"),
-            OsString::from("--repo"),
-            OsString::from(".".to_owned()),
-            OsString::from("--reset-config"),
-        ],
-        frontend_loader: false,
-        tail: false,
-        compact: false,
-    };
-    let deferred = native_doctor_run(&invocation, Duration::from_secs(1))
-        .expect("native run");
-    assert!(deferred.is_none());
-}
-
-#[test]
-fn native_doctor_run_ignores_non_doctor_commands() {
-    let invocation = BackendInvocation {
-        args: vec![
-            OsString::from("init"),
-            OsString::from("--repo"),
-            OsString::from(".".to_owned()),
-        ],
-        frontend_loader: false,
-        tail: false,
-        compact: false,
-    };
-    let ignored = native_doctor_run(&invocation, Duration::from_secs(1))
-        .expect("native run");
-    assert!(ignored.is_none());
+    .expect("Maven project");
+    let workflows = repo.join(".github/workflows");
+    fs::create_dir_all(&workflows).expect("workflows directory");
+    fs::write(
+        workflows.join("test.yml"),
+        "jobs:\n  test:\n    steps:\n      - run: ./mvnw -Pother,coverage,jacoco verify\n",
+    )
+    .expect("workflow");
+    let mut phases = Vec::new();
+    doctor_core::DoctorDiagnosis::collect_with_progress(repo, true, |title| {
+        phases.push(title.to_owned());
+        Ok(())
+    })
+    .expect("diagnosis");
+    let assignments = doctor_config::read_assignments(&profile, "profile")
+        .expect("declarative profile")
+        .expect("refreshed profile");
+    assert!(assignments
+        .iter()
+        .any(|entry| { entry.key == "MAKEVN_PROFILE_CODE_JAVA_VERSION" && entry.value == "21" }));
+    assert!(assignments.iter().any(|entry| {
+        entry.key == "MAKEVN_PROFILE_MAVEN_BASE_PATH" && Path::new(&entry.value) == repo
+    }));
+    assert!(assignments.iter().any(|entry| {
+        entry.key == "MAKEVN_PROFILE_COVERAGE_CLI_FLAGS" && entry.value == "-Pcoverage,jacoco"
+    }));
+    assert_eq!(
+        phases,
+        [
+            "Inspecting repository layout",
+            "Refreshing persisted profile",
+            "Scanning workflow and Maven signals",
+            "Resolving Docker compose files",
+            "Resolving Java homes",
+        ]
+    );
 }
