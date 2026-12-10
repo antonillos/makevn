@@ -699,6 +699,44 @@ fn ambiguous_candidates(found: &[(String, String)], unresolved: &[String]) -> St
     candidates.join("; ")
 }
 
+struct RepositoryLayout {
+    base: PathBuf,
+    supported: bool,
+    config: Vec<Assignment>,
+    init_status: String,
+}
+
+fn inspect_repository(
+    repo: &Path,
+    refresh_profile: bool,
+    phase: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<RepositoryLayout, String> {
+    phase("Inspecting repository layout")?;
+    let maven_base = detect_maven_base_path(repo)?;
+    let config = read_assignments(&repo.join(".makevn/config"), "config")?.unwrap_or_default();
+    let (_, init_status) = initialization_status(repo)?;
+    refresh_persisted_profile(repo, maven_base.as_deref(), refresh_profile, phase)?;
+    Ok(RepositoryLayout {
+        supported: maven_base.is_some(),
+        base: maven_base.unwrap_or_else(|| repo.to_path_buf()),
+        config,
+        init_status,
+    })
+}
+
+fn refresh_persisted_profile(
+    repo: &Path,
+    base: Option<&Path>,
+    refresh: bool,
+    phase: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if refresh && repo.join(".makevn").is_dir() {
+        phase("Refreshing persisted profile")?;
+        crate::doctor_profile::refresh_profile(repo, base)?;
+    }
+    Ok(())
+}
+
 impl DoctorDiagnosis {
     /// Collect the diagnosis fields the MCP result contract consumes.
     pub(crate) fn collect(repo_root: &Path) -> Result<DoctorDiagnosis, String> {
@@ -710,17 +748,13 @@ impl DoctorDiagnosis {
         refresh_profile: bool,
         mut phase: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<DoctorDiagnosis, String> {
-        phase("Inspecting repository layout")?;
-        let maven_base_path = detect_maven_base_path(repo_root)?;
-        let config =
-            read_assignments(&repo_root.join(".makevn/config"), "config")?.unwrap_or_default();
-        let (_initialized, init_status) = initialization_status(repo_root)?;
-        if refresh_profile && repo_root.join(".makevn").is_dir() {
-            phase("Refreshing persisted profile")?;
-            crate::doctor_profile::refresh_profile(repo_root, maven_base_path.as_deref())?;
-        }
-        let supported = maven_base_path.is_some();
-        let base = maven_base_path.unwrap_or_else(|| repo_root.to_path_buf());
+        let layout = inspect_repository(repo_root, refresh_profile, &mut phase)?;
+        let RepositoryLayout {
+            base,
+            supported,
+            config,
+            init_status,
+        } = layout;
         phase("Scanning workflow and Maven signals")?;
         let questions = DiagnosisQuestions::derive(repo_root, &base, &config, supported);
         let init = InitializationRecommendation::derive(init_status.clone(), supported);
@@ -747,8 +781,7 @@ impl DoctorDiagnosis {
         let analysis = analysis.with_maven_diagnostics(repo_root, &java.code_java_home);
         let maven_pin_diagnostic = mvnd_diagnostic_text(&base, mvnd.pin == "Maven Wrapper (mvnw)");
         let doctor_build = record_doctor_build(repo_root);
-        let required =
-            supported && (setup_verdict(&compose, &questions) || mvnd.status == "confirmation");
+        let required = supported && setup_verdict(&compose, &questions, &mvnd.status);
         Ok(DoctorDiagnosis {
             repo_root: repo_root.to_path_buf(),
             analysis,
@@ -1152,11 +1185,16 @@ fn wrapper_declaration(base: &Path) -> Option<String> {
 
 /// Whether setup is pending: any unresolved compose choice, pending question
 /// for a supported repository.
-fn setup_verdict(compose: &ComposeVerdict, questions: &DiagnosisQuestions) -> bool {
+fn setup_verdict(
+    compose: &ComposeVerdict,
+    questions: &DiagnosisQuestions,
+    mvnd_status: &str,
+) -> bool {
     compose.ambiguous
         || questions.health_pending
         || questions.profiles_pending
         || questions.local_containers_pending
+        || mvnd_status == "confirmation"
 }
 
 /// The runnable-application signals of makevn_detect_app_runnable.

@@ -4142,10 +4142,6 @@ impl fmt::Display for Lossy<'_> {
 }
 
 #[cfg(test)]
-#[path = "doctor_cli_test.rs"]
-mod doctor_cli_test;
-
-#[cfg(test)]
 #[path = "doctor_cli_seam_test.rs"]
 mod doctor_cli_seam_test;
 

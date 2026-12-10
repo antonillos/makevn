@@ -25,15 +25,19 @@ fn write_profile(path: &Path, content: &str) -> Result<(), String> {
     if state_dir.is_symlink() {
         return Err("Refusing to write through a linked state directory".to_owned());
     }
-    let mode = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => metadata.permissions().mode() & 0o777,
-        Ok(_) => return Err("Refusing to replace a non-regular profile".to_owned()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => 0o600,
-        Err(error) => return Err(error.to_string()),
-    };
+    let mode = profile_mode(path)?;
     let mut staged = staged_file(path).map_err(|error| error.message())?;
     write_staged(&mut staged, content.as_bytes(), mode)?;
     fs::rename(staged.path(), path).map_err(|error| error.to_string())
+}
+
+fn profile_mode(path: &Path) -> Result<u32, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(metadata.permissions().mode() & 0o777),
+        Ok(_) => Err("Refusing to replace a non-regular profile".to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0o600),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn render(repo: &Path, base: Option<&Path>) -> Result<String, String> {

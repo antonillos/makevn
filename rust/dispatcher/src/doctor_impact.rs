@@ -13,6 +13,12 @@ pub(crate) fn generate_state(repo: &Path, base: &Path) -> Result<String, ()> {
     if destination.is_symlink() || repo.join(".makevn").is_symlink() {
         return Err(());
     }
+    let (payload, has_rules) = impact_payload(base);
+    write_impact_state(&destination, &legacy_order_json(&payload))?;
+    Ok(summary_text(has_rules))
+}
+
+fn impact_payload(base: &Path) -> (serde_json::Value, bool) {
     let mut payload = serde_json::json!({
         "version": 1,
         "origin": "generated",
@@ -21,28 +27,29 @@ pub(crate) fn generate_state(repo: &Path, base: &Path) -> Result<String, ()> {
         "strategy": "unavailable",
         "modules": [],
     });
-    let mut has_rules = false;
-    if let Some(modules) = declared_modules(base) {
-        match automatic_resource_rules(base, &modules) {
-            Ok(true) => {
-                has_rules = true;
-                payload["strategy"] = serde_json::json!("all-reactor-suites");
-                payload["modules"] = serde_json::json!(modules);
-                payload["sharedResourcePath"] =
-                    serde_json::json!(base.join("src/test/resources").to_string_lossy());
-            }
-            Ok(false) => {}
-            Err(()) => {
-                payload["reason"] = serde_json::json!("Refusing linked shared-resource prefix");
-            }
+    let Some(modules) = declared_modules(base) else {
+        return (payload, false);
+    };
+    match automatic_resource_rules(base, &modules) {
+        Ok(true) => {
+            payload["strategy"] = serde_json::json!("all-reactor-suites");
+            payload["modules"] = serde_json::json!(modules);
+            payload["sharedResourcePath"] =
+                serde_json::json!(base.join("src/test/resources").to_string_lossy());
+            (payload, true)
+        }
+        Ok(false) => (payload, false),
+        Err(()) => {
+            payload["reason"] = serde_json::json!("Refusing linked shared-resource prefix");
+            (payload, false)
         }
     }
-    let serialized = legacy_order_json(&payload);
-    let mut staged = crate::doctor_config::staged_file(&destination).map_err(|_| ())?;
-    crate::doctor_config::write_staged(&mut staged, serialized.as_bytes(), 0o600)
-        .map_err(|_| ())?;
-    fs::rename(staged.path(), &destination).map_err(|_| ())?;
-    Ok(summary_text(has_rules))
+}
+
+fn write_impact_state(destination: &Path, content: &str) -> Result<(), ()> {
+    let mut staged = crate::doctor_config::staged_file(destination).map_err(|_| ())?;
+    crate::doctor_config::write_staged(&mut staged, content.as_bytes(), 0o600).map_err(|_| ())?;
+    fs::rename(staged.path(), destination).map_err(|_| ())
 }
 
 /// The legacy dict literal order: version, origin, scope, mavenBase,
@@ -80,26 +87,36 @@ fn summary_text(has_rules: bool) -> String {
 /// The legacy `automatic_resource_rules`: a shared root test-resources
 /// prefix owning every declared module, when no root-level owner exists.
 fn automatic_resource_rules(base: &Path, modules: &BTreeSet<String>) -> Result<bool, ()> {
-    let root_text = fs::read_to_string(base.join("pom.xml")).map_err(|_| ())?;
-    let document = read_document(&root_text).ok_or(())?;
-    let packaging = document
-        .root_element()
-        .children()
-        .find(|node| node.is_element() && node.tag_name().name() == "packaging")
-        .and_then(|node| node.text())
-        .unwrap_or("jar");
-    if modules.is_empty() || packaging != "pom" {
+    if !aggregator_pom(base)? || modules.is_empty() || has_root_owner(base)? {
         return Ok(false);
     }
+    validate_shared_resource_path(base)?;
+    Ok(true)
+}
+
+fn aggregator_pom(base: &Path) -> Result<bool, ()> {
+    let root_text = fs::read_to_string(base.join("pom.xml")).map_err(|_| ())?;
+    let document = read_document(&root_text).ok_or(())?;
+    let packaging = element_children(document.root_element(), "packaging")
+        .next()
+        .and_then(|node| node.text());
+    Ok(packaging == Some("pom"))
+}
+
+fn has_root_owner(base: &Path) -> Result<bool, ()> {
     for (kind, allowed) in [
         ("main", &(["config", "resources"][..])),
         ("test", &(["resources"][..])),
     ] {
         let directory = base.join("src").join(kind);
         if directory.is_dir() && has_disallowed_entry(&directory, &allowed)? {
-            return Ok(false);
+            return Ok(true);
         }
     }
+    Ok(false)
+}
+
+fn validate_shared_resource_path(base: &Path) -> Result<(), ()> {
     let prefix = base.join("src/test/resources");
     // Resolve the existing portion, since an aggregator need not have resources yet.
     let existing = prefix
@@ -109,7 +126,7 @@ fn automatic_resource_rules(base: &Path, modules: &BTreeSet<String>) -> Result<b
     if fs::canonicalize(existing).map_err(|_| ())? != existing {
         return Err(());
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Whether any directory entry lies outside the allowed names.
@@ -129,35 +146,56 @@ fn declared_modules(base: &Path) -> Option<BTreeSet<String>> {
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut modules: BTreeSet<String> = BTreeSet::new();
     while let Some((directory, text)) = pending.pop() {
-        let document = read_document(&text)?;
-        let root_element = document.root_element();
-        if profile_modules_declared(root_element) {
-            return None;
-        }
-        for name in module_names(root_element) {
-            if name.is_empty() || name.contains("$") {
-                return None;
-            }
-            let owner = fs::canonicalize(directory.join(name)).ok()?;
-            if !owner.starts_with(&base) || seen.contains(&owner) {
-                return None;
-            }
-            seen.insert(owner.clone());
-            let pom = owner.join("pom.xml");
-            if !pom.is_file() {
-                return None;
-            }
-            modules.insert(
-                owner
-                    .strip_prefix(&base)
-                    .ok()?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
-            pending.push((owner, fs::read_to_string(pom).ok()?));
+        for name in unconditional_module_names(&text)? {
+            let (owner, relative, text) =
+                read_declared_module(&base, &directory, &name, &mut seen)?;
+            modules.insert(relative);
+            pending.push((owner, text));
         }
     }
     Some(modules)
+}
+
+fn unconditional_module_names(text: &str) -> Option<Vec<String>> {
+    let document = read_document(text)?;
+    let root = document.root_element();
+    (!profile_modules_declared(root)).then(|| module_names(root))
+}
+
+fn read_declared_module(
+    base: &Path,
+    directory: &Path,
+    name: &str,
+    seen: &mut BTreeSet<PathBuf>,
+) -> Option<(PathBuf, String, String)> {
+    let owner = module_owner(base, directory, name, seen)?;
+    let relative = owner
+        .strip_prefix(base)
+        .ok()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let text = module_pom_text(&owner.join("pom.xml"))?;
+    Some((owner, relative, text))
+}
+
+fn module_owner(
+    base: &Path,
+    directory: &Path,
+    name: &str,
+    seen: &mut BTreeSet<PathBuf>,
+) -> Option<PathBuf> {
+    if name.is_empty() || name.contains("$") {
+        return None;
+    }
+    let owner = fs::canonicalize(directory.join(name)).ok()?;
+    (owner.starts_with(base) && seen.insert(owner.clone())).then_some(owner)
+}
+
+fn module_pom_text(pom: &Path) -> Option<String> {
+    if !pom.is_file() {
+        return None;
+    }
+    fs::read_to_string(pom).ok()
 }
 
 /// The literal module text nodes of one POM root.

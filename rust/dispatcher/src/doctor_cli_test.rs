@@ -1,5 +1,6 @@
 //! Tests for the native CLI doctor render parity.
-use crate::doctor_cli::{impact_line, render};
+use super::*;
+use crate::BackendPhaseFiles;
 use serde_json::{json, Value};
 
 fn fixture() -> Value {
@@ -127,6 +128,103 @@ fn full_render_lists_every_repository_item_in_legacy_order() {
         .position(|label| *label == "Repo root")
         .expect("Repo root label");
     assert_eq!(&labels[start..], expected, "labels: {labels:?}");
+}
+
+#[test]
+fn report_describes_detected_processes_and_mount_visibility() {
+    let mut snapshot = fixture();
+    snapshot["test_processes"] = json!({
+        "status": "warning",
+        "processes": [{"pid": "42", "checkout": "/work"}],
+        "unattributed_test_jvms": 2
+    });
+    snapshot["docker_bind_mounts"] = json!({
+        "status": "warning",
+        "checks": [
+            {"status": "visible"},
+            {"status": "warning", "service": "db", "source": "/host", "target": "/data"},
+            {"status": "error", "reason": "denied"}
+        ]
+    });
+    let text = summary_lines(&snapshot).join("\n");
+    assert!(text.contains("PID 42 in /work"));
+    assert!(text.contains("2 could not be attributed"));
+    assert!(text.contains("3 detected, 2 pending"));
+    assert!(text.contains("db /host -> /data: inspection required"));
+    assert!(text.contains("denied"));
+
+    snapshot["test_processes"] = json!({"status": "clear"});
+    snapshot["docker_bind_mounts"] = json!({"checks": []});
+    let text = summary_lines(&snapshot).join("\n");
+    assert!(text.contains("no competing test JVMs"));
+    assert!(text.contains("Bind mounts: none detected"));
+}
+
+#[test]
+fn recommendations_distinguish_initialization_and_setup_blockers() {
+    let mut snapshot = fixture();
+    assert!(init_recommendation_item(&snapshot).contains("force: false"));
+    snapshot["suggested_next_step"] = json!({"next": "makevn init --force"});
+    assert!(init_recommendation_item(&snapshot).contains("force: true"));
+
+    snapshot["suggested_next_step"] = json!({"note": "note text", "optional": "optional text"});
+    snapshot["repository_analysis"]["current_makevn_status"] = json!("initialized");
+    assert!(init_recommendation_item(&snapshot).contains("already up to date"));
+    snapshot["repository_analysis"]["current_makevn_status"] = json!("unsupported");
+    assert!(init_recommendation_item(&snapshot).contains("unavailable"));
+
+    snapshot["interactive_setup"]["questions"] = json!([{}]);
+    let text = suggestions(&snapshot).join("\n");
+    assert!(text.contains("answers_unresolved"));
+    assert!(text.contains("note: note text"));
+    assert!(text.contains("optional: optional text"));
+    snapshot["interactive_setup"]["interactionBlockers"] = json!("configured blocker");
+    assert!(suggestions(&snapshot)
+        .join("\n")
+        .contains("configured blocker"));
+}
+
+#[test]
+fn native_report_validates_invocation_and_runs_compact_and_full() {
+    let directory = BackendPhaseFiles::new().expect("temporary repository");
+    let repo = directory.0.as_os_str();
+    assert!(run(&[]).unwrap_err().contains("Missing repository"));
+    assert!(run(&["doctor".into(), "--invalid".into(), repo.into()])
+        .unwrap_err()
+        .contains("Invalid native doctor invocation"));
+    let mut args = vec!["doctor".into(), "--repo".into(), repo.into()];
+    run(&args).expect("full report");
+    args.push("--compact".into());
+    run(&args).expect("compact report");
+}
+
+#[test]
+fn doctor_progress_writes_completed_phases_and_preserves_output_errors() {
+    let directory = BackendPhaseFiles::new().expect("phase directory");
+    let detail = directory.0.join("detail");
+    let mut progress = DoctorProgress {
+        repo: directory.0.clone(),
+        directory: Some(directory.0.clone()),
+        detail: Some(detail.clone()),
+        phase: None,
+        compact: true,
+    };
+    progress.start("First").expect("first phase");
+    assert_eq!(fs::read_to_string(&detail).unwrap(), "First\n");
+    progress.start("Second").expect("second phase");
+    progress.complete(2).expect("failed phase record");
+    let phases = directory.read();
+    assert_eq!(phases[0].title, "First");
+    assert_eq!(phases[0].exit_code, 0);
+    assert_eq!(phases[1].title, "Second");
+    assert_eq!(phases[1].exit_code, 2);
+
+    progress.detail = Some(directory.0.join("missing/detail"));
+    assert!(progress.start("Broken output").is_err());
+    progress.detail = None;
+    progress.start("No detail file").expect("compact phase");
+    progress.compact = false;
+    progress.start("TTY phase").expect("full phase");
 }
 
 #[test]

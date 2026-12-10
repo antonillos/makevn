@@ -170,34 +170,38 @@ fn mvnd_details(snapshot: &Value) -> Vec<String> {
 
 /// The legacy summary detail lines (the doctor_summary.py port).
 fn summary_lines(snapshot: &Value) -> Vec<String> {
-    let mut lines = Vec::new();
-    match value(&snapshot["test_processes"], "status") {
-        "clear" => lines.push(String::from("Test JVMs: no competing test JVMs detected")),
-        "unavailable" => lines.push(String::from("Test JVMs: inspection unavailable")),
-        _ => {
-            for process in snapshot["test_processes"]["processes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                lines.push(format!(
-                    "Test JVM warning: PID {} in {}; possible shared-service conflict",
-                    value(process, "pid"),
-                    value(process, "checkout"),
-                ));
-            }
-            let unknown = snapshot["test_processes"]["unattributed_test_jvms"]
-                .as_u64()
-                .unwrap_or_default();
-            if unknown > 0 {
-                lines.push(format!(
-                    "Test JVMs: {unknown} could not be attributed to a repository"
-                ));
-            }
-        }
-    }
+    let processes = &snapshot["test_processes"];
+    let mut lines = match value(processes, "status") {
+        "clear" => vec![String::from("Test JVMs: no competing test JVMs detected")],
+        "unavailable" => vec![String::from("Test JVMs: inspection unavailable")],
+        _ => test_jvm_warnings(processes),
+    };
     lines.extend(bind_mount_lines(snapshot));
     lines.extend(published_port_lines(snapshot));
+    lines
+}
+
+fn test_jvm_warnings(processes: &Value) -> Vec<String> {
+    let mut lines: Vec<_> = processes["processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|process| {
+            format!(
+                "Test JVM warning: PID {} in {}; possible shared-service conflict",
+                value(process, "pid"),
+                value(process, "checkout"),
+            )
+        })
+        .collect();
+    let unknown = processes["unattributed_test_jvms"]
+        .as_u64()
+        .unwrap_or_default();
+    if unknown > 0 {
+        lines.push(format!(
+            "Test JVMs: {unknown} could not be attributed to a repository"
+        ));
+    }
     lines
 }
 
@@ -303,32 +307,31 @@ fn suggestions(snapshot: &Value) -> Vec<String> {
             "Answer the pending questions through MCP doctor_configure, or run interactive CLI makevn doctor. Ask the user and wait for their answers before Docker/tests.",
         ));
     }
-    let next = value(&snapshot["suggested_next_step"], "next");
-    let note = value(&snapshot["suggested_next_step"], "note");
-    let optional = value(&snapshot["suggested_next_step"], "optional");
-    if next.is_empty() && note.is_empty() && optional.is_empty() {
-        return lines;
+    append_next_steps(snapshot, &mut lines);
+    lines
+}
+
+fn append_next_steps(snapshot: &Value, lines: &mut Vec<String>) {
+    let steps = &snapshot["suggested_next_step"];
+    let rows = ["next", "note", "optional"].map(|key| (key, value(steps, key)));
+    if rows.iter().all(|(_, value)| value.is_empty()) {
+        return;
     }
     lines.push(String::new());
     lines.push(header("Suggested next step"));
-    if !next.is_empty() {
-        lines.push(item("next", next));
-    }
-    if !note.is_empty() {
-        lines.push(item("note", note));
-    }
-    if !optional.is_empty() {
-        lines.push(item("optional", optional));
-    }
-    lines
+    lines.extend(
+        rows.into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(key, value)| item(key, value)),
+    );
 }
 
 /// The legacy `makevn_print_doctor_init_recommendation` line.
 fn init_recommendation(snapshot: &Value) -> Option<String> {
-    let agent_output = std::env::var_os("MAKEVN_AGENT_OUTPUT").is_some();
-    if !agent_output {
-        return None;
-    }
+    std::env::var_os("MAKEVN_AGENT_OUTPUT").map(|_| init_recommendation_item(snapshot))
+}
+
+fn init_recommendation_item(snapshot: &Value) -> String {
     let next = value(&snapshot["suggested_next_step"], "next");
     let status = value(&snapshot["repository_analysis"], "current_makevn_status");
     let recommendation = match next {
@@ -337,7 +340,7 @@ fn init_recommendation(snapshot: &Value) -> Option<String> {
         _ if status == "initialized" => "none (already up to date)",
         _ => "unavailable (see repository support status)",
     };
-    Some(item("Init recommendation", recommendation))
+    item("Init recommendation", recommendation)
 }
 
 /// The legacy `makevn_print_doctor_java_details` block.
@@ -545,3 +548,7 @@ pub(crate) fn render(snapshot: &Value, compact: bool, impact: Option<String>) ->
     }
     lines
 }
+
+#[cfg(test)]
+#[path = "doctor_cli_test.rs"]
+mod tests;

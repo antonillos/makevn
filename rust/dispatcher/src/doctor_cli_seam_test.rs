@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn doctor_flags_require_values_and_reject_unknown_options() {
+    let check =
+        |args: &[&str]| validate_doctor_args(&args.iter().map(OsString::from).collect::<Vec<_>>());
+    assert!(check(&["--compose-env-file", "compose env"]).is_ok());
+    assert!(check(&["--compact", "--reset-config"]).is_ok());
+    assert_eq!(
+        check(&["--compose-ports"]).unwrap_err(),
+        "--compose-ports requires a value."
+    );
+    assert_eq!(
+        check(&["--compose-env-file", "--compact"]).unwrap_err(),
+        "--compose-env-file requires a value."
+    );
+    assert_eq!(
+        check(&["--unknown"]).unwrap_err(),
+        "Unknown doctor option: --unknown"
+    );
+}
+
+#[test]
 fn doctor_setup_flags_stay_on_the_legacy_path() {
     for flag in ["--reset-config", "--compose-env-file", "--compose-ports"] {
         assert!(defer_doctor_to_backend(&[flag.into()]));
