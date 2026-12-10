@@ -51,8 +51,10 @@ pub(crate) struct DoctorDiagnosis {
     karate_candidates: String,
     karate_profiles_status: String,
     karate_profiles_value: String,
+    karate_profiles_source: String,
     app_health_url: String,
     app_runnable: bool,
+    doctor_build: (String, String, String),
 }
 
 fn config_value(config: &[Assignment], key: &str) -> String {
@@ -539,6 +541,7 @@ struct KarateProfileEvidence {
     status: String,
     profiles_value: String,
     candidates: String,
+    source: String,
 }
 
 fn karate_profile_evidence(repo_root: &Path) -> KarateProfileEvidence {
@@ -598,11 +601,16 @@ fn scan_workflow(
 }
 
 fn evidence_from(found: Vec<(String, String)>, unresolved: Vec<String>) -> KarateProfileEvidence {
+    let mut sources = sources_of(&found);
+    sources.extend(unresolved.iter().cloned());
+    sources.dedup();
+    let source = sources.join("; ");
     if found.is_empty() && unresolved.is_empty() {
         return KarateProfileEvidence {
             status: String::from("missing"),
             profiles_value: String::new(),
             candidates: String::new(),
+            source: String::from("not detected; application defaults"),
         };
     }
     let unique_values: Vec<String> = unique_values(&found);
@@ -612,14 +620,21 @@ fn evidence_from(found: Vec<(String, String)>, unresolved: Vec<String>) -> Karat
             status: String::from("resolved"),
             profiles_value: value.clone(),
             candidates: candidate_line(&value, &found),
+            source,
         }
     } else {
         KarateProfileEvidence {
             status: String::from("ambiguous"),
             profiles_value: String::new(),
             candidates: ambiguous_candidates(&found, &unresolved),
+            source,
         }
     }
+}
+
+/// The `file:line` sources legacy joins with `; `.
+fn sources_of(found: &[(String, String)]) -> Vec<String> {
+    found.iter().map(|(_, source)| source.clone()).collect()
 }
 
 fn unique_values(found: &[(String, String)]) -> Vec<String> {
@@ -672,7 +687,6 @@ impl DoctorDiagnosis {
             &crate::doctor_profile::CoverageConfig::from_assignments(&config),
         );
         let mvnd = crate::doctor_profile::mvnd_status(repo_root, &base, &config, supported);
-        let maven_pin_diagnostic = mvnd_diagnostic_text(&base, mvnd.pin == "Maven Wrapper (mvnw)");
         let java = crate::jdk_engine::resolve(
             repo_root,
             &base,
@@ -682,6 +696,9 @@ impl DoctorDiagnosis {
             &code_tool_versions_path(&analysis.code_tool_versions),
             &config_value(&config, "MAKEVN_JAVA_HOME"),
         );
+        let analysis = analysis.with_maven_diagnostics(repo_root, &java.code_java_home);
+        let maven_pin_diagnostic = mvnd_diagnostic_text(&base, mvnd.pin == "Maven Wrapper (mvnw)");
+        let doctor_build = record_doctor_build(repo_root);
         let required =
             supported && (setup_verdict(&compose, &questions) || mvnd.status == "confirmation");
         Ok(DoctorDiagnosis {
@@ -692,6 +709,7 @@ impl DoctorDiagnosis {
             java,
             supported,
             maven_base_path: base.to_string_lossy().into_owned(),
+            doctor_build,
             init_status,
             compose_file: compose.boot,
             e2e_compose_file: compose.e2e,
@@ -713,6 +731,7 @@ impl DoctorDiagnosis {
             karate_candidates: questions.karate_candidates,
             karate_profiles_status: questions.karate_status,
             karate_profiles_value: questions.karate_value,
+            karate_profiles_source: questions.karate_source,
             app_health_url: questions.app_health_url,
             app_runnable: questions.app_runnable,
         })
@@ -778,14 +797,14 @@ impl DoctorDiagnosis {
             "compose_project_scope": self.compose_project_scope,
             "compose_env_file": self.compose_env_file,
             "command": "doctor",
-            "test_processes": {"processes": [], "status": "unavailable"},
+            "test_processes": json!({
+                "processes": [],
+                "status": "unavailable",
+                "note": "Process/repository identity could not be inspected."
+            }),
             "analysis_status": "completed",
             "interactive_setup": setup,
-            "doctor_build": {
-                "current_version": MAKEVN_VERSION,
-                "previous_version": "",
-                "status": "unknown",
-            },
+            "doctor_build": self.doctor_build_value(),
             "repository_analysis": self.repository_analysis(),
             "suggested_next_step": self.suggested_next_step(),
         })
@@ -800,10 +819,22 @@ impl DoctorDiagnosis {
             "maven_base_path": self.maven_base_path,
             "existing_makevn": if self.repo_root.join(".makevn").is_dir() { "yes" } else { "no" },
             "current_makevn_status": self.init_status,
-            "karate_app_profiles": self.karate_profiles_value,
-            "karate_app_profiles_candidates": self.karate_candidates,
-            "karate_app_profiles_source": "",
-            "detected_app_health_url": self.app_health_url,
+            "karate_app_profiles": if self.karate_profiles_value.is_empty() {
+                "application defaults"
+            } else {
+                &self.karate_profiles_value
+            },
+            "karate_app_profiles_candidates": if self.karate_candidates.is_empty() {
+                "none"
+            } else {
+                &self.karate_candidates
+            },
+            "karate_app_profiles_source": self.karate_profiles_source,
+            "detected_app_health_url": if self.app_health_url.is_empty() {
+                "not detected"
+            } else {
+                &self.app_health_url
+            },
             "local_containers_default": self.local_containers_default,
             "application_runnable": if self.app_runnable { "yes" } else { "no" },
             "repository_support_status": if self.supported { "supported" } else { "unsupported" },
@@ -835,6 +866,21 @@ impl DoctorDiagnosis {
             "resolved_karate_java_home": self.java.karate_java_home,
             "resolved_karate_java_version": self.java.karate_java_version_line,
             "code_java_error": self.java.code_java_error,
+            "resolved_code_maven": self.analysis.resolved_code_maven,
+            "code_maven_diagnostic": self.analysis.code_maven_diagnostic,
+            "resolved_karate_maven": self.analysis.resolved_karate_maven,
+            "karate_maven_diagnostic": self.analysis.karate_maven_diagnostic,
+            "run_command_configured": self.analysis.run_command_configured,
+            "persisted_profile": self.analysis.persisted_profile,
+        })
+    }
+
+    fn doctor_build_value(&self) -> Value {
+        let (current, previous, status) = &self.doctor_build;
+        json!({
+            "current_version": current,
+            "previous_version": previous,
+            "status": status,
         })
     }
 
@@ -857,6 +903,7 @@ struct DiagnosisQuestions {
     karate_candidates: String,
     karate_status: String,
     karate_value: String,
+    karate_source: String,
     app_runnable: bool,
 }
 
@@ -892,10 +939,28 @@ impl DiagnosisQuestions {
             karate_candidates: evidence.candidates,
             karate_status: evidence.status,
             karate_value: evidence.configured,
+            karate_source: karate_profiles_source(config, evidence.karate_source),
             profiles_pending: evidence.profiles,
             local_containers_pending: evidence.containers,
             app_runnable: evidence.runnable,
         }
+    }
+}
+
+/// The legacy `makevn_resolve_karate_profiles` source precedence:
+/// environment override, config setting, else the workflow-derived CI text.
+fn karate_profiles_source(config: &[Assignment], detected: String) -> String {
+    if env_exported("SPRING_PROFILES_ACTIVE") {
+        return String::from("environment (SPRING_PROFILES_ACTIVE)");
+    }
+    let configured = config_value(config, "MAKEVN_KARATE_APP_PROFILES");
+    if !configured.is_empty() && configured != "@auto" {
+        return String::from("config (MAKEVN_KARATE_APP_PROFILES)");
+    }
+    if detected.is_empty() {
+        String::from("CI: not detected; application defaults")
+    } else {
+        format!("CI: {detected}")
     }
 }
 
@@ -908,6 +973,7 @@ struct PendingEvidence {
     containers: bool,
     runnable: bool,
     karate_tool_versions: String,
+    karate_source: String,
 }
 
 impl PendingEvidence {
@@ -933,6 +999,7 @@ impl PendingEvidence {
             profiles,
             status: profile_evidence.status.clone(),
             candidates: profile_evidence.candidates,
+            karate_source: profile_evidence.source.clone(),
             configured: if configured.is_empty() || configured == "@auto" {
                 profile_evidence.profiles_value
             } else {
@@ -1158,6 +1225,29 @@ fn join_candidates(paths: &[PathBuf]) -> String {
         .join("\n")
 }
 
+/// The legacy `makevn_doctor_record_build`: compare the recorded doctor
+/// build with the running build, then record this build's version.
+fn record_doctor_build(repo_root: &Path) -> (String, String, String) {
+    let state_dir = repo_root.join(".makevn");
+    let version_file = state_dir.join("doctor-version");
+    let mut previous = String::from("unknown");
+    let mut status = String::from("unknown");
+    if let Ok(first_line) = fs::read_to_string(&version_file) {
+        previous = first_line.lines().next().unwrap_or("").to_owned();
+        status = if previous == MAKEVN_VERSION {
+            String::from("current")
+        } else {
+            String::from("changed")
+        };
+    }
+    if state_dir.is_dir() {
+        let stamp = state_dir.join(format!(".doctor-version.{}", std::process::id()));
+        if fs::write(&stamp, format!("{MAKEVN_VERSION}\n")).is_ok() {
+            let _ = fs::rename(&stamp, &version_file);
+        }
+    }
+    (String::from(MAKEVN_VERSION), previous, status)
+}
 fn compose_scope(config: &[Assignment]) -> String {
     match config_value(config, "MAKEVN_COMPOSE_PROJECT_SCOPE") {
         value if value.is_empty() => String::from("compose"),

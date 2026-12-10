@@ -661,6 +661,14 @@ pub(crate) struct RepoAnalysis {
     pub(crate) checkstyle_available: String,
     pub(crate) mutation_available: String,
     pub(crate) mutation_goal: String,
+    pub(crate) resolved_code_maven: String,
+    pub(crate) code_maven_diagnostic: String,
+    pub(crate) resolved_karate_maven: String,
+    pub(crate) karate_maven_diagnostic: String,
+    pub(crate) run_command_configured: String,
+    pub(crate) persisted_profile: String,
+    /// The detected `maven_base_path` kept for the deferred Maven diagnostics.
+    pub(crate) maven_base_path: String,
 }
 
 impl RepoAnalysis {
@@ -741,7 +749,39 @@ impl RepoAnalysis {
             } else {
                 mutation.goal
             },
+            resolved_code_maven: String::new(),
+            code_maven_diagnostic: String::new(),
+            resolved_karate_maven: String::new(),
+            karate_maven_diagnostic: String::new(),
+            run_command_configured: if std::env::var_os("MAKEVN_RUN_CMD")
+                .is_some_and(|value| !value.is_empty())
+            {
+                String::from("yes")
+            } else {
+                String::from("no")
+            },
+            persisted_profile: persisted_profile(repo_root),
+            maven_base_path: base.to_string_lossy().into_owned(),
         }
+    }
+
+    /// The Maven executables and diagnostics need the resolved code
+    /// `JAVA_HOME`, so they settle after the JDK engine ran.
+    pub(crate) fn with_maven_diagnostics(mut self, repo_root: &Path, code_java_home: &str) -> Self {
+        let base = PathBuf::from(&self.maven_base_path);
+        self.resolved_code_maven =
+            resolved_maven(repo_root, &base, &self.code_tool_versions, "code");
+        self.code_maven_diagnostic = maven_diagnostic(
+            repo_root,
+            &base,
+            &self.code_tool_versions,
+            "code",
+            code_java_home,
+        );
+        self.resolved_karate_maven = resolved_karate_maven(repo_root, &self.karate_tool_versions);
+        self.karate_maven_diagnostic =
+            karate_maven_diagnostic(repo_root, &self.karate_tool_versions);
+        self
     }
 }
 
@@ -1009,7 +1049,30 @@ pub(crate) fn crap_analyzer() -> String {
             return format!("{} (from environment)", jar.display());
         }
     }
+    if let Some(jar) = crap_cache_jar() {
+        return format!("{} (managed)", jar.display());
+    }
     String::from("not installed")
+}
+
+/// The legacy `makevn_crap_cache_jar` location: `$XDG_CACHE_HOME` or
+/// `$HOME/.cache`, per the managed crap4java version.
+fn crap_cache_jar() -> Option<PathBuf> {
+    const CRAP4JAVA_VERSION: &str = "0.1.0";
+    let cache_root = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".cache"))
+                .filter(|path| !path.as_os_str().is_empty())
+        })?;
+    let jar = cache_root
+        .join("makevn")
+        .join("crap4java")
+        .join(CRAP4JAVA_VERSION)
+        .join(format!("crap4java-{CRAP4JAVA_VERSION}.jar"));
+    jar.is_file().then_some(jar)
 }
 
 /// Whether Checkstyle can run, mirroring the legacy plugin scan.
@@ -1266,6 +1329,320 @@ fn value_from(config: &[crate::doctor_config::Assignment], key: &str, empty: &st
         .unwrap_or_else(|| empty.to_owned())
 }
 
+/// The legacy `makevn_maven_executable` selection: declared pin, wrapper,
+/// then PATH `mvn` (name only, like the legacy default).
+fn resolved_maven(repo_root: &Path, base: &Path, configured: &str, context: &str) -> String {
+    let pinned = pinned_maven_executable(repo_root, base, configured, context);
+    if !pinned.is_empty() {
+        return pinned;
+    }
+    if is_executable_file(&base.join("mvnw")) || is_executable_file(&repo_root.join("mvnw")) {
+        return String::from("mvnw");
+    }
+    String::from("mvn")
+}
+
+fn resolved_karate_maven(repo_root: &Path, karate_tool_versions: &str) -> String {
+    match karate_base_path(repo_root) {
+        Some(base) => resolved_maven(repo_root, &base, karate_tool_versions, "karate"),
+        None => String::from("not detected"),
+    }
+}
+
+fn karate_maven_diagnostic(repo_root: &Path, karate_tool_versions: &str) -> String {
+    match karate_base_path(repo_root) {
+        Some(base) => maven_diagnostic(repo_root, &base, karate_tool_versions, "karate", ""),
+        None => String::from("not detected"),
+    }
+}
+
+/// The legacy `makevn_maven_diagnostic` via a native `maven_inspection`
+/// port: spawn the executable and summarize its declared constraints.
+fn maven_diagnostic(
+    repo_root: &Path,
+    base: &Path,
+    configured: &str,
+    context: &str,
+    java_home: &str,
+) -> String {
+    if !base.join("pom.xml").is_file() {
+        return String::from("not detected");
+    }
+    let executable = resolved_maven(repo_root, base, configured, context);
+    let home = if java_home.is_empty() {
+        None
+    } else {
+        Some(java_home)
+    };
+    match describe_maven(&base.join("pom.xml"), &executable, base, home) {
+        Ok(summary) => summary,
+        Err(error) => format!("Maven version unresolved or incompatible: {error}"),
+    }
+}
+
+/// The legacy `makevn_pinned_maven_executable` + `makevn_declared_maven_executable`.
+fn pinned_maven_executable(
+    repo_root: &Path,
+    base: &Path,
+    configured: &str,
+    _context: &str,
+) -> String {
+    let declaration = maven_declaration(repo_root, base, configured);
+    let Some((tool, version)) = declaration.split_once(' ') else {
+        return String::new();
+    };
+    if version == "system" {
+        return system_maven_executable().unwrap_or_default();
+    }
+    let installs = std::env::var_os("ASDF_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".asdf"))
+        .join("installs")
+        .join(tool)
+        .join(version)
+        .join("bin")
+        .join("mvn");
+    if is_executable_file(&installs) {
+        installs.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// The legacy `makevn_maven_declaration` search order.
+fn maven_declaration(repo_root: &Path, base: &Path, configured: &str) -> String {
+    for file in [
+        PathBuf::from(configured),
+        base.join(".tool-versions"),
+        repo_root.join(".tool-versions"),
+    ]
+    .into_iter()
+    .filter(|file| !file.as_os_str().is_empty() && file.is_file())
+    {
+        if let Some(declaration) = tool_versions_maven_declaration(&file) {
+            return declaration;
+        }
+    }
+    String::new()
+}
+
+/// The legacy `makevn_system_maven_executable`: first PATH directory with a
+/// real `mvn`, excluding the asdf shim directory.
+fn system_maven_executable() -> Option<String> {
+    let path = std::env::var_os("PATH")?
+        .into_string()
+        .ok()
+        .unwrap_or_default();
+    system_maven_from_path(&shims_directory(), &path)
+}
+
+fn shims_directory() -> PathBuf {
+    let shims = std::env::var_os("ASDF_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".asdf"))
+        .join("shims");
+    fs::canonicalize(&shims).unwrap_or(shims)
+}
+
+/// The legacy PATH scan excluding the asdf shim directory.
+fn system_maven_from_path(shims: &Path, path: &str) -> Option<String> {
+    path.split(':').find_map(|directory| {
+        fs::canonicalize(directory)
+            .ok()
+            .filter(|canonical| *canonical != shims)
+            .filter(|canonical| is_executable_file(&canonical.join("mvn")))
+            .map(|canonical| canonical.join("mvn").to_string_lossy().into_owned())
+    })
+}
+fn karate_base_path(repo_root: &Path) -> Option<PathBuf> {
+    [repo_root.join("e2e/karate"), repo_root.join("karate")]
+        .into_iter()
+        .find(|base| base.join("pom.xml").is_file())
+}
+
+fn persisted_profile(repo_root: &Path) -> String {
+    let profile = repo_root.join(".makevn/profile.env");
+    if profile.is_file() {
+        profile.to_string_lossy().into_owned()
+    } else {
+        String::from("not generated")
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// The legacy `maven_inspection.py inspect`: resolve the version, honor the
+/// wrapper declaration, and enforce `requireMavenVersion` locally.
+fn describe_maven(
+    pom: &Path,
+    executable: &str,
+    base: &Path,
+    java_home: Option<&str>,
+) -> Result<String, String> {
+    let requirements = maven_version_rules(pom, base);
+    let selected = if Path::new(executable).is_absolute() {
+        PathBuf::from(executable)
+    } else {
+        which_maven(executable).unwrap_or_else(|| base.join(executable))
+    };
+    let wrapper = selected.file_name().is_some_and(|name| name == "mvnw");
+    let (version, source) = if wrapper {
+        (
+            wrapper_maven_version(&selected).map_err(unresolved_maven)?,
+            String::from("wrapper declaration; runtime not probed"),
+        )
+    } else {
+        (
+            installed_maven_version(&selected, base, java_home).map_err(unresolved_maven)?,
+            String::from("installed"),
+        )
+    };
+    let required = if requirements.is_empty() {
+        String::from("none detected locally")
+    } else {
+        requirements.join(" & ")
+    };
+    if requirements
+        .iter()
+        .any(|rule| !accepts_maven_version(rule, &version))
+    {
+        return Err(format!(
+            "Maven {version} at {} does not satisfy requireMavenVersion: {required}. Install/select a compatible Maven using .tool-versions or the wrapper; do not bypass Enforcer.",
+            selected.display()
+        ));
+    }
+    let status = if requirements.is_empty() {
+        "not constrained locally"
+    } else {
+        "compatible"
+    };
+    Ok(format!(
+        "{version} ({source}); executable: {}; required: {required}; {status}",
+        selected.display()
+    ))
+}
+
+fn which_maven(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")?
+        .into_string()
+        .ok()?
+        .split(':')
+        .map(|directory| PathBuf::from(directory).join(name))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// The legacy `wrapper_version`: the distributionUrl version declaration.
+fn wrapper_maven_version(wrapper: &Path) -> Result<String, String> {
+    let properties = wrapper
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(".mvn/wrapper/maven-wrapper.properties");
+    let text = fs::read_to_string(&properties).map_err(|_| {
+        String::from("Cannot determine the wrapper Maven version from distributionUrl")
+    })?;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "distributionUrl" {
+            continue;
+        }
+        if let Some(version) = wrapper_url_version(value.trim()) {
+            return Ok(version);
+        }
+    }
+    Err(String::from(
+        "Cannot determine the wrapper Maven version from distributionUrl",
+    ))
+}
+
+fn wrapper_url_version(value: &str) -> Option<String> {
+    let marker = "apache-maven-";
+    let start = value.find(marker)? + marker.len();
+    let tail = &value[start..];
+    let end = tail
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .unwrap_or(tail.len());
+    let version = &tail[..end];
+    (!version.is_empty() && version.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .then(|| version.to_owned())
+}
+
+/// The legacy `installed_version`: run `<mvn> --version` with a 20s timeout.
+fn installed_maven_version(
+    executable: &Path,
+    cwd: &Path,
+    java_home: Option<&str>,
+) -> Result<String, String> {
+    let mut command = std::process::Command::new(executable);
+    command.arg("--version").current_dir(cwd);
+    if let Some(home) = java_home {
+        let home_path = PathBuf::from(home);
+        let mut paths = vec![home_path.join("bin")];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        command.env("JAVA_HOME", home);
+        command.env("PATH", std::env::join_paths(paths).unwrap_or_default());
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("failed to run {}: {error}", executable.display()))?;
+    let text = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let version = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Apache Maven "))
+        .map(|rest| {
+            rest.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        });
+    if !output.status.success() || version.as_deref().is_none_or(str::is_empty) {
+        return Err(String::from(
+            "Cannot determine a stable Maven version from the selected executable",
+        ));
+    }
+    Ok(version.unwrap())
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\x1b' && characters.peek() == Some(&'[') {
+            characters.next();
+            while let Some(next) = characters.next() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            clean.push(character);
+        }
+    }
+    clean
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .ok()
+            .filter(|metadata| metadata.is_file())
+            .is_some_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
 /// The repository maven pin: a `.tool-versions` maven line or the wrapper,
 /// mirroring `makevn_maven_declaration` plus the mvnw fallback.
 fn maven_pin(repo_root: &Path, base: &Path, configured: &str) -> String {
@@ -1298,6 +1675,49 @@ fn tool_versions_maven_declaration(file: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// The `requireMavenVersion` values across the reactor, mirroring
+/// `enforcer.reactor_rules(rule_name='requireMavenVersion')`: the root plus
+/// literal unconditional modules.
+fn maven_version_rules(pom: &Path, base: &Path) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    let mut texts = vec![(pom.to_path_buf(), fs::read_to_string(pom).ok())];
+    let mut seen: Vec<PathBuf> = Vec::new();
+    while let Some((current, text)) = texts.pop() {
+        let canonical = fs::canonicalize(&current).unwrap_or_else(|_| current.clone());
+        if seen.contains(&canonical) {
+            continue;
+        }
+        seen.push(canonical);
+        let Some(text) = text else {
+            continue;
+        };
+        let Some(document) = read_pom_document(&text) else {
+            continue;
+        };
+        crate::doctor_impact::collect_enforcer_rules(&document, "requireMavenVersion", &mut values);
+        let modules = crate::doctor_impact::literal_module_poms(&document, &current, base);
+        for module in modules {
+            let text = fs::read_to_string(&module).ok();
+            texts.push((module, text));
+        }
+    }
+    values
+}
+
+fn unresolved_maven(error: String) -> String {
+    format!("Maven version unresolved or incompatible: {error}")
+}
+
+fn read_pom_document(text: &str) -> Option<roxmltree::Document<'_>> {
+    roxmltree::Document::parse(text).ok()
+}
+/// Whether an Enforcer interval accepts a Maven version.
+fn accepts_maven_version(rule: &str, version: &str) -> bool {
+    crate::jdk_engine::RuleValue::parse(rule)
+        .map(|parsed| parsed.accepts_maven(version))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]

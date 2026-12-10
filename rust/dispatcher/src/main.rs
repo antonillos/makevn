@@ -24,30 +24,32 @@ use signal_hook::consts::signal::{SIGINT, SIGTERM};
 #[cfg(test)]
 mod agent_test_fixture;
 mod cli_help;
-use cli_help::{print_command_help, print_help, print_mcp_help};
 #[cfg(test)]
 use cli_help::{command_help, maven_command_help, tail_command_help};
+use cli_help::{print_command_help, print_help, print_mcp_help};
 mod agent_setup;
 mod agent_skills;
 mod agent_transaction;
-mod docker_resources;
-mod doctor_core;
 mod compose_docker;
-mod doctor_detection;
-mod doctor_profile;
-mod karate_workflow;
-mod pom_scan;
+mod docker_resources;
+mod doctor_cli;
 mod doctor_config;
+mod doctor_core;
+mod doctor_detection;
+mod doctor_impact;
+mod doctor_profile;
 mod doctor_setup;
-mod jdk_engine;
-mod mcp_doctor;
-mod mcp_diagram;
 mod execution_logs;
 mod execution_retention;
+mod jdk_engine;
+mod karate_workflow;
+mod mcp_diagram;
+mod mcp_doctor;
 mod mcp_execution;
 mod mcp_runtime;
 mod mcp_server;
 mod mcp_supervisor;
+mod pom_scan;
 
 fn main() {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("execution-logs")) {
@@ -395,7 +397,9 @@ fn parse_invocation(args: Vec<OsString>) -> Result<Action, String> {
     }
     if args.first() == Some(&OsString::from("agent")) {
         if args.len() == 2 && matches!(args[1].to_str(), Some("--help" | "-h")) {
-            return Ok(Action::PrintCommandHelp { command: String::from("agent") });
+            return Ok(Action::PrintCommandHelp {
+                command: String::from("agent"),
+            });
         }
         if args.get(1).is_some_and(|arg| arg == "upgrade") {
             return agent_setup::parse_scope(&args[2..]).map(Action::AgentUpgrade);
@@ -489,15 +493,23 @@ fn configure_opencode_mcp(
         .as_object_mut()
         .ok_or_else(|| String::from("OpenCode config field 'mcp' must be a JSON object"))?;
     if let Some(servers) = mcp.get_mut("servers") {
-        let servers = servers.as_object_mut().ok_or("OpenCode mcp.servers must be an object")?;
-        servers.insert(String::from("makevn"), serde_json::json!({
-            "type": "local", "command": ["makevn-mcp"], "disabled": false,
-            "timeout": {"startup": 1800000, "catalog": 1800000, "execution": 1800000}
-        }));
+        let servers = servers
+            .as_object_mut()
+            .ok_or("OpenCode mcp.servers must be an object")?;
+        servers.insert(
+            String::from("makevn"),
+            serde_json::json!({
+                "type": "local", "command": ["makevn-mcp"], "disabled": false,
+                "timeout": {"startup": 1800000, "catalog": 1800000, "execution": 1800000}
+            }),
+        );
     } else {
-        mcp.insert(String::from("makevn"), serde_json::json!({
-            "type": "local", "command": ["makevn-mcp"], "enabled": true, "timeout": 1800000
-        }));
+        mcp.insert(
+            String::from("makevn"),
+            serde_json::json!({
+                "type": "local", "command": ["makevn-mcp"], "enabled": true, "timeout": 1800000
+            }),
+        );
     }
     Ok(())
 }
@@ -699,10 +711,30 @@ fn validate_command(
         }
         "release-prepare-dry-run" if trailing_args.is_empty() => Ok(CommandValidation::Valid),
         "release-prepare-dry-run" => Err(format!("Usage: makevn {}", Lossy(command))),
-        "help" | "init" | "refresh" | "uninstall" | "test" | "coverage" | "coverage-changes" | "jacoco-inspect"
-        | "crap" | "crap-changes" | "docker-up" | "docker-down" | "docker-reset" | "docker-ps" | "docker-stats" | "docker-logs"
-        | "docker-ps-required" | "karate-docker-up" | "karate-docker-down" | "karate-docker-reset" | "run-app"
-        | "run-app-bg" | "stop-app" | "run" => Ok(CommandValidation::Valid),
+        "help"
+        | "init"
+        | "refresh"
+        | "uninstall"
+        | "test"
+        | "coverage"
+        | "coverage-changes"
+        | "jacoco-inspect"
+        | "crap"
+        | "crap-changes"
+        | "docker-up"
+        | "docker-down"
+        | "docker-reset"
+        | "docker-ps"
+        | "docker-stats"
+        | "docker-logs"
+        | "docker-ps-required"
+        | "karate-docker-up"
+        | "karate-docker-down"
+        | "karate-docker-reset"
+        | "run-app"
+        | "run-app-bg"
+        | "stop-app"
+        | "run" => Ok(CommandValidation::Valid),
         "doctor" => validate_doctor_args(trailing_args),
         "profile" => match trailing_args.first().map(|arg| arg.to_string_lossy()) {
             Some(subcommand) if subcommand == "refresh" => Ok(CommandValidation::ProfileRefresh),
@@ -724,7 +756,10 @@ fn validate_doctor_args(trailing_args: &[OsString]) -> Result<CommandValidation,
         match arg.to_str() {
             Some("--compact" | "--reset-config") => {}
             Some("--compose-env-file" | "--compose-ports") => {
-                if args.next().is_none_or(|value| value.to_string_lossy().starts_with("--")) {
+                if args
+                    .next()
+                    .is_none_or(|value| value.to_string_lossy().starts_with("--"))
+                {
                     return Err(format!("{} requires a value.", Lossy(arg)));
                 }
             }
@@ -789,7 +824,10 @@ fn command_local_option_takes_value(command: &OsString, arg: &OsString) -> bool 
         ("karate-test" | "karate-all", "--tag")
             | ("karate-all", "--app-timezone")
             | ("test-impact-preview", "--focus" | "--depth" | "--limit")
-            | ("verify" | "verify-it" | "verify-it-coverage", "--compose-file")
+            | (
+                "verify" | "verify-it" | "verify-it-coverage",
+                "--compose-file"
+            )
             | ("verify-changes-preview" | "verify-changes", "--base")
     )
 }
@@ -912,8 +950,8 @@ fn is_top_level_command(arg: &OsString) -> bool {
             | "verify-it-coverage"
             | "verify"
             | "test-impact-preview"
-        | "test-impact-init"
-        | "verify-changes-preview"
+            | "test-impact-init"
+            | "verify-changes-preview"
             | "verify-changes"
             | "coverage"
             | "jacoco-inspect"
@@ -927,7 +965,8 @@ fn is_top_level_command(arg: &OsString) -> bool {
             | "docker-down"
             | "docker-reset"
             | "docker-ps"
-            | "docker-stats" | "docker-logs"
+            | "docker-stats"
+            | "docker-logs"
             | "docker-ps-required"
             | "karate-docker-up"
             | "karate-docker-down"
@@ -1060,8 +1099,8 @@ fn command_supports_frontend_loader(command: &OsString) -> bool {
             | "verify-it-coverage"
             | "verify"
             | "test-impact-preview"
-        | "test-impact-init"
-        | "verify-changes-preview"
+            | "test-impact-init"
+            | "verify-changes-preview"
             | "verify-changes"
             | "coverage"
             | "jacoco-inspect"
@@ -1108,7 +1147,10 @@ fn frontend_loader_is_available() -> bool {
 }
 
 fn is_docker_logs_json(invocation: &BackendInvocation) -> bool {
-    invocation.args.first().is_some_and(|arg| arg == "docker-logs")
+    invocation
+        .args
+        .first()
+        .is_some_and(|arg| arg == "docker-logs")
         && invocation.args.iter().any(|arg| arg == "--json")
 }
 
@@ -1153,6 +1195,17 @@ fn dispatch_backend_invocations(
             .unwrap_or_else(|| String::from("command"));
         let use_frontend_loader = loader_available;
         let state_command = !backend_invocation.frontend_loader;
+        if let Some(run) = native_doctor_run(&backend_invocation, started_at.elapsed())? {
+            last_exit_code = run.exit_code;
+            let mut summary = run.summary;
+            for line in &summary.detail_lines {
+                let _ = writeln!(io::stdout(), "{}", detail_line(line));
+            }
+            append_command_diagnostics(&mut completed_summaries, summary.clone(), false);
+            summary.detail_lines = Vec::new();
+            completed_summaries.push(summary);
+            continue;
+        }
         // Keep the live block across commands, including metadata startup waits.
         if use_frontend_loader && renderer.is_none() {
             renderer = SpinnerRenderer::new_with_input(true).ok();
@@ -1190,8 +1243,10 @@ fn dispatch_backend_invocations(
             None
         };
 
-        let phase_files = if matches!(fallback_title.as_str(), "karate-all" | "test" | "verify-changes" | "test-impact-init")
-            || (use_frontend_loader && fallback_title == "doctor")
+        let phase_files = if matches!(
+            fallback_title.as_str(),
+            "karate-all" | "test" | "verify-changes" | "test-impact-init"
+        ) || (use_frontend_loader && fallback_title == "doctor")
         {
             Some(BackendPhaseFiles::new()?)
         } else {
@@ -1346,7 +1401,11 @@ fn dispatch_backend_invocations(
             detail_lines: stderr_details,
             ..summary.clone()
         };
-        if matches!(fallback_title.as_str(), "verify-changes" | "test-impact-init") && has_phases {
+        if matches!(
+            fallback_title.as_str(),
+            "verify-changes" | "test-impact-init"
+        ) && has_phases
+        {
             summary.title = fallback_title.clone();
             completed_summaries.push(focused_summary(summary, phases));
         } else {
@@ -1356,8 +1415,13 @@ fn dispatch_backend_invocations(
             }
         }
         append_command_diagnostics(
-            &mut completed_summaries, diagnostics,
-            has_phases && !matches!(fallback_title.as_str(), "verify-changes" | "test-impact-init"),
+            &mut completed_summaries,
+            diagnostics,
+            has_phases
+                && !matches!(
+                    fallback_title.as_str(),
+                    "verify-changes" | "test-impact-init"
+                ),
         );
 
         if last_exit_code != 0 {
@@ -1415,7 +1479,9 @@ fn dispatch_backend_invocations(
 }
 
 fn append_command_diagnostics(
-    summaries: &mut Vec<CommandSummary>, diagnostics: CommandSummary, has_phases: bool,
+    summaries: &mut Vec<CommandSummary>,
+    diagnostics: CommandSummary,
+    has_phases: bool,
 ) {
     if diagnostics.detail_lines.is_empty() {
         return;
@@ -1431,7 +1497,9 @@ fn read_backend_diagnostics(path: &Path) -> io::Result<Vec<String>> {
     const MAX_BYTES: usize = 64 * 1024;
     const MAX_LINES: usize = 200;
     let mut bytes = Vec::new();
-    File::open(path)?.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+    File::open(path)?
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
     let byte_limit = bytes.len() > MAX_BYTES;
     bytes.truncate(MAX_BYTES);
     let mut lines: Vec<String> = String::from_utf8_lossy(&bytes)
@@ -1482,7 +1550,11 @@ fn stream_backend_output(
 }
 
 fn terminal_failure_label(exit_code: i32) -> String {
-    if exit_code == 130 { dim_text("cancelled") } else { warn_text("fail") }
+    if exit_code == 130 {
+        dim_text("cancelled")
+    } else {
+        warn_text("fail")
+    }
 }
 
 fn format_failure_summary(
@@ -1526,6 +1598,84 @@ fn summary_from_backend_metadata(
         exit_code,
         detail_lines: Vec::new(),
     }
+}
+
+/// Run one `doctor` invocation natively when it carries no backend-only
+/// flags; `None` keeps the legacy dispatch for reset-config and compose
+/// setup paths (layers C2-3/C2-4).
+fn native_doctor_run(
+    invocation: &BackendInvocation,
+    _elapsed: Duration,
+) -> Result<Option<BackendRunResult>, String> {
+    let Some((command, repo_argument, arguments)) = doctor_invocation_parts(&invocation.args)
+    else {
+        return Ok(None);
+    };
+    if command != "doctor" || defer_doctor_to_backend(&arguments) {
+        return Ok(None);
+    }
+    let started = Instant::now();
+    let repo_root = PathBuf::from(repo_argument);
+    let snapshot = crate::doctor_core::DoctorDiagnosis::collect(&repo_root)
+        .map_err(|error| error)?
+        .to_snapshot_json();
+    let compact = invocation.compact || arguments.iter().any(is_compact_flag);
+    let base = snapshot["repository_analysis"]["maven_base_path"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root.clone());
+    let impact = crate::doctor_cli::impact_line(&repo_root, &base);
+    for line in crate::doctor_cli::render(&snapshot, compact, impact) {
+        let _ = writeln!(io::stdout(), "{line}");
+    }
+    let exit_code = 0;
+    Ok(Some(BackendRunResult {
+        exit_code,
+        summary: CommandSummary {
+            title: String::from("makevn doctor"),
+            duration: format_duration(started.elapsed()),
+            log_path: None,
+            relative_log_path: None,
+            exit_code,
+            detail_lines: Vec::new(),
+        },
+    }))
+}
+
+/// Split `doctor --repo PATH ...` invocation args.
+/// The flags that keep the legacy backend path for doctor (layers C2-3/C2-4).
+fn defer_doctor_to_backend(arguments: &[OsString]) -> bool {
+    arguments.iter().any(|argument| {
+        matches!(
+            argument.to_str(),
+            Some("--reset-config") | Some("--compose-env-file") | Some("--compose-ports")
+        )
+    })
+}
+
+fn is_compact_flag(argument: &OsString) -> bool {
+    argument == &OsString::from("--compact")
+}
+
+fn doctor_invocation_parts(args: &[OsString]) -> Option<(String, String, Vec<OsString>)> {
+    let command = args.first()?.to_string_lossy().into_owned();
+    let repo = invocation_repo(args)?;
+    Some((command, repo, arguments_after_repo(args)))
+}
+
+fn invocation_repo(args: &[OsString]) -> Option<String> {
+    let marker = OsString::from("--repo");
+    let index = args.iter().position(|argument| *argument == marker)?;
+    args.get(index + 1)?.to_string_lossy().into_owned().into()
+}
+
+fn arguments_after_repo(args: &[OsString]) -> Vec<OsString> {
+    let marker = OsString::from("--repo");
+    let index = args
+        .iter()
+        .position(|argument| *argument == marker)
+        .unwrap_or(0);
+    args.iter().skip(index + 2).cloned().collect()
 }
 
 fn docker_connection_failed(lower: &str) -> bool {
@@ -1679,7 +1829,10 @@ fn run_backend_with_loader(
         if let Some(phases) = phase_files {
             if matches!(fallback_title, "verify-changes" | "test-impact-init") {
                 let parent = summary_from_backend_metadata(
-                    0, format_duration(started_at.elapsed()), fallback_title, None,
+                    0,
+                    format_duration(started_at.elapsed()),
+                    fallback_title,
+                    None,
                 );
                 live_summaries.push(focused_summary(parent, phases.read()));
             } else {
@@ -2047,8 +2200,15 @@ fn backend_header_line(metadata: &BackendMetadata) -> String {
 }
 
 fn backend_tail_notice_line(metadata: &BackendMetadata) -> String {
-    let prefix = if metadata.command == "verify-changes" { "│    └" } else { " └" };
-    dim_text(&format!("{prefix} tailing log: {}", metadata.relative_log_path))
+    let prefix = if metadata.command == "verify-changes" {
+        "│    └"
+    } else {
+        " └"
+    };
+    dim_text(&format!(
+        "{prefix} tailing log: {}",
+        metadata.relative_log_path
+    ))
 }
 
 fn print_final_dashboard(
@@ -2159,9 +2319,16 @@ fn live_summary_lines(summaries: &[CommandSummary], metadata: &BackendMetadata) 
     for (index, summary) in summaries.iter().enumerate() {
         if metadata.command == "verify-changes"
             && index + 1 == summaries.len()
-            && matches!(summary.title.as_str(), "verify-changes" | "test-impact-init")
+            && matches!(
+                summary.title.as_str(),
+                "verify-changes" | "test-impact-init"
+            )
         {
-            lines.push(format!("{} {}", active_action_text("[•]"), active_action_text(&format!("makevn {}", summary.title))));
+            lines.push(format!(
+                "{} {}",
+                active_action_text("[•]"),
+                active_action_text(&format!("makevn {}", summary.title))
+            ));
             lines.extend(summary.detail_lines.iter().map(|line| detail_line(line)));
         } else {
             lines.extend(completed_summary_lines(std::slice::from_ref(summary)));
@@ -2330,15 +2497,15 @@ fn format_duration(elapsed: Duration) -> String {
     format!("{minutes}m {seconds:02}s")
 }
 
-fn use_color() -> bool {
+pub(crate) fn use_color() -> bool {
     frontend_loader_is_available() && env::var_os("NO_COLOR").is_none()
 }
 
-fn agent_output_mode() -> bool {
+pub(crate) fn agent_output_mode() -> bool {
     env::var_os("MAKEVN_COMPACT_OUTPUT").is_some() || env::var_os("MAKEVN_AGENT_OUTPUT").is_some()
 }
 
-fn style(code: &str, text: &str) -> String {
+pub(crate) fn style(code: &str, text: &str) -> String {
     if use_color() {
         format!("\u{1b}[{code}m{text}\u{1b}[0m")
     } else {
@@ -2393,7 +2560,7 @@ fn terminal_width_from_fd(fd: i32) -> Option<usize> {
     (width > 0).then_some(width)
 }
 
-fn dim_text(text: &str) -> String {
+pub(crate) fn dim_text(text: &str) -> String {
     style("90", text)
 }
 
@@ -2401,7 +2568,7 @@ fn faint_text(text: &str) -> String {
     style("2;90", text)
 }
 
-fn accent_text(text: &str) -> String {
+pub(crate) fn accent_text(text: &str) -> String {
     style("36", text)
 }
 
@@ -3106,11 +3273,9 @@ impl SpinnerRenderer {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
             Err(error) => return Err(error),
         };
-        Ok(self.input_sequence.decode(
-            byte,
-            Instant::now(),
-            &mut self.second_escape_deadline,
-        ))
+        Ok(self
+            .input_sequence
+            .decode(byte, Instant::now(), &mut self.second_escape_deadline))
     }
 
     fn current_spinner_hint(&mut self) -> String {
@@ -4032,6 +4197,14 @@ impl fmt::Display for Lossy<'_> {
         write!(f, "{}", self.0.to_string_lossy())
     }
 }
+
+#[cfg(test)]
+#[path = "doctor_cli_test.rs"]
+mod doctor_cli_test;
+
+#[cfg(test)]
+#[path = "doctor_cli_seam_test.rs"]
+mod doctor_cli_seam_test;
 
 #[cfg(test)]
 #[path = "main_test.rs"]
