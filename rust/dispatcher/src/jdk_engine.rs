@@ -344,6 +344,12 @@ impl RuleValue {
         &self.text
     }
 
+    /// Maven uses the same Enforcer interval semantics without the JVM
+    /// `+build` handling of runtime versions.
+    pub(crate) fn accepts_maven(&self, version: &str) -> bool {
+        self.accepts(version)
+    }
+
     fn accepts(&self, version: &str) -> bool {
         let actual = match runtime_version(version) {
             Some(actual) => actual,
@@ -1437,13 +1443,21 @@ fn select_code_home(
 }
 
 /// Legacy karate context: `MAKEVN_KARATE_JAVA_HOME`, otherwise JAVA_HOME.
+/// The legacy karate `effective_java_home` order without a tool-versions
+/// pin: the configured karate home, then `MAKEVN_JAVA_HOME`. Plain
+/// `JAVA_HOME` stays out of the snapshot, like the legacy report.
 fn resolve_karate_home() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("MAKEVN_KARATE_JAVA_HOME") {
         if !home.is_empty() {
             return Some(PathBuf::from(home));
         }
     }
-    std::env::var_os("JAVA_HOME").map(PathBuf::from)
+    if let Some(home) = std::env::var_os("MAKEVN_JAVA_HOME") {
+        if !home.is_empty() {
+            return Some(PathBuf::from(home));
+        }
+    }
+    None
 }
 
 /// `Option::is_none_or` equivalent for plain methods.

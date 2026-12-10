@@ -376,3 +376,174 @@ fn workflow_thresholds_keep_total_and_changed_coverage_separate() {
     assert_eq!(thresholds.changes, "90");
     fs::remove_dir_all(repo).unwrap();
 }
+
+#[test]
+fn strip_ansi_removes_color_and_keeps_plain_text() {
+    assert_eq!(&super::strip_ansi("a\u{1b}[1mb\u{1b}[0mc"), "abc");
+    assert_eq!(&super::strip_ansi("plain"), "plain");
+    assert_eq!(&super::strip_ansi("\u{1b}[31;1mx\u{1b}[0m"), "x");
+}
+
+#[test]
+fn wrapper_url_version_reads_apache_maven_segment() {
+    assert_eq!(
+        super::wrapper_url_version("https://dl/apache-maven-3.9.9-bin.zip"),
+        Some(String::from("3.9.9"))
+    );
+    assert_eq!(
+        super::wrapper_url_version("https://dl/apache-maven-3.9.9-bin.tar.gz?a=b"),
+        Some(String::from("3.9.9"))
+    );
+    assert_eq!(super::wrapper_url_version("https://dl/nothing"), None);
+}
+
+#[test]
+fn wrapper_maven_version_reads_the_wrapper_declaration() {
+    let dir = std::env::temp_dir().join(format!("makevn-wrapper-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".mvn/wrapper")).expect("wrapper dir");
+    std::fs::write(
+        dir.join(".mvn/wrapper/maven-wrapper.properties"),
+        "distributionUrl=https://dl/apache-maven-3.9.9-bin.zip\n",
+    )
+    .expect("wrapper properties");
+    let wrapper = dir.join("mvnw");
+    std::fs::write(&wrapper, "#!/bin/sh\n").expect("wrapper script");
+    assert_eq!(
+        super::wrapper_maven_version(&wrapper).expect("version"),
+        "3.9.9"
+    );
+    std::fs::write(dir.join(".mvn/wrapper/maven-wrapper.properties"), "other\n")
+        .expect("bad properties");
+    assert!(super::wrapper_maven_version(&wrapper).is_err());
+}
+
+#[test]
+fn system_maven_from_path_skips_shims_and_requires_executables() {
+    let dir = std::env::temp_dir().join(format!("makevn-mvn-home-{}", std::process::id()));
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let mvn = bin.join("mvn");
+    #[cfg(unix)]
+    std::fs::write(&mvn, "#!/bin/sh\n").expect("mvn");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mvn, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let canonical = super::fs::canonicalize(&bin).expect("canonical bin");
+    let path = format!("{}:{}", canonical.display(), "/nonexistent-mvn");
+    let expected = canonical.join("mvn").to_string_lossy().into_owned();
+    assert_eq!(
+        super::system_maven_from_path(Path::new("/none"), &path),
+        Some(expected)
+    );
+    assert_eq!(
+        super::system_maven_from_path(Path::new(&canonical), &path),
+        None
+    );
+}
+
+#[test]
+fn describe_maven_reports_the_installed_version_and_requirement() {
+    let dir = std::env::temp_dir().join(format!("makevn-mvn-fake-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    std::fs::write(
+        dir.join("pom.xml"),
+        "<project><packaging>jar</packaging></project>",
+    )
+    .expect("pom");
+    let mvn = dir.join("mvn");
+    std::fs::write(&mvn, "#!/bin/sh\necho \"Apache Maven 3.9.9 (probe)\"\n").expect("fake mvn");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mvn, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let summary = super::describe_maven(&dir.join("pom.xml"), &mvn.to_string_lossy(), &dir, None)
+        .expect("summary");
+    assert!(summary.contains("3.9.9 (installed)"), "{summary}");
+    assert!(
+        summary.contains("required: none detected locally"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn describe_maven_rejects_a_below_enforcer_floor() {
+    let dir = std::env::temp_dir().join(format!("makevn-mvn-floor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    std::fs::write(
+        dir.join("pom.xml"),
+        concat!(
+            "<project><build><plugins><plugin>",
+            "<groupId>org.apache.maven.plugins</groupId>",
+            "<artifactId>maven-enforcer-plugin</artifactId><executions><execution>",
+            "<goals><goal>enforce</goal></goals><configuration>",
+            "<rules><requireMavenVersion><version>[99,)</version></requireMavenVersion>",
+            "</rules></configuration></execution></executions></plugin></plugins></build></project>",
+        ),
+    )
+    .expect("pom");
+    let mvn = dir.join("mvn");
+    std::fs::write(&mvn, "#!/bin/sh\necho \"Apache Maven 3.9.9 (probe)\"\n").expect("fake mvn");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mvn, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let error = super::describe_maven(&dir.join("pom.xml"), &mvn.to_string_lossy(), &dir, None)
+        .expect_err("enforcer rejection");
+    assert!(
+        error.contains("does not satisfy requireMavenVersion"),
+        "{error}"
+    );
+}
+
+#[test]
+fn describe_maven_reports_an_unreadable_wrapper_declaration() {
+    let dir = std::env::temp_dir().join(format!("makevn-mvn-wrapper-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".mvn/wrapper")).expect("wrapper dir");
+    std::fs::write(dir.join("pom.xml"), "<project/>").expect("pom");
+    std::fs::write(dir.join("mvnw"), "#!/bin/sh\n").expect("wrapper");
+    std::fs::write(dir.join(".mvn/wrapper/maven-wrapper.properties"), "other=1\n")
+        .expect("bad props");
+    let error = super::describe_maven(
+        &dir.join("pom.xml"),
+        "mvnw",
+        &dir,
+        None,
+    )
+    .expect_err("wrapper failure");
+    assert!(
+        error.contains("Maven version unresolved or incompatible"),
+        "{error}"
+    );
+}
+
+#[test]
+fn describe_maven_honors_the_wrapper_declaration_and_enforcer_rule() {
+    let dir = std::env::temp_dir().join(format!("makevn-mvn-wrapok-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".mvn/wrapper")).expect("wrapper dir");
+    std::fs::write(
+        dir.join("pom.xml"),
+        concat!(
+            "<project><build><plugins><plugin>",
+            "<groupId>org.apache.maven.plugins</groupId>",
+            "<artifactId>maven-enforcer-plugin</artifactId><executions><execution>",
+            "<goals><goal>enforce</goal></goals><configuration>",
+            "<rules><requireMavenVersion><version>[3.6,)</version></requireMavenVersion>",
+            "</rules></configuration></execution></executions></plugin></plugins></build></project>",
+        ),
+    )
+    .expect("pom");
+    std::fs::write(dir.join("mvnw"), "#!/bin/sh\n").expect("wrapper");
+    std::fs::write(
+        dir.join(".mvn/wrapper/maven-wrapper.properties"),
+        "distributionUrl=https://dl/apache-maven-3.9.9-bin.zip\n",
+    )
+    .expect("props");
+    let summary = super::describe_maven(&dir.join("pom.xml"), "mvnw", &dir, None)
+        .expect("summary");
+    assert!(summary.contains("3.9.9 (wrapper declaration; runtime not probed)"), "{summary}");
+    assert!(summary.contains("required: [3.6,); compatible"), "{summary}");
+}

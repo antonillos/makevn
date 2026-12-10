@@ -27,10 +27,14 @@ def backend():
     print("Current makevn status: initialized", flush=True)
 
 
-def environment(repo, agent=None, no_color=False, prompt=False):
+def environment(repo, agent=None, no_color=False, prompt=False, compatibility=False):
     env = os.environ.copy()
-    for key in ("MAKEVN_AGENT_OUTPUT", "MAKEVN_COMPACT_OUTPUT", "NO_COLOR"):
+    for key in ("MAKEVN_AGENT_OUTPUT", "MAKEVN_COMPACT_OUTPUT", "NO_COLOR",
+                "MAKEVN_MCP_DOCTOR_METADATA_OUT", "MAKEVN_MCP_DOCTOR_ANSWERS"):
         env.pop(key, None)
+    if compatibility:
+        # This fixture supplies the backend protocol, including the prompt handshake.
+        env["MAKEVN_MCP_DOCTOR_METADATA_OUT"] = str(repo / "doctor-metadata.json")
     env["MAKEVN_INSTALL_ROOT"] = str(repo)
     env["TERM"] = "xterm-256color"
     if agent:
@@ -104,21 +108,22 @@ def verify(binary):
                           '  source "' + str(common) + '"\n  makevn_pause_frontend_for_prompt\nfi\n' +
                           'exec "' + sys.executable + '" "' +
                           str(Path(__file__).resolve()) + '" --backend "$@"\n')
-        human = terminal(binary, repo, environment(repo))
+        human = terminal(binary, repo, environment(repo, compatibility=True))
         assert b"Working for" in human and b"\x1b[32mok\x1b[0m" in human, human
         assert b"Current makevn status: initialized" in human, human
         init = terminal(binary, repo, environment(repo), command="init")
         assert b"Working for" in init and b"\x1b[32mok\x1b[0m" in init, init
         for mode in ("MAKEVN_AGENT_OUTPUT", "MAKEVN_COMPACT_OUTPUT"):
-            agent = terminal(binary, repo, environment(repo, agent=mode))
+            agent = terminal(binary, repo, environment(repo, agent=mode, compatibility=True))
             assert b"\x1b" not in agent and b"Working for" not in agent, agent
             assert b"[ok]" in agent, agent
         plain = subprocess.run([binary, "--repo", str(repo), "doctor", "--compact"],
-                               env=environment(repo), capture_output=True, check=True).stdout
+                               env=environment(repo, compatibility=True), capture_output=True, check=True).stdout
         assert b"\x1b" not in plain and b"Working for" not in plain, plain
-        no_color = terminal(binary, repo, environment(repo, no_color=True))
+        no_color = terminal(binary, repo, environment(repo, no_color=True, compatibility=True))
         assert b"\x1b[32m" not in no_color and b"[ok]" in no_color, no_color
-        terminal(binary, repo, environment(repo, prompt=True), compact=False, prompt=True)
+        terminal(binary, repo, environment(repo, prompt=True, compatibility=True),
+                 compact=False, prompt=True)
     print("Interactive doctor tests passed")
 
 
