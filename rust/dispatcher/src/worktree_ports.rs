@@ -16,6 +16,10 @@ use std::process::Command;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+#[path = "worktree_ports_test.rs"]
+mod tests;
+
 type Settings = BTreeMap<String, String>;
 const APP_PORT: &str = "MAKEVN_APP_HOST_PORT";
 static PORT_NAME: LazyLock<Regex> =
@@ -26,41 +30,46 @@ static COMPOSE_PORT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$\{([A-Z_][A-Z0-9_]*_HOST_PORT)(?:[:?+\-]|\})").unwrap());
 
 pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
-    let command = args
-        .first()
-        .and_then(|arg| arg.to_str())
-        .unwrap_or_default();
-    let (repo, compose) = match args {
-        [_, repo, compose, ..] => (Path::new(repo), Path::new(compose)),
-        _ => {
-            return Err(String::from(
-                "Expected a mode, repository and Compose file.",
-            ))
-        }
+    let [mode, repo, compose, rest @ ..] = args else {
+        return Err("Expected a mode, repository and Compose file.".into());
     };
-    let assignment = match (command, args) {
-        ("report", [_, _, _]) => return report(repo, compose),
-        ("prepare", [_, _, _, over, executable, profile, fd]) => {
-            lock(fd)?;
-            prepare(repo, compose, Path::new(over), executable, profile)?
-        }
-        ("load-locked", [_, _, _, fd]) => {
-            lock(fd)?;
-            load_ports(repo, compose)?
-        }
-        ("load-compose", [_, _, _]) => load_ports(repo, compose)?,
-        ("load", [_, _, _]) => {
-            let ports = load_ports(repo, compose)?;
-            let mut env = client_environment(&client_settings(repo)?, &ports)?;
-            env.extend(ports);
-            env
-        }
-        _ => return Err(String::from("Invalid isolated Compose port operation.")),
-    };
-    for (name, value) in assignment {
+    let (repo, compose) = (Path::new(repo), Path::new(compose));
+    if mode == "report" && rest.is_empty() {
+        return report(repo, compose);
+    }
+    for (name, value) in assignments(mode.to_str(), repo, compose, rest)? {
         println!("{name}={value}");
     }
     Ok(())
+}
+
+fn assignments(
+    mode: Option<&str>,
+    repo: &Path,
+    compose: &Path,
+    args: &[OsString],
+) -> Result<Settings, String> {
+    match (mode, args) {
+        (Some("prepare"), [over, executable, profile, fd]) => {
+            lock(fd)?;
+            prepare(repo, compose, Path::new(over), executable, profile)
+        }
+        (Some("load-locked"), [fd]) => lock(fd).and_then(|()| load_ports(repo, compose)),
+        (Some("load-compose"), []) => load_ports(repo, compose),
+        (Some("load"), []) => load_environment(repo, compose),
+        _ => Err("Invalid isolated Compose port operation.".into()),
+    }
+}
+
+fn load_environment(repo: &Path, compose: &Path) -> Result<Settings, String> {
+    let ports = load_ports(repo, compose)?;
+    environment(&client_settings(repo)?, ports)
+}
+
+fn environment(settings: &Settings, ports: Settings) -> Result<Settings, String> {
+    let mut env = client_environment(settings, &ports)?;
+    env.extend(ports);
+    Ok(env)
 }
 
 fn report(repo: &Path, compose: &Path) -> Result<(), String> {
@@ -348,20 +357,86 @@ fn prepare(
     let settings = client_settings(repo)?;
     let previous = load_ports(repo, compose)?;
     let names = candidate_variables(compose, over)?;
-    let state = compose_docker::worktree_port_file(repo, compose);
-    let original = match fs::read(&state) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(format!("{}: {error}", state.display())),
-    };
-    let app_port = settings
-        .values()
-        .any(|template| template.contains("${MAKEVN_APP_HOST_PORT}"));
-    if names.is_empty() && !app_port && settings.is_empty() && previous.is_empty() {
+    if names.is_empty() && settings.is_empty() && previous.is_empty() {
         return Ok(Settings::new());
     }
+    prepare_ports(
+        repo, compose, over, executable, profile, names, previous, settings,
+    )
+}
+
+fn prepare_ports(
+    repo: &Path,
+    compose: &Path,
+    over: &Path,
+    executable: &OsString,
+    profile: &OsString,
+    names: BTreeSet<String>,
+    previous: Settings,
+    settings: Settings,
+) -> Result<Settings, String> {
+    let state = compose_docker::worktree_port_file(repo, compose);
+    let original = read_original_state(&state)?;
+    let compose = local_compose_file(repo, compose)?;
+    let (command, project) = compose_command(repo, &compose, over, executable, profile)?;
+    let (published, ports) = plan_assignments(
+        repo, &compose, &command, &project, names, &previous, &settings,
+    )?;
+    let env = environment(&settings, ports.clone())?;
+    if ports == previous {
+        return Ok(env);
+    }
+    publish_assignments(repo, &command, &state, &ports, &published, &original).map(|()| env)
+}
+
+fn plan_assignments(
+    repo: &Path,
+    compose: &Path,
+    command: &[String],
+    project: &str,
+    names: BTreeSet<String>,
+    previous: &Settings,
+    settings: &Settings,
+) -> Result<(BTreeMap<String, Vec<PortRequest>>, Settings), String> {
+    let (mut published, excluded) = discover(repo, command, names, previous)?;
+    add_application_port(&mut published, settings);
+    let running = compose_docker::running_records(repo)?;
+    let ports = allocate_ports(&published, excluded, previous, &running, project, compose)?;
+    Ok((published, ports))
+}
+
+fn local_compose_file(repo: &Path, compose: &Path) -> Result<std::path::PathBuf, String> {
     compose_docker::require_local_socket(repo)?;
-    let compose = compose.canonicalize().map_err(|error| error.to_string())?;
+    compose.canonicalize().map_err(|error| error.to_string())
+}
+
+fn publish_assignments(
+    repo: &Path,
+    command: &[String],
+    state: &Path,
+    ports: &Settings,
+    published: &BTreeMap<String, Vec<PortRequest>>,
+    original: &[u8],
+) -> Result<(), String> {
+    verify_assignments(repo, command, ports, published)?;
+    save_assignments(repo, state, ports, original)
+}
+
+fn read_original_state(state: &Path) -> Result<Vec<u8>, String> {
+    match fs::read(state) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("{}: {error}", state.display())),
+    }
+}
+
+fn compose_command(
+    repo: &Path,
+    compose: &Path,
+    over: &Path,
+    executable: &OsString,
+    profile: &OsString,
+) -> Result<(Vec<String>, String), String> {
     let env = std::env::var_os("MAKEVN_COMPOSE_ENV_FILE")
         .filter(|value| !value.is_empty())
         .map(|value| repo.join(value));
@@ -379,7 +454,7 @@ fn prepare(
     if command.is_empty() {
         return Err(String::from("Docker Compose command is missing."));
     }
-    let args = compose_args(repo, &compose, Some(over), env.as_deref());
+    let args = compose_args(repo, compose, Some(over), env.as_deref());
     let project = args
         .windows(2)
         .find(|pair| pair[0] == "-p")
@@ -392,8 +467,13 @@ fn prepare(
             profile.to_string_lossy().into_owned(),
         ]);
     }
-    let (mut published, mut excluded) = discover(repo, &command, names, &previous)?;
-    let running = compose_docker::running_records(repo)?;
+    Ok((command, project))
+}
+
+fn add_application_port(published: &mut BTreeMap<String, Vec<PortRequest>>, settings: &Settings) {
+    let app_port = settings
+        .values()
+        .any(|template| template.contains("${MAKEVN_APP_HOST_PORT}"));
     if app_port && !published.contains_key(APP_PORT) {
         published.insert(
             APP_PORT.into(),
@@ -405,43 +485,66 @@ fn prepare(
             }],
         );
     }
+}
+
+fn allocate_ports(
+    published: &BTreeMap<String, Vec<PortRequest>>,
+    mut excluded: BTreeSet<u16>,
+    previous: &Settings,
+    running: &[Value],
+    project: &str,
+    compose: &Path,
+) -> Result<Settings, String> {
     excluded.extend(
         previous
             .values()
             .filter_map(|value| value.parse::<u16>().ok()),
     );
     let mut ports = Settings::new();
-    for (name, requests) in &published {
+    for (name, requests) in published {
         let port = select_port(
             previous.get(name),
             requests,
             &excluded,
-            &running,
-            &project,
-            &compose,
+            running,
+            project,
+            compose,
         )?;
         excluded.insert(port);
         ports.insert(name.clone(), port.to_string());
     }
-    let mut environment = client_environment(&settings, &ports)?;
-    environment.extend(ports.clone());
-    if ports != previous {
-        let verified: BTreeSet<_> = bindings(repo, &command, &ports)?
-            .into_iter()
-            .map(|request| request.port.to_string())
-            .collect();
-        if published
-            .iter()
-            .any(|(name, requests)| requests[0].port != 0 && !verified.contains(&ports[name]))
-        {
-            return Err(String::from(
-                "Compose did not publish every assigned worktree port.",
-            ));
-        }
-        fs::create_dir_all(repo.join(".makevn")).map_err(|error| error.to_string())?;
-        let bytes = serde_json::to_vec(&ports).map_err(|error| error.to_string())?;
-        crate::doctor_config::publish_env_bytes(&state, &bytes, Some(&original))
-            .map_err(|error| format!("Could not save isolated port assignments: {error:?}"))?;
+    Ok(ports)
+}
+
+fn verify_assignments(
+    repo: &Path,
+    command: &[String],
+    ports: &Settings,
+    published: &BTreeMap<String, Vec<PortRequest>>,
+) -> Result<(), String> {
+    let verified: BTreeSet<_> = bindings(repo, command, ports)?
+        .into_iter()
+        .map(|request| request.port.to_string())
+        .collect();
+    if published
+        .iter()
+        .any(|(name, requests)| requests[0].port != 0 && !verified.contains(&ports[name]))
+    {
+        return Err(String::from(
+            "Compose did not publish every assigned worktree port.",
+        ));
     }
-    Ok(environment)
+    Ok(())
+}
+
+fn save_assignments(
+    repo: &Path,
+    state: &Path,
+    ports: &Settings,
+    original: &[u8],
+) -> Result<(), String> {
+    fs::create_dir_all(repo.join(".makevn")).map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(ports).map_err(|error| error.to_string())?;
+    crate::doctor_config::publish_env_bytes(state, &bytes, Some(original))
+        .map_err(|error| format!("Could not save isolated port assignments: {error:?}"))
 }

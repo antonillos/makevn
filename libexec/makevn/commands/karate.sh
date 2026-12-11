@@ -192,6 +192,21 @@ makevn_prepare_karate_package() {
   makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
 }
 
+makevn_validate_karate_profiles() {
+  local repo_root="$1"
+  makevn_resolve_karate_profiles "${repo_root}"
+  if [[ "${MAKEVN_DETECTED_KARATE_APP_PROFILES_STATUS}" == ambiguous && "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE}" == CI:* ]]; then
+    makevn_die "Ambiguous Karate Spring profiles: ${MAKEVN_DETECTED_KARATE_APP_PROFILES_CANDIDATES}. Configure MAKEVN_KARATE_APP_PROFILES in .makevn/config or set SPRING_PROFILES_ACTIVE explicitly."
+  fi
+  if [[ "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE}" == config* && ! "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" =~ ^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$ ]]; then
+    makevn_die "Invalid MAKEVN_KARATE_APP_PROFILES: use a comma-separated list of literal Spring profile names."
+  fi
+  makevn_report_run_detail "Karate application profiles: ${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES:-application defaults} (${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE})"
+  if [[ -z "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" ]]; then
+    makevn_report_run_detail "No explicit Karate profiles selected. If CI requires profiles, configure MAKEVN_KARATE_APP_PROFILES in .makevn/config."
+  fi
+}
+
 cmd_karate_all() {
   local repo_root="$1"
   local test_rc=0
@@ -219,18 +234,7 @@ cmd_karate_all() {
   fi
   health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
   makevn_validate_app_health_timeout "${health_timeout}"
-
-  makevn_resolve_karate_profiles "${repo_root}"
-  if [[ "${MAKEVN_DETECTED_KARATE_APP_PROFILES_STATUS}" == ambiguous && "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE}" == CI:* ]]; then
-    makevn_die "Ambiguous Karate Spring profiles: ${MAKEVN_DETECTED_KARATE_APP_PROFILES_CANDIDATES}. Configure MAKEVN_KARATE_APP_PROFILES in .makevn/config or set SPRING_PROFILES_ACTIVE explicitly."
-  fi
-  if [[ "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE}" == config* && ! "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" =~ ^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$ ]]; then
-    makevn_die "Invalid MAKEVN_KARATE_APP_PROFILES: use a comma-separated list of literal Spring profile names."
-  fi
-  makevn_report_run_detail "Karate application profiles: ${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES:-application defaults} (${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE})"
-  if [[ -z "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" ]]; then
-    makevn_report_run_detail "No explicit Karate profiles selected. If CI requires profiles, configure MAKEVN_KARATE_APP_PROFILES in .makevn/config."
-  fi
+  makevn_validate_karate_profiles "${repo_root}"
 
   local -x MAKEVN_KARATE_MANAGED_APP=yes
   if [[ "${retry}" == true ]]; then

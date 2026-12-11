@@ -108,6 +108,14 @@ touch "$3"
                 self.assertNotEqual(port, default)
                 self.assertNotEqual(app_port, port)
                 self.assertEqual(data_source, f"jdbc:postgresql://127.0.0.1:{port}/app")
+                loaded = subprocess.check_output(
+                    [str(RUNTIME), "--makevn-worktree-ports", "load", str(repo), str(repo / "compose.yml")],
+                    env=env, text=True,
+                )
+                assignments = dict(line.split("=", 1) for line in loaded.splitlines())
+                self.assertEqual(assignments["POSTGRES_HOST_PORT"], port)
+                self.assertEqual(assignments["SPRING_DATASOURCE_URL"], data_source)
+                self.assertEqual(assignments["SERVER_PORT"], app_port)
                 retry = subprocess.run(args, env=env, capture_output=True, text=True, check=True)
                 self.assertEqual(retry.stdout, result.stdout)
                 with socket.socket() as claimed:

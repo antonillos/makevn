@@ -2603,3 +2603,20 @@ fn native_doctor_env_overrides_suppress_their_questions() {
     fs::remove_dir_all(&repo).unwrap();
 }
 
+#[test]
+fn legacy_doctor_reports_worktree_ports_only_when_snapshot_lacks_them() {
+    let mut result = serde_json::json!({});
+    let mut snapshot = serde_json::json!({
+        "compose_project_scope": "worktree",
+        "repository_analysis": {"repo_root": "/nonexistent-makevn-worktree"}
+    });
+    super::attach_legacy_worktree_ports(&mut result, &snapshot);
+    assert_eq!(
+        result["compose_worktree_ports"],
+        serde_json::json!({"boot": null, "karate": null})
+    );
+    snapshot["compose_worktree_ports"] = serde_json::json!({"karate": {"ports": {"DB_HOST_PORT": "52001"}}});
+    let mut native = serde_json::json!({});
+    super::attach_legacy_worktree_ports(&mut native, &snapshot);
+    assert_eq!(native, serde_json::json!({}));
+}

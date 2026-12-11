@@ -449,21 +449,7 @@ fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallR
                 structured[field] = value.clone();
             }
         }
-        if snapshot.get("compose_worktree_ports").is_none()
-            && snapshot["compose_project_scope"] == "worktree"
-        {
-            let analysis = &snapshot["repository_analysis"];
-            if let Some(repo) = analysis["repo_root"].as_str() {
-                let state = |key: &str| {
-                    crate::compose_docker::worktree_port_state(
-                        Path::new(repo), analysis[key].as_str().unwrap_or_default(),
-                    )
-                };
-                structured["compose_worktree_ports"] = json!({
-                    "boot": state("docker_compose_file"), "karate": state("docker_e2e_compose_file")
-                });
-            }
-        }
+        attach_legacy_worktree_ports(structured, snapshot);
         if result.exit_code != 0
             && tool == "doctor_configure"
             && snapshot["errorCode"] == crate::mcp_doctor::STALE_SETUP_TOKEN
@@ -480,6 +466,25 @@ fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallR
                 "optional": ""
             });
         }
+    }
+}
+
+fn attach_legacy_worktree_ports(structured: &mut Value, snapshot: &Value) {
+    if snapshot.get("compose_worktree_ports").is_some()
+        || snapshot["compose_project_scope"] != "worktree"
+    {
+        return;
+    }
+    let analysis = &snapshot["repository_analysis"];
+    if let Some(repo) = analysis["repo_root"].as_str() {
+        let state = |key: &str| {
+            crate::compose_docker::worktree_port_state(
+                Path::new(repo), analysis[key].as_str().unwrap_or_default(),
+            )
+        };
+        structured["compose_worktree_ports"] = json!({
+            "boot": state("docker_compose_file"), "karate": state("docker_e2e_compose_file")
+        });
     }
 }
 
