@@ -253,6 +253,12 @@ fn discover(
         .map(|(name, port)| (name.clone(), port.to_string()))
         .collect();
     let probe_model = bindings(repo, command, &overrides)?;
+    let probe_ports: BTreeSet<_> = probes.values().copied().collect();
+    let fixed = probe_model
+        .iter()
+        .map(|request| request.port)
+        .filter(|port| !probe_ports.contains(port))
+        .collect();
     let published = probes
         .into_iter()
         .filter_map(|(name, port)| {
@@ -264,7 +270,7 @@ fn discover(
             (!requests.is_empty()).then_some((name, requests))
         })
         .collect();
-    Ok((published, excluded))
+    Ok((published, fixed))
 }
 
 fn owns_request(record: &Value, request: &PortRequest, project: &str, compose: &Path) -> bool {
