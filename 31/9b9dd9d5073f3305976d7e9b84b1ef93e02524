@@ -1,0 +1,19 @@
+libexec/makevn/commands/karate.sh
+  s_fafd9432da1166::t_8482bf39055bd9 218
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "319b9dd9d5073f3305976d7e9b84b1ef93e02524",
+  "prompts": {},
+  "sessions": {
+    "s_fafd9432da1166": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2657c-a5fc-7860-84f8-9c98de680712",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
