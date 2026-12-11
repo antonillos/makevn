@@ -192,29 +192,8 @@ makevn_prepare_karate_package() {
   makevn_report_snapshot_freshness "${repo_root}" "${maven_base_path}"
 }
 
-cmd_karate_all() {
+makevn_validate_karate_profiles() {
   local repo_root="$1"
-  local test_rc=0
-  local maven_base_path=""
-  local health_url=""
-  local health_timeout=""
-  local app_timezone="" retry=false
-  local -a test_args=()
-
-  shift
-  makevn_parse_karate_all_options "$@"
-
-  maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
-  if ! makevn_detect_app_runnable "${repo_root}" "${maven_base_path}"; then
-    makevn_die "karate-all is disabled: no executable application was detected for run-app-bg. Use karate-test directly when tests do not need a local app."
-  fi
-
-  makevn_load_config "${repo_root}"
-  health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
-  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Confirm the local HTTP health URL with interactive 'makevn doctor', answer app_health_url with doctor_configure in MCP, or export MAKEVN_APP_HEALTH_URL=<url> (an exported value outranks .makevn/config)."
-  health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
-  makevn_validate_app_health_timeout "${health_timeout}"
-
   makevn_resolve_karate_profiles "${repo_root}"
   if [[ "${MAKEVN_DETECTED_KARATE_APP_PROFILES_STATUS}" == ambiguous && "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES_SOURCE}" == CI:* ]]; then
     makevn_die "Ambiguous Karate Spring profiles: ${MAKEVN_DETECTED_KARATE_APP_PROFILES_CANDIDATES}. Configure MAKEVN_KARATE_APP_PROFILES in .makevn/config or set SPRING_PROFILES_ACTIVE explicitly."
@@ -226,6 +205,36 @@ cmd_karate_all() {
   if [[ -z "${MAKEVN_EFFECTIVE_KARATE_APP_PROFILES}" ]]; then
     makevn_report_run_detail "No explicit Karate profiles selected. If CI requires profiles, configure MAKEVN_KARATE_APP_PROFILES in .makevn/config."
   fi
+}
+
+cmd_karate_all() {
+  local repo_root="$1"
+  local test_rc=0
+  local maven_base_path=""
+  local health_url=""
+  local health_timeout=""
+  local app_timezone="" retry=false compose_file=""
+  local -a test_args=()
+
+  shift
+  makevn_parse_karate_all_options "$@"
+
+  maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
+  if ! makevn_detect_app_runnable "${repo_root}" "${maven_base_path}"; then
+    makevn_die "karate-all is disabled: no executable application was detected for run-app-bg. Use karate-test directly when tests do not need a local app."
+  fi
+
+  makevn_load_config "${repo_root}"
+  compose_file="$(makevn_karate_compose_file_path "${repo_root}" || true)"
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" || return $?
+  health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
+  if [[ -z "${health_url}" &&
+    ( "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" != worktree || ! -f "${repo_root}/.makevn/worktree-clients.json" ) ]]; then
+    makevn_die "karate-all requires application HTTP readiness. Run doctor, answer app_health_url with doctor_configure in MCP, or export MAKEVN_APP_HEALTH_URL=<url>."
+  fi
+  health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
+  makevn_validate_app_health_timeout "${health_timeout}"
+  makevn_validate_karate_profiles "${repo_root}"
 
   local -x MAKEVN_KARATE_MANAGED_APP=yes
   if [[ "${retry}" == true ]]; then
@@ -234,6 +243,9 @@ cmd_karate_all() {
     makevn_run_karate_phase 1 cmd_karate_docker_up "${repo_root}" || return $?
   fi
   makevn_run_karate_phase 2 cmd_docker_ps_required "${repo_root}" --compose karate --wait-seconds 30 || return $?
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" || return $?
+  health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
+  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Confirm the local HTTP health URL with interactive 'makevn doctor', answer app_health_url with doctor_configure in MCP, or configure MAKEVN_APP_HEALTH_URL."
 
   makevn_prepare_karate_package "${repo_root}" "${maven_base_path}" "${retry}" || return $?
 

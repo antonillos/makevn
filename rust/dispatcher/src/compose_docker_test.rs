@@ -26,6 +26,26 @@ fn proposal(entries: &[(&str, u16)]) -> BTreeMap<String, u16> {
 }
 
 #[test]
+fn reports_worktree_port_assignments_without_reporting_invalid_state() {
+    let repo = scratch("worktree-port-state");
+    let compose = write_compose(&repo, "services: {}\n");
+    let compose_path = compose.to_str().unwrap();
+    assert_eq!(worktree_port_state(&repo, compose_path)["status"], "unassigned");
+    let digest = digest_hex(compose.canonicalize().unwrap().as_os_str().as_encoded_bytes());
+    let state_dir = repo.join(".makevn");
+    std::fs::create_dir(&state_dir).unwrap();
+    let state = state_dir.join(format!("compose-ports-{digest}.json"));
+    std::fs::write(&state, r#"{"POSTGRES_HOST_PORT":"25432"}"#).unwrap();
+    assert_eq!(
+        worktree_port_state(&repo, compose_path),
+        json!({"status": "assigned", "source": "worktree", "ports": {"POSTGRES_HOST_PORT": "25432"}}),
+    );
+    std::fs::write(state, r#"{"POSTGRES_HOST_PORT":"invalid"}"#).unwrap();
+    assert_eq!(worktree_port_state(&repo, compose_path), json!({"status": "invalid", "ports": {}}));
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
 fn sentinels_exclude_every_existing_publication() {
     let ports = sentinel_values(
         &proposal(&[("UNUSED", 30000)]),

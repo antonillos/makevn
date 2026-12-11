@@ -46,6 +46,8 @@ MAKEVN_VERIFY_CHANGES_FOCUSED_PLAN=$'api\t*\nconsumer\t*'
 verify_args=(fake-maven)
 cli_flags=()
 prop_flags=()
+makevn_boot_compose_file_path() { return 1; }
+makevn_load_isolated_ports() { :; }
 makevn_state_dir() { printf /tmp; }
 makevn_focused_coverage_gate_flags() { MAKEVN_FOCUSED_COVERAGE_GATE_FLAGS=(); }
 makevn_focused_changes_phase() { printf '%s\n' "$*"; [[ "$*" != *'verify reactor suites'* ]] || return 42; }

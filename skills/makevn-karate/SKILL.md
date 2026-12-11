@@ -7,6 +7,28 @@ description: >-
 # MakeVN Karate
 
 Load [makevn](../makevn/SKILL.md) first if not already read; finish doctor/setup.
+
+When asked to run Karate, handle Docker prerequisites as part of the task.
+Follow [MakeVN's delegation rules](../makevn/SKILL.md#delegating-makevn-executions).
+When the main agent has independent work, give one background subagent the
+whole Karate run, including setup diagnosis, authorized startup, readiness,
+scenario execution and applicable application cleanup. Pass the known tag or
+enough task context to infer it. Have the subagent report the tag, scenario
+counts, execution ID, log paths and any failure or blocker.
+In OpenCode, launch that run with the Task tool and its `general` subagent,
+just as for a commit. Keep the comparison or other independent work in the
+main session.
+After collecting the final Karate result and log references, follow MakeVN's
+60-second child-session archival rule. Leave the child available if the
+workflow still needs investigation or a decision.
+
+Use the same worktree `repo` for doctor, startup, readiness and Karate.
+If readiness reports `startup_needed`, run `karate_docker_up` under the
+requested test's startup authorization, then check Karate readiness again.
+MakeVN assigns ports for isolated worktrees during startup. Follow the
+[Docker conflict workflow](../makevn-docker/SKILL.md#running-two-worktrees-at-the-same-time)
+when the MCP reports a blocker. Continue with the requested scenario after
+readiness passes.
 Read [application and E2E details](references/workflows.md) before execution.
 Confirm Karate capabilities and the application JDK in `doctor` before managed
 startup. If the JDK is unresolved, follow the [JDK recovery steps](references/workflows.md#application-jdk-recovery)
@@ -25,6 +47,10 @@ feature or scenario,
 verify its tag selects the requested scope and pass it explicitly. Omit the tag
 when the user explicitly requests the full suite. Ask before widening the run. See
 [reproducing one failure from CI](references/workflows.md#reproducing-one-failure-from-ci).
+If the user simply asks to run Karate, infer the scope from the current task
+and changed features. Use a documented smoke tag for a general readiness check
+when one exists. Ask for scope only when those signals cannot identify a
+bounded run.
 
 | Intent | CLI | MCP | Evidence |
 | --- | --- | --- | --- |

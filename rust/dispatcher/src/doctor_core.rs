@@ -795,7 +795,7 @@ impl DoctorDiagnosis {
             compose_file: compose.boot,
             e2e_compose_file: compose.e2e,
             compose_env_file: config_value(&config, "MAKEVN_COMPOSE_ENV_FILE"),
-            compose_project_scope: compose_scope(&config),
+            compose_project_scope: compose_scope(repo_root, &config),
             questions: Vec::new(),
             suggested_next: init.next,
             suggested_note: init.note,
@@ -864,6 +864,14 @@ impl DoctorDiagnosis {
     /// Serialize the consumed snapshot fields with the legacy JSON shape.
     pub(crate) fn to_snapshot_json(&mut self) -> Value {
         let (setup, _) = self.interactive_setup();
+        let compose_worktree_ports = if self.compose_project_scope == "worktree" {
+            json!({
+                "boot": crate::compose_docker::worktree_port_state(&self.repo_root, &self.compose_file),
+                "karate": crate::compose_docker::worktree_port_state(&self.repo_root, &self.e2e_compose_file),
+            })
+        } else {
+            Value::Null
+        };
         json!({
             "mvnd": json!({
                 "available": self.mvnd.available,
@@ -876,6 +884,7 @@ impl DoctorDiagnosis {
             "docker_bind_mounts": {"checks": [], "status": "unavailable"},
             "docker_e2e_compose": {"checks": [], "status": "unavailable"},
             "compose_project_scope": self.compose_project_scope,
+            "compose_worktree_ports": compose_worktree_ports,
             "compose_env_file": self.compose_env_file,
             "command": "doctor",
             "test_processes": json!({
@@ -1334,9 +1343,14 @@ fn record_doctor_build(repo_root: &Path) -> (String, String, String) {
     }
     (String::from(MAKEVN_VERSION), previous, status)
 }
-fn compose_scope(config: &[Assignment]) -> String {
+fn compose_scope(repo: &Path, config: &[Assignment]) -> String {
     match config_value(config, "MAKEVN_COMPOSE_PROJECT_SCOPE") {
-        value if value.is_empty() => String::from("compose"),
+        value if value.is_empty() => {
+            std::env::var("MAKEVN_COMPOSE_PROJECT_SCOPE")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| crate::compose_docker::default_project_scope(repo).to_owned())
+        }
         value => value,
     }
 }

@@ -87,6 +87,27 @@ makevn_logs_dir() {
   printf '%s/logs\n' "$(makevn_state_dir "$1")"
 }
 
+makevn_load_isolated_ports() {
+  local repo="$1" compose="$2" mode="${3:-load}" values="" assignment=""
+  shift 2
+  [[ $# == 0 ]] || shift
+  [[ "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" == worktree && -f "${compose}" ]] || return 0
+  [[ -x "${MAKEVN_RUST_RUNTIME:-}" ]] || return 0
+  values="$("${MAKEVN_RUST_RUNTIME}" --makevn-worktree-ports "${mode}" "${repo}" "${compose}" "$@")" || return $?
+  while IFS= read -r assignment; do
+    [[ -z "${assignment}" ]] || export "${assignment}"
+  done <<< "${values}"
+}
+
+makevn_default_compose_scope() {
+  local repo_root="$1"
+  [[ -z "${MAKEVN_COMPOSE_PROJECT_SCOPE}" ]] || return 0
+  MAKEVN_COMPOSE_PROJECT_SCOPE=compose
+  if [[ -f "${repo_root}/.git" && -x "${MAKEVN_RUST_RUNTIME:-}" ]]; then
+    MAKEVN_COMPOSE_PROJECT_SCOPE="$("${MAKEVN_RUST_RUNTIME}" --makevn-compose-scope "${repo_root}")"
+  fi
+}
+
 makevn_load_config() {
   local repo_root="$1"
   local config_path
@@ -119,6 +140,7 @@ makevn_load_config() {
     # shellcheck source=/dev/null
     source "${config_path}"
   fi
+  makevn_default_compose_scope "${repo_root}"
   # Compose's Python diagnostics and subprocesses share the checkout setting.
   export MAKEVN_COMPOSE_PROJECT_SCOPE MAKEVN_COMPOSE_ENV_FILE
   if [[ -n "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" ]]; then

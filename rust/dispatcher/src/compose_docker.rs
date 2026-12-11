@@ -3,6 +3,7 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -108,17 +109,111 @@ fn resolve_display(path: &Path) -> String {
         .to_string()
 }
 
-/// The legacy worktree-scoped project name: a ten-character digest over the
-/// repo and compose pair, only when MAKEVN_COMPOSE_PROJECT_SCOPE=worktree.
+pub(crate) fn default_project_scope(repo: &Path) -> &'static str {
+    let git_dir = std::fs::read_to_string(repo.join(".git"))
+        .ok()
+        .and_then(|contents| {
+            contents
+                .strip_prefix("gitdir: ")
+                .map(str::trim)
+                .map(str::to_owned)
+        })
+        .and_then(|path| repo.join(path).canonicalize().ok());
+    if git_dir.is_some_and(|path| {
+        path.parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "worktrees")
+            && path.join("commondir").is_file()
+    }) {
+        "worktree"
+    } else {
+        "compose"
+    }
+}
+
+/// Scope the project by checkout and Compose file.
 fn project_args_scope(repo: &Path, compose: &Path) -> Vec<String> {
-    if std::env::var("MAKEVN_COMPOSE_PROJECT_SCOPE").as_deref() != Ok("worktree") {
+    let configured = crate::doctor_config::read_assignments(&repo.join(".makevn/config"), "config")
+        .ok()
+        .flatten()
+        .and_then(|entries| {
+            entries
+                .into_iter()
+                .rev()
+                .find(|entry| entry.key == "MAKEVN_COMPOSE_PROJECT_SCOPE")
+                .map(|entry| entry.value)
+        })
+        .unwrap_or_else(|| std::env::var("MAKEVN_COMPOSE_PROJECT_SCOPE").unwrap_or_default());
+    project_args_for_scope(repo, compose, &configured)
+}
+
+fn project_args_for_scope(repo: &Path, compose: &Path, configured: &str) -> Vec<String> {
+    let scope = if configured.is_empty() {
+        default_project_scope(repo)
+    } else {
+        configured
+    };
+    if scope != "worktree" {
         return Vec::new();
     }
     let repo_display = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let compose_display = std::fs::canonicalize(compose).unwrap_or_else(|_| compose.to_path_buf());
-    let raw = format!("{}\0{}", repo_display.display(), compose_display.display());
-    let digest = digest_hex(raw.as_bytes());
+    let mut identity = repo_display.as_os_str().as_encoded_bytes().to_vec();
+    identity.push(0);
+    identity.extend_from_slice(compose_display.as_os_str().as_encoded_bytes());
+    let digest = digest_hex(&identity);
     vec![String::from("-p"), format!("makevn-{digest}")]
+}
+
+pub(crate) fn print_runtime_scope(args: &[OsString]) -> Result<(), String> {
+    match args {
+        [repo] => println!("{}", default_project_scope(Path::new(repo))),
+        [repo, compose] => {
+            let configured = std::env::var("MAKEVN_COMPOSE_PROJECT_SCOPE").unwrap_or_default();
+            for arg in project_args_for_scope(Path::new(repo), Path::new(compose), &configured) {
+                println!("{arg}");
+            }
+        }
+        _ => return Err(String::from("Expected a repository path and optional Compose file.")),
+    }
+    Ok(())
+}
+
+pub(crate) fn worktree_port_state(repo: &Path, compose: &str) -> serde_json::Value {
+    let Some(path) = Path::new(compose)
+        .canonicalize()
+        .ok()
+        .filter(|p| p.is_file())
+    else {
+        return serde_json::Value::Null;
+    };
+    let state = worktree_port_file(repo, &path);
+    let Ok(bytes) = std::fs::read(state) else {
+        return serde_json::json!({"status": "unassigned", "ports": {}});
+    };
+    let ports = serde_json::from_slice::<BTreeMap<String, String>>(&bytes)
+        .ok()
+        .filter(|ports| {
+            ports.iter().all(|(name, port)| {
+                name.ends_with("_HOST_PORT")
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+                    && port.parse::<u16>().is_ok_and(|port| port != 0)
+            })
+        });
+    match ports {
+        Some(ports) => {
+            serde_json::json!({"status": "assigned", "source": "worktree", "ports": ports})
+        }
+        None => serde_json::json!({"status": "invalid", "ports": {}}),
+    }
+}
+
+pub(crate) fn worktree_port_file(repo: &Path, compose: &Path) -> PathBuf {
+    let path = compose.canonicalize().unwrap_or_else(|_| compose.to_path_buf());
+    let digest = digest_hex(path.as_os_str().as_encoded_bytes());
+    repo.join(".makevn").join(format!("compose-ports-{digest}.json"))
 }
 
 fn digest_hex(bytes: &[u8]) -> String {
@@ -233,9 +328,9 @@ pub(crate) fn addresses_overlap(requested: Option<&str>, bound: &str) -> bool {
 }
 
 /// Conflicts among the running containers' published bindings.
-pub(crate) fn published_conflicts(
+pub(crate) fn published_conflicts<'a>(
     requests: &[PortRequest],
-    records: &[serde_json::Value],
+    records: impl IntoIterator<Item = &'a serde_json::Value>,
 ) -> Vec<Conflict> {
     let mut conflicts = Vec::new();
     for record in records {

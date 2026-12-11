@@ -21,7 +21,11 @@ export MAKEVN_BACKEND_METADATA_OUT="${tmp}/active"
 export MAKEVN_BACKEND_DETAIL_OUT="${tmp}/detail"
 mkdir "${MAKEVN_BACKEND_PHASE_DIR}"
 mkdir -p "${tmp}/.makevn"
+makevn_load_isolated_ports() {
+  export MAKEVN_TEST_ISOLATED_URL=http://127.0.0.1:41234
+}
 makevn_run_logged_in_context() {
+  [[ "$(printenv MAKEVN_TEST_ISOLATED_URL)" == http://127.0.0.1:41234 ]] || return 1
   printf '%s\n' "$*" >> "${tmp}/commands"
   if [[ "$*" == *'-pl boot verify'* ]]; then
     mkdir -p "${tmp}/boot/target/failsafe-reports"
