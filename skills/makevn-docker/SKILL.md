@@ -30,9 +30,9 @@ checkout also needs cleanup, verify its scope and obtain approval for that scope
 Preserve the Git worktree during recovery so its Compose scope remains verifiable.
 Do not offer reset as a way to resolve mixed ownership.
 
-For a new stack, opt in to a per-worktree project name by setting
-`MAKEVN_COMPOSE_PROJECT_SCOPE=worktree` in the checkout's `.makevn/config` or
-in the MakeVN process environment. Use the
+Linked Git worktrees default to a per-worktree project name. Use an explicit
+`MAKEVN_COMPOSE_PROJECT_SCOPE=worktree` to opt in on other checkouts or
+`MAKEVN_COMPOSE_PROJECT_SCOPE=compose` to use Compose naming. Use the
 same setting for startup, readiness, logs and teardown. Recover an existing mixed
 project under its original name first. Isolated projects use separate Compose-managed
 volumes and networks. Explicit resource names, external resources and fixed host
@@ -68,7 +68,8 @@ below. An empty string restores Compose's normal environment file discovery.
 Use a worktree-relative or absolute path. MakeVN passes the selected file as
 `--env-file` for both stacks, including diagnostics, teardown and a Compose file
 selected with `--compose-file`. A missing configured file stops the operation.
-Exported variables retain precedence for Compose interpolation.
+Exported variables retain precedence for Compose interpolation, except for
+ports managed by an isolated worktree.
 
 Configure host-side applications and tests to read the same file or use the
 same values. For example, update a Spring config import that still points to a
@@ -76,6 +77,10 @@ stack-local `.env`. Doctor reports the selection in `compose_env_file` and the
 resolved ports under `docker_bind_mounts` and `docker_e2e_compose` in MCP.
 
 ### Proposing host ports for MakeVN to check and save
+
+Use this workflow for manually managed ports. Isolated worktree startups assign
+ports automatically when the Compose file publishes a `${..._HOST_PORT}`
+variable.
 
 Use the variable names already referenced by the repository's published Compose
 ports. Submit `answers: {"compose_ports":{"POSTGRES_HOST_PORT":15432}}` by itself
@@ -109,11 +114,12 @@ services:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
 ```
 
-Propose `POSTGRES_HOST_PORT=15432` for the second worktree using the MakeVN port
-configuration above. Start that worktree with `MAKEVN_COMPOSE_PROJECT_SCOPE=worktree`
-and point its host-side application and tests to `localhost:15432`. Within Compose,
-clients still use `postgres:5432`.
-Use a distinct free port for each other published dependency as well.
+Start the linked worktree through MakeVN. MakeVN checks the resolved model,
+selects free host ports and keeps the assignments in that worktree. Host-side
+processes launched by MakeVN receive the assigned variables. If they require
+URLs or property names, configure their environment templates in
+`.makevn/worktree-clients.json`. Within Compose, clients still use
+`postgres:5432`. See [Isolated Compose ports](../../docs/agents.md#isolated-compose-ports).
 
 If startup reports `published_port_conflict`, use the reported container,
 project and worktree to explain the collision. Offer a different published port

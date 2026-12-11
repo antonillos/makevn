@@ -198,7 +198,7 @@ cmd_karate_all() {
   local maven_base_path=""
   local health_url=""
   local health_timeout=""
-  local app_timezone="" retry=false
+  local app_timezone="" retry=false compose_file=""
   local -a test_args=()
 
   shift
@@ -210,8 +210,13 @@ cmd_karate_all() {
   fi
 
   makevn_load_config "${repo_root}"
+  compose_file="$(makevn_karate_compose_file_path "${repo_root}" || true)"
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" || return $?
   health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
-  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Confirm the local HTTP health URL with interactive 'makevn doctor', answer app_health_url with doctor_configure in MCP, or export MAKEVN_APP_HEALTH_URL=<url> (an exported value outranks .makevn/config)."
+  if [[ -z "${health_url}" &&
+    ( "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" != worktree || ! -f "${repo_root}/.makevn/worktree-clients.json" ) ]]; then
+    makevn_die "karate-all requires application HTTP readiness. Confirm app_health_url through doctor or export MAKEVN_APP_HEALTH_URL=<url>."
+  fi
   health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
   makevn_validate_app_health_timeout "${health_timeout}"
 
@@ -234,6 +239,9 @@ cmd_karate_all() {
     makevn_run_karate_phase 1 cmd_karate_docker_up "${repo_root}" || return $?
   fi
   makevn_run_karate_phase 2 cmd_docker_ps_required "${repo_root}" --compose karate --wait-seconds 30 || return $?
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" || return $?
+  health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
+  [[ -n "${health_url}" ]] || makevn_die "karate-all requires application HTTP readiness. Confirm the local HTTP health URL with interactive 'makevn doctor', answer app_health_url with doctor_configure in MCP, or configure MAKEVN_APP_HEALTH_URL."
 
   makevn_prepare_karate_package "${repo_root}" "${maven_base_path}" "${retry}" || return $?
 

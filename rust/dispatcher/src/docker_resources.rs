@@ -116,7 +116,7 @@ fn bounded_output(command: Command, stop: &AtomicBool) -> io::Result<String> {
     let temporary = BackendStderrFile::new().map_err(io::Error::other)?;
     let file = File::create(temporary.path())?;
     let mut child = spawn_capture(command, &file)?;
-    let status = wait_capture(&mut child, stop)?;
+    let status = wait_capture(&mut child, stop, Duration::from_secs(3))?;
     if !status.success() {
         return Err(io::Error::other("container telemetry unavailable"));
     }
@@ -135,13 +135,14 @@ fn spawn_capture(mut command: Command, file: &File) -> io::Result<std::process::
 fn wait_capture(
     child: &mut std::process::Child,
     stop: &AtomicBool,
+    timeout: Duration,
 ) -> io::Result<std::process::ExitStatus> {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if stop.load(Ordering::Relaxed) || started.elapsed() > Duration::from_secs(3) {
+        if stop.load(Ordering::Relaxed) || started.elapsed() > timeout {
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
@@ -153,6 +154,17 @@ fn wait_capture(
         }
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+pub(crate) fn capture_compose_config(command: Command) -> io::Result<Vec<u8>> {
+    let temporary = BackendStderrFile::new().map_err(io::Error::other)?;
+    let file = File::create(temporary.path())?;
+    let mut child = spawn_capture(command, &file)?;
+    let status = wait_capture(&mut child, &AtomicBool::new(false), Duration::from_secs(30))?;
+    if !status.success() {
+        return Err(io::Error::other("Compose config exited unsuccessfully"));
+    }
+    std::fs::read(temporary.path())
 }
 
 fn read_capture(path: &Path) -> io::Result<String> {

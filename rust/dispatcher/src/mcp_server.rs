@@ -87,6 +87,7 @@ fn result_properties(tool: &str) -> Value {
             properties["repository_analysis"] = json!({"type": "object"});
             properties["interactive_setup"] = crate::mcp_doctor::setup_schema();
             properties["compose_project_scope"] = json!({"type": "string"});
+    properties["compose_worktree_ports"] = json!({"type": ["object", "null"]});
             properties["compose_env_file"] = json!({"type": "string"});
             properties["docker_bind_mounts"] = json!({"type": "object"});
             properties["docker_e2e_compose"] = json!({"type": ["object", "null"]});
@@ -414,6 +415,7 @@ fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallR
             "doctor_build",
             "test_processes",
             "compose_project_scope",
+            "compose_worktree_ports",
             "compose_env_file",
             "docker_bind_mounts",
             "docker_e2e_compose",

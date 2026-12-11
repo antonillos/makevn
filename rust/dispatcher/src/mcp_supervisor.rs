@@ -351,6 +351,9 @@ pub fn command_output(
     detached: bool,
     mvnd_repo: Option<&str>,
 ) -> Result<Output, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        command.env("MAKEVN_RUST_RUNTIME", exe);
+    }
     let Some(worker) = WORKER.get() else {
         return command.output().map_err(|error| error.to_string());
     };

@@ -50,8 +50,23 @@ mod mcp_runtime;
 mod mcp_server;
 mod mcp_supervisor;
 mod pom_scan;
+mod worktree_ports;
 
 fn main() {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--makevn-worktree-ports")) {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        match worktree_ports::run(&args) {
+            Ok(()) => return,
+            Err(error) => exit_with_error(error),
+        }
+    }
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--makevn-compose-scope")) {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        match compose_docker::print_runtime_scope(&args) {
+            Ok(()) => return,
+            Err(error) => exit_with_error(error),
+        }
+    }
     if env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--makevn-native-doctor")
@@ -1176,6 +1191,7 @@ fn dispatch_backend_invocations(
             let mut command = process::Command::new("bash");
             command.arg(backend_path).args(&invocation.args);
             command.env("MAKEVN_BIN_PATH", current_exe);
+            command.env("MAKEVN_RUST_RUNTIME", current_exe);
             command.env("MAKEVN_INSTALL_ROOT", install_root);
             command.env("MAKEVN_FRONTEND", "rust");
             command.env("MAKEVN_FRONTEND_VERSION", makevn_version());
@@ -1271,6 +1287,7 @@ fn dispatch_backend_invocations(
         }
         command.args(&backend_invocation.args);
         command.env("MAKEVN_BIN_PATH", current_exe);
+        command.env("MAKEVN_RUST_RUNTIME", current_exe);
         command.env("MAKEVN_INSTALL_ROOT", install_root);
         command.env("MAKEVN_FRONTEND", "rust");
         command.env("MAKEVN_FRONTEND_VERSION", makevn_version());

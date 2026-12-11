@@ -204,6 +204,7 @@ cmd_docker_ps_required() {
     makevn_docker_diagnosis compose_unavailable "Restore Docker Compose availability before retrying readiness."
     makevn_die "Neither docker-compose nor 'docker compose' is available."
   fi
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" || return $?
   makevn_publish_compose_resources "${repo_root}" "${docker_compose_cmd}" "${compose_file}" "${compose_override_file}"
 
   read -r -a command_words <<< "${docker_compose_cmd}"
@@ -224,7 +225,7 @@ cmd_docker_ps_required() {
   fi
 }
 
-makevn_run_docker_lifecycle() {
+makevn_run_docker_lifecycle() (
   local repo_root="$1" compose_kind="$2" action="$3"
   local title="docker-${action}"
   local compose_file="" compose_override_file="" docker_compose_cmd="" arg="" collected_args=""
@@ -264,6 +265,23 @@ makevn_run_docker_lifecycle() {
   if [[ -z "${docker_compose_cmd}" ]]; then
     makevn_docker_diagnosis compose_unavailable "Restore Docker Compose availability before retrying."
     makevn_die "Neither docker-compose nor 'docker compose' is available."
+  fi
+  if [[ "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" == worktree && -x "${MAKEVN_RUST_RUNTIME:-}" ]]; then
+    # Hold the allocation lock across startup so another MakeVN process can
+    # only plan after the engine has claimed the selected host ports.
+    local lock_dir="${TMPDIR:-/tmp}/makevn-ports-${UID}"
+    (umask 077; mkdir -p "${lock_dir}") || return $?
+    [[ -O "${lock_dir}" && ! -L "${lock_dir}" && ! -L "${lock_dir}/startup.lock" ]] ||
+      makevn_die "Unsafe MakeVN Compose startup lock: ${lock_dir}"
+    exec 9>>"${lock_dir}/startup.lock" || return $?
+    if [[ "${action}" == down ]]; then
+      makevn_load_isolated_ports "${repo_root}" "${compose_file}" load-locked 9 || return $?
+    else
+      local profile=""
+      [[ "${compose_kind}" != karate ]] || profile="${PROFILE:-}"
+      makevn_load_isolated_ports "${repo_root}" "${compose_file}" prepare \
+        "${compose_override_file}" "${docker_compose_cmd}" "${profile}" 9 || return $?
+    fi
   fi
   read -r -a docker_compose <<< "${docker_compose_cmd}"
   collected_args="$(makevn_collect_compose_args "${compose_file}" "${compose_override_file}" "${repo_root}")" || return $?
@@ -306,9 +324,9 @@ makevn_run_docker_lifecycle() {
     makevn_docker_log_query "${repo_root}" "${compose_kind}" suggest || true
   fi
   return "${status}"
-}
+)
 
-makevn_docker_log_query() {
+makevn_docker_log_query() (
   local repo_root="$1" compose_kind="$2" mode="$3"
   shift 3
   local compose_file="" override_file="" compose_command="" arg="" collected_args=""
@@ -316,6 +334,7 @@ makevn_docker_log_query() {
   compose_file="$(makevn_docker_compose_file_for_kind "${repo_root}" "${compose_kind}")" || return 1
   override_file="$(makevn_docker_compose_override_file_for_kind "${repo_root}" "${compose_kind}")" || return 1
   [[ -f "${compose_file}" ]] || makevn_die "Docker compose file not found for ${compose_kind}"
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" load-compose || return $?
   compose_command="$(makevn_resolve_docker_compose_command)" || return 1
   read -r -a command_words <<< "${compose_command}"
   collected_args="$(makevn_collect_compose_args "${compose_file}" "${override_file}" "${repo_root}")" || return $?
@@ -324,7 +343,7 @@ makevn_docker_log_query() {
     compose_args+=(--profile "${PROFILE}")
   fi
   python3 "${MAKEVN_LIBEXEC_DIR}/docker/logs.py" "${mode}" --repo "${repo_root}" --compose "${compose_kind}" --file "${compose_file}" "$@" -- "${command_words[@]}" "${compose_args[@]}"
-}
+)
 
 cmd_docker_logs() {
   local repo_root="$1" compose_kind=boot tail=100
@@ -376,6 +395,7 @@ cmd_docker_ps() {
 
   [[ -f "${docker_ps_script}" ]] || makevn_die "Docker ps helper script not found: ${docker_ps_script}"
 
+  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" load-compose || return $?
   makevn_publish_boot_resources "${repo_root}"
   makevn_run_logged "${repo_root}" docker-ps docker-ps docker-ps bash "${docker_ps_script}"
 }
@@ -389,6 +409,7 @@ cmd_docker_stats() {
 
   [[ -f "${docker_stats_script}" ]] || makevn_die "Docker stats helper script not found: ${docker_stats_script}"
 
+  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" load-compose || return $?
   makevn_publish_boot_resources "${repo_root}"
   makevn_run_logged "${repo_root}" docker-stats docker-stats docker-stats bash "${docker_stats_script}"
 }

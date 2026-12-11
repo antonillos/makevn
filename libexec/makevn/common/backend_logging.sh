@@ -651,6 +651,9 @@ makevn_kafka_preflight() (
     *) return 0 ;;
   esac
   makevn_load_config "${repo_root}"
+  local compose_file
+  compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" || return $?
   [[ -n "${MAKEVN_KAFKA_BOOTSTRAP_SERVERS:-}" ]] || return 0
   for goal in "$@"; do
     case "${goal}" in

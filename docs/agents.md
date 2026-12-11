@@ -72,6 +72,38 @@ MCP availability again. [OpenCode configuration](https://opencode.ai/docs/config
 and [MCP server setup](https://opencode.ai/docs/mcp-servers/) describe those
 checks.
 
+### Isolated Compose ports
+
+Linked Git worktrees default to isolated Compose project names. Set
+`MAKEVN_COMPOSE_PROJECT_SCOPE=compose` explicitly to use the project's shared
+Compose name. For isolated startup, MakeVN discovers `${..._HOST_PORT}`
+variables that control published Compose ports, assigns free ports, and saves
+the assignments per Compose file in the worktree's `.makevn` directory.
+Those assignments take precedence over inherited values for the same ports.
+Use the `compose_worktree_ports` field in the MCP `doctor` response to see
+which ports have been assigned.
+
+When host-side clients require URLs or properties rather than individual
+port variables, add `.makevn/worktree-clients.json` in the worktree. For example:
+
+```json
+{
+  "SPRING_DATASOURCE_URL": "jdbc:postgresql://127.0.0.1:${POSTGRES_HOST_PORT}/app",
+  "SPRING_KAFKA_BOOTSTRAP_SERVERS": "127.0.0.1:${KAFKA_HOST_PORT}",
+  "MAKEVN_KAFKA_BOOTSTRAP_SERVERS": "127.0.0.1:${KAFKA_HOST_PORT}",
+  "SERVER_PORT": "${MAKEVN_APP_HOST_PORT}",
+  "MAKEVN_APP_HEALTH_URL": "http://127.0.0.1:${MAKEVN_APP_HOST_PORT}/actuator/health",
+  "KARATE_BASE_URL": "http://127.0.0.1:${MAKEVN_APP_HOST_PORT}"
+}
+```
+
+Declare only settings the selected stack and its clients use. Use
+`MAKEVN_APP_HOST_PORT` when MakeVN starts a host-side application and configure
+Karate to read the corresponding URL from its environment. A published YAML
+literal cannot supply an interpolation variable. Parameterize it with
+`${..._HOST_PORT}` before depending on automatic reassignment, and use the same
+variable in any advertised listener that host-side clients receive.
+
 ### Verification setup
 
 For Testcontainers projects, load makevn-docker even without Compose and follow
