@@ -106,6 +106,30 @@ Pass the worktree and exact test names. Have it load `makevn-quality` and
 Omit `mvnd` on both steps to honor the worktree preference. Wait for the result
 and check the test execution evidence before proceeding to any requested commit.
 
+### Delegating MakeVN executions
+
+Automatically delegate a Karate execution or a `composite_run` workflow to
+one background subagent when the client supports it and the main agent has
+independent work to continue. The request to run the workflow is sufficient
+to delegate it within its existing scope. Otherwise run it in the main agent.
+
+In OpenCode, call the native Task tool with the `general` subagent, as in the
+commit workflow. In Codex, spawn one subagent. Use the background option when
+available. An asynchronous MakeVN execution in the main session does not
+fulfill this delegation rule. Start the execution from the subagent itself.
+
+Pass the absolute worktree `repo`, the requested scope and arguments, any
+current setup diagnosis, and the operations already authorized. Have the
+subagent load the relevant skills and own the execution through its terminal
+result. For a composite workflow, the subagent calls `composite_run` once
+with the intended steps, preserving the workflow's failure policy.
+
+Continue independent work while the subagent runs. Avoid changing its build
+or test inputs or running another workflow against the same application or
+Compose stack. Await the outcome before taking any step that depends on it.
+Have the subagent return the final status, execution ID, log paths and any
+failure or decision that needs attention.
+
 For product validation against real repositories, load
 [makevn-product-test](../makevn-product-test/SKILL.md).
 

@@ -9,6 +9,16 @@ description: >-
 Load [makevn](../makevn/SKILL.md) first if not already read; finish doctor/setup.
 
 When asked to run Karate, handle Docker prerequisites as part of the task.
+Follow [MakeVN's delegation rules](../makevn/SKILL.md#delegating-makevn-executions).
+When the main agent has independent work, give one background subagent the
+whole Karate run, including setup diagnosis, authorized startup, readiness,
+scenario execution and applicable application cleanup. Pass the known tag or
+enough task context to infer it. Have the subagent report the tag, scenario
+counts, execution ID, log paths and any failure or blocker.
+In OpenCode, launch that run with the Task tool and its `general` subagent,
+just as for a commit. Keep the comparison or other independent work in the
+main session.
+
 Use the same worktree `repo` for doctor, startup, readiness and Karate.
 If readiness reports `startup_needed`, run `karate_docker_up` under the
 requested test's startup authorization, then check Karate readiness again.

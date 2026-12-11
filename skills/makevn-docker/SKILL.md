@@ -119,7 +119,9 @@ selects free host ports and keeps the assignments in that worktree. Host-side
 processes launched by MakeVN receive the assigned variables. If they require
 URLs or property names, configure their environment templates in
 `.makevn/worktree-clients.json`. Within Compose, clients still use
-`postgres:5432`. See [Isolated Compose ports](../../docs/agents.md#isolated-compose-ports).
+`postgres:5432`. For example, set the value of `SPRING_DATASOURCE_URL` in
+`.makevn/worktree-clients.json` to
+`jdbc:postgresql://127.0.0.1:${POSTGRES_HOST_PORT}/app`.
 
 If startup reports `published_port_conflict`, use the reported container,
 project and worktree to identify the binding. For a worktree-scoped stack,
