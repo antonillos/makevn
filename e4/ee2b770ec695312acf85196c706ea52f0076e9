@@ -1,0 +1,51 @@
+libexec/makevn/commands/karate.sh
+  s_88b23e1272e823::t_25d81e17797892 201,213-214,216-219,242-244
+rust/dispatcher/src/docker_resources.rs
+  s_88b23e1272e823::t_444e5c4bbe8708 119,138,145,159-169
+rust/dispatcher/src/doctor_core.rs
+  s_88b23e1272e823::t_767cbf1950bb9e 798,867-874,887,1346,1348-1353
+skills/makevn-docker/SKILL.md
+  s_88b23e1272e823::t_ff45c4129db9f8 33-35,71-72,81-84,117-122
+test/smoke/run.sh
+  s_88b23e1272e823::t_d4641a09a53846 985,5223
+test/smoke/worktree_ports_test.py
+  s_88b23e1272e823::t_213d80e254bfae 1-152
+docs/agents.md
+  s_88b23e1272e823::t_5bcfb717032505 75-106
+libexec/makevn/commands/docker.sh
+  s_88b23e1272e823::t_becb808790d283 207,228,269-285,327,329,337,346,398,412
+libexec/makevn/common/backend_logging.sh
+  s_88b23e1272e823::t_5e51b918e4eea2 654-656
+libexec/makevn/common/core.sh
+  s_88b23e1272e823::t_bf03c2b8ac1682 90-101,134-139
+libexec/makevn/docker/project_scope.py
+  s_88b23e1272e823::t_ece6e6a76a87c0 1,6,11-15
+rust/dispatcher/src/compose_docker.rs
+  s_88b23e1272e823::t_fc8306aef7a208 6,112-134,136-156,161-164,168-218,331,333
+rust/dispatcher/src/compose_docker_test.rs
+  s_88b23e1272e823::t_1f7128ee040dd4 28-47
+rust/dispatcher/src/main.rs
+  s_88b23e1272e823::t_17dd61e04fe995 53,56-69,1194,1290
+rust/dispatcher/src/mcp_server.rs
+  s_88b23e1272e823::t_5c61300a7b8211 90,418
+rust/dispatcher/src/mcp_supervisor.rs
+  s_88b23e1272e823::t_7530c4b3e92dd5 354-356
+rust/dispatcher/src/worktree_ports.rs
+  s_88b23e1272e823::t_3953e17e363376 1-416
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e4ee2b770ec695312acf85196c706ea52f0076e9",
+  "prompts": {},
+  "sessions": {
+    "s_88b23e1272e823": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2650f-ce80-7602-b81d-543125c0b2a6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
