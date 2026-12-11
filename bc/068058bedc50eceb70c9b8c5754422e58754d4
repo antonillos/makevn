@@ -1,0 +1,21 @@
+skills/makevn-karate/SKILL.md
+  s_fe7463aaba863d::t_7f1fa2b8dac7e7 21-23
+skills/makevn/SKILL.md
+  s_fe7463aaba863d::t_46f2b6044efdf3 133-146
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "bc068058bedc50eceb70c9b8c5754422e58754d4",
+  "prompts": {},
+  "sessions": {
+    "s_fe7463aaba863d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2657c-a4fd-7891-8614-248e220dd5af",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
