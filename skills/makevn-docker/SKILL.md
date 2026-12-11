@@ -122,10 +122,21 @@ URLs or property names, configure their environment templates in
 `postgres:5432`. See [Isolated Compose ports](../../docs/agents.md#isolated-compose-ports).
 
 If startup reports `published_port_conflict`, use the reported container,
-project and worktree to explain the collision. Offer a different published port
-first. If the user needs the original port and asks to interrupt the other
-stack, name the affected service and obtain explicit approval before stopping
-anything from the owning worktree.
+project and worktree to identify the binding. For a worktree-scoped stack,
+attempt authorized startup through MakeVN before proposing manual remapping.
+Read `untrustedData.composeWorktreePorts` on success. Its `assigned` map contains
+the interpolation values, and `published` lists Docker's observed bindings
+for running services in that project. Finish with `docker_ps_required`.
+
+On failure, read `untrustedData.dockerDiagnosis` and `nextSuggestion`.
+`worktree_port_assignment_failed` includes the planner's specific error.
+A remaining `published_port_conflict` needs the affected service, protocol,
+published port and owner from the diagnosis. If the binding is a literal,
+parameterize it as `${..._HOST_PORT}` when repository edits are in scope.
+If a host client uses a fixed endpoint, configure its worktree client
+template when edits are in scope. Retry after resolving the indicated
+cause. If the user needs the original port and asks to interrupt the other
+stack, obtain explicit approval to stop the named service in its owning worktree.
 
 For Testcontainers repositories, distinguish the Docker engine from Compose
 services. With no Compose stack, do not call `docker_up` or invent a Compose file:

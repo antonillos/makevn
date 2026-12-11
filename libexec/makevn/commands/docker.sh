@@ -323,6 +323,10 @@ makevn_run_docker_lifecycle() (
   if [[ "${status}" != 0 && "${action}" != down ]]; then
     makevn_docker_log_query "${repo_root}" "${compose_kind}" suggest || true
   fi
+  if [[ "${status}" == 0 && "${action}" == up &&
+    "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" == worktree && -x "${MAKEVN_RUST_RUNTIME:-}" ]]; then
+    "${MAKEVN_RUST_RUNTIME}" --makevn-worktree-ports report "${repo_root}" "${compose_file}" || true
+  fi
   return "${status}"
 )
 

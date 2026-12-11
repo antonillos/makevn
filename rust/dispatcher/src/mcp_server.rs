@@ -139,6 +139,7 @@ pub(crate) fn result_schema(tool: &str) -> Value {
     }
     if tool.starts_with("docker_") || tool.starts_with("karate_docker_") {
         data["dockerDiagnosis"] = json!({"type": "object", "required": ["code"]});
+    data["composeWorktreePorts"] = json!({"type": "object"});
     }
     if reports_test_failures(tool) {
         advertise_test_failures(data);
@@ -297,6 +298,7 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
     attach_karate_reset_readiness(&mut structured["untrustedData"], tool, &output);
     attach_docker_logs(&mut structured, tool, &output);
     attach_docker_diagnosis(&mut structured, tool, &output, failed);
+    attach_worktree_ports(&mut structured["untrustedData"], &output);
     if let Some(graph_result) = graph_preview_result(tool, params, &output) {
         structured["graph"] = graph_result["graph"].clone();
         structured["untrustedData"]["output"] = graph_result["text"].clone();
@@ -360,12 +362,32 @@ fn attach_karate_reset_readiness(data: &mut Value, tool: &str, output: &str) {
 }
 
 fn attach_docker_diagnosis(structured: &mut Value, tool: &str, output: &str, failed: bool) {
-    if failed && (tool.starts_with("docker_") || tool.starts_with("karate_docker_")) {
-        if let Some(diagnosis) = output.lines().find_map(|line| {
-            serde_json::from_str::<Value>(line.strip_prefix("Docker diagnosis: ")?).ok()
-        }) {
+    if failed {
+        if let Some(diagnosis) = docker_diagnosis(tool, output) {
+            if diagnosis["code"] == "worktree_port_assignment_failed" {
+                structured["nextSuggestion"] = json!(
+                    "Resolve the specific port-assignment error in untrustedData.dockerDiagnosis.detail, then retry startup in the same worktree."
+                );
+            }
             structured["untrustedData"]["dockerDiagnosis"] = diagnosis;
         }
+    }
+}
+
+fn docker_diagnosis(tool: &str, output: &str) -> Option<Value> {
+    if !(tool.starts_with("docker_") || tool.starts_with("karate_docker_")) {
+        return None;
+    }
+    output.lines().find_map(|line| {
+        serde_json::from_str::<Value>(line.strip_prefix("Docker diagnosis: ")?).ok()
+    })
+}
+
+fn attach_worktree_ports(data: &mut Value, output: &str) {
+    if let Some(report) = output.lines().rev().find_map(|line| {
+        serde_json::from_str::<Map<String, Value>>(line.strip_prefix("Compose worktree ports: ")?).ok()
+    }) {
+        data["composeWorktreePorts"] = Value::Object(report);
     }
 }
 
@@ -425,6 +447,21 @@ fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallR
         ] {
             if let Some(value) = snapshot.get(field) {
                 structured[field] = value.clone();
+            }
+        }
+        if snapshot.get("compose_worktree_ports").is_none()
+            && snapshot["compose_project_scope"] == "worktree"
+        {
+            let analysis = &snapshot["repository_analysis"];
+            if let Some(repo) = analysis["repo_root"].as_str() {
+                let state = |key: &str| {
+                    crate::compose_docker::worktree_port_state(
+                        Path::new(repo), analysis[key].as_str().unwrap_or_default(),
+                    )
+                };
+                structured["compose_worktree_ports"] = json!({
+                    "boot": state("docker_compose_file"), "karate": state("docker_e2e_compose_file")
+                });
             }
         }
         if result.exit_code != 0
@@ -725,6 +762,12 @@ fn step_tool_result(i: usize, tool: &str, result: &ToolCallResult) -> Value {
     attach_doctor_snapshot(&mut step, tool, result);
     attach_test_failures(&mut step, result);
     attach_karate_reset_readiness(&mut step, tool, &output);
+    attach_worktree_ports(&mut step, &output);
+    if result.exit_code != 0 {
+        if let Some(detail) = docker_diagnosis(tool, &output) {
+            step["dockerDiagnosis"] = detail;
+        }
+    }
     step
 }
 

@@ -57,7 +57,14 @@ fn main() {
         let args = env::args_os().skip(2).collect::<Vec<_>>();
         match worktree_ports::run(&args) {
             Ok(()) => return,
-            Err(error) => exit_with_error(error),
+            Err(error) => {
+                if args.first().is_some_and(|mode| mode == "prepare") {
+                    eprintln!("Docker diagnosis: {}", serde_json::json!({
+                        "code": "worktree_port_assignment_failed", "detail": error
+                    }));
+                }
+                exit_with_error(error)
+            }
         }
     }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--makevn-compose-scope")) {

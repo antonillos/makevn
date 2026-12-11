@@ -14,6 +14,11 @@ profile and manifest files are managed state. A skill is not a runtime dependenc
 
 ## Start here
 
+For a request to run Karate, apply the Karate and Docker specialties and
+handle their readiness and authorized startup steps within the same request.
+For an isolated worktree, use MakeVN's automatic port assignment and read the
+effective bindings or specific blocker from the MCP startup result.
+
 1. Find the Git worktree root (`.git` can be a file). Run there or pass CLI
    `--repo` / MCP `repo`. Maven subdirectories are resolved internally.
    In OpenCode, keep the session in the workspace that supplies its MCP

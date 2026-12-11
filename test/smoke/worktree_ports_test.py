@@ -127,6 +127,11 @@ touch "$3"
                     )
                     self.assertEqual(lifecycle.returncode, 0, lifecycle.stdout + lifecycle.stderr)
                     self.assertIn(f"Compose was given POSTGRES_HOST_PORT={new_port}", lifecycle.stdout)
+                    if action == "docker-up":
+                        prefix = "Compose worktree ports: "
+                        report = next(line[len(prefix):] for line in lifecycle.stdout.splitlines()
+                                      if line.startswith(prefix))
+                        self.assertEqual(json.loads(report)["assigned"]["POSTGRES_HOST_PORT"], new_port)
             self.assertEqual(str(occupied.getsockname()[1]), default)
 
     def test_linked_checkout_defaults_to_worktree_and_honors_opt_out(self):

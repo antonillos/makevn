@@ -39,6 +39,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         }
     };
     let assignment = match (command, args) {
+        ("report", [_, _, _]) => return report(repo, compose),
         ("prepare", [_, _, _, over, executable, profile, fd]) => {
             lock(fd)?;
             prepare(repo, compose, Path::new(over), executable, profile)?
@@ -59,6 +60,36 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     for (name, value) in assignment {
         println!("{name}={value}");
     }
+    Ok(())
+}
+
+fn report(repo: &Path, compose: &Path) -> Result<(), String> {
+    let ports = load_ports(repo, compose)?;
+    let args = compose_args(repo, compose, None, None);
+    let project = args
+        .windows(2)
+        .find(|pair| pair[0] == "-p")
+        .map(|pair| pair[1].as_str());
+    let published: Vec<_> = compose_docker::running_records(repo)?
+        .into_iter()
+        .filter(|record| {
+            project.is_some_and(|name| {
+                record["Config"]["Labels"]["com.docker.compose.project"] == name
+            })
+        })
+        .map(|record| {
+            serde_json::json!({
+                "service": record["Config"]["Labels"]["com.docker.compose.service"],
+                "bindings": record["NetworkSettings"]["Ports"]
+            })
+        })
+        .collect();
+    println!(
+        "Compose worktree ports: {}",
+        serde_json::json!({
+            "project": project, "composeFile": compose, "assigned": ports, "published": published
+        })
+    );
     Ok(())
 }
 
