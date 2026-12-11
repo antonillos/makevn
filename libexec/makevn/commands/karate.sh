@@ -215,7 +215,7 @@ cmd_karate_all() {
   health_url="$(makevn_app_health_url "${repo_root}" "${maven_base_path}" || true)"
   if [[ -z "${health_url}" &&
     ( "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" != worktree || ! -f "${repo_root}/.makevn/worktree-clients.json" ) ]]; then
-    makevn_die "karate-all requires application HTTP readiness. Confirm app_health_url through doctor or export MAKEVN_APP_HEALTH_URL=<url>."
+    makevn_die "karate-all requires application HTTP readiness. Run doctor, answer app_health_url with doctor_configure in MCP, or export MAKEVN_APP_HEALTH_URL=<url>."
   fi
   health_timeout="${MAKEVN_APP_HEALTH_TIMEOUT:-60}"
   makevn_validate_app_health_timeout "${health_timeout}"
