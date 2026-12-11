@@ -36,6 +36,34 @@ fn published_port_is_reusable_only_by_its_own_worktree_service() {
 }
 
 #[test]
+fn saved_port_is_reassigned_when_compose_publishes_it_as_a_fixed_port() {
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let saved = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let published = BTreeMap::from([(
+        "DB_PORT".into(),
+        vec![PortRequest {
+            service: "db".into(),
+            port: saved,
+            protocol: "tcp".into(),
+            host: Some("127.0.0.1".into()),
+        }],
+    )]);
+    let previous = Settings::from([("DB_PORT".into(), saved.to_string())]);
+    let assigned = allocate_ports(
+        &published,
+        BTreeSet::from([saved]),
+        &previous,
+        &[],
+        "makevn",
+        Path::new("/worktree/compose.yml"),
+    )
+    .unwrap();
+    assert_ne!(assigned["DB_PORT"], previous["DB_PORT"]);
+}
+
+#[test]
 fn rejects_malformed_operations_and_invalid_lock_descriptors() {
     assert!(run(&[]).unwrap_err().contains("Expected a mode"));
     let args = ["unknown", ".", "compose.yml"].map(OsString::from);

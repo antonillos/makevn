@@ -489,12 +489,13 @@ fn add_application_port(published: &mut BTreeMap<String, Vec<PortRequest>>, sett
 
 fn allocate_ports(
     published: &BTreeMap<String, Vec<PortRequest>>,
-    mut excluded: BTreeSet<u16>,
+    mut fixed_or_allocated: BTreeSet<u16>,
     previous: &Settings,
     running: &[Value],
     project: &str,
     compose: &Path,
 ) -> Result<Settings, String> {
+    let mut excluded = fixed_or_allocated.clone();
     excluded.extend(
         previous
             .values()
@@ -502,14 +503,13 @@ fn allocate_ports(
     );
     let mut ports = Settings::new();
     for (name, requests) in published {
-        let port = select_port(
-            previous.get(name),
-            requests,
-            &excluded,
-            running,
-            project,
-            compose,
-        )?;
+        let reusable = previous.get(name).filter(|value| {
+            value
+                .parse::<u16>()
+                .is_ok_and(|port| !fixed_or_allocated.contains(&port))
+        });
+        let port = select_port(reusable, requests, &excluded, running, project, compose)?;
+        fixed_or_allocated.insert(port);
         excluded.insert(port);
         ports.insert(name.clone(), port.to_string());
     }

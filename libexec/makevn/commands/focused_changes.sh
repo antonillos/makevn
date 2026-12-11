@@ -118,7 +118,9 @@ makevn_focused_changes_phase() (
 )
 
 makevn_run_focused_changes() (
-  local repo_root="$1" owner tests
+  local repo_root="$1" owner tests compose_file
+  compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+  makevn_load_isolated_ports "${repo_root}" "${compose_file}" || return $?
   local MAKEVN_FOCUSED_PHASE_INDEX=1
   makevn_focused_coverage_gate_flags
   local -a base_args=("${verify_args[@]}" ${cli_flags[@]+"${cli_flags[@]}"} -f "${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}/pom.xml" ${prop_flags[@]+"${prop_flags[@]}"} -Dmaven.build.cache.enabled=false -Dmaven.test.failure.ignore=false ${MAKEVN_FOCUSED_COVERAGE_GATE_FLAGS[@]+"${MAKEVN_FOCUSED_COVERAGE_GATE_FLAGS[@]}"})
