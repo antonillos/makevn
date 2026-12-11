@@ -130,6 +130,20 @@ Compose stack. Await the outcome before taking any step that depends on it.
 Have the subagent return the final status, execution ID, log paths and any
 failure or decision that needs attention.
 
+After collecting the terminal result, schedule archival of the verified child
+session for 60 seconds later if the client supports deferred archival. Use the
+child session ID returned by delegation and check that it is still finished
+and has no pending decision when the archive runs. Keep the parent session
+open. If the client only offers immediate archival, defer it until at least
+60 seconds have passed and use the native archive operation if the agent is
+still active. Do not delay the final report waiting for archival.
+
+In Codex, use the native thread archive operation with the verified child
+thread ID. In OpenCode or OpenChamber, use the client's exposed session archive
+operation for the verified child on the same server. If no archive operation
+is available to the agent, leave the child available for manual archival.
+Never delete a session or change its backing store to emulate archive.
+
 For product validation against real repositories, load
 [makevn-product-test](../makevn-product-test/SKILL.md).
 

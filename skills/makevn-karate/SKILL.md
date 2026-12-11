@@ -18,6 +18,9 @@ counts, execution ID, log paths and any failure or blocker.
 In OpenCode, launch that run with the Task tool and its `general` subagent,
 just as for a commit. Keep the comparison or other independent work in the
 main session.
+After collecting the final Karate result and log references, follow MakeVN's
+60-second child-session archival rule. Leave the child available if the
+workflow still needs investigation or a decision.
 
 Use the same worktree `repo` for doctor, startup, readiness and Karate.
 If readiness reports `startup_needed`, run `karate_docker_up` under the
