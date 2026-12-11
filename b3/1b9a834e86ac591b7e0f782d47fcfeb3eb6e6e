@@ -1,0 +1,41 @@
+rust/dispatcher/src/mcp_server.rs
+  s_88b23e1272e823::t_b09633f6c6ab7f 142,301,365-371,377-393,452-466,765-770
+rust/dispatcher/src/worktree_ports.rs
+  s_88b23e1272e823::t_f6f73c5406927a 42,66-95
+skills/makevn-karate/SKILL.md
+  s_88b23e1272e823::t_a8dfa7893ce27d 10-18,37-40
+libexec/makevn/commands/docker.sh
+  s_f388d9534c9110::t_6b3234b81ab5aa 326-329
+rust/dispatcher/src/main.rs
+  s_f388d9534c9110::t_105866fe8ec7ef 60-67
+skills/makevn-docker/SKILL.md
+  s_f388d9534c9110::t_d5478780751284 125-139
+skills/makevn/SKILL.md
+  s_f388d9534c9110::t_9dee24a25c319c 17-21
+test/smoke/worktree_ports_test.py
+  s_f388d9534c9110::t_402df0d0f7995a 130-134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "b31b9a834e86ac591b7e0f782d47fcfeb3eb6e6e",
+  "prompts": {},
+  "sessions": {
+    "s_88b23e1272e823": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2650f-ce80-7602-b81d-543125c0b2a6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_f388d9534c9110": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26575-8bba-7e53-a17e-e4e4c5d88058",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
