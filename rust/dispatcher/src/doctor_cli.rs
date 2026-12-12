@@ -79,7 +79,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
 
 /// The refreshed compact diagnosis after a successful Compose setup change:
 /// the compact "makevn doctor" block through the final suggestions.
-fn compact_report(repo: &std::path::Path) -> Result<(), String> {
+pub(crate) fn compact_report(repo: &std::path::Path) -> Result<(), String> {
     let snapshot = crate::doctor_core::DoctorDiagnosis::collect(repo)?.to_snapshot_json();
     let mut stdout = io::stdout().lock();
     for line in render(&snapshot, true, None) {

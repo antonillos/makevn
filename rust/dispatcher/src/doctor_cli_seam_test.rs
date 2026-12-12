@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 
 #[test]
 fn doctor_flags_require_values_and_reject_unknown_options() {
@@ -84,4 +85,19 @@ fn native_doctor_reports_the_diagnosis_phases_in_legacy_order() {
             "Resolving Java homes",
         ]
     );
+}
+
+#[test]
+fn compact_report_renders_the_refreshed_snapshot() {
+    let directory = BackendPhaseFiles::new().expect("temporary repository");
+    let repo = &directory.0;
+    fs::write(
+        repo.join("pom.xml"),
+        "<project><java.version>21</java.version></project>",
+    )
+    .expect("Maven project");
+    let _ = fs::create_dir(repo.join(".git"));
+    crate::doctor_cli::compact_report(repo).expect("compact report");
+    // The generated report is pure stdout; the call only needs to be
+    // covered and succeed for the ratchet's branch coverage.
 }

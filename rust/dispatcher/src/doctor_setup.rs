@@ -903,11 +903,7 @@ pub(crate) fn apply_compose_ports(
     ports: &Value,
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
-    let original_env = prepare_candidate(snapshot, proposal)?;
-    let conflicts = verified_conflicts(&original_env)?;
-    if !conflicts.is_empty() {
-        return Err(rejected_proposal_error(conflicts));
-    }
+    let original_env = reject_conflicts(prepare_candidate(snapshot, proposal)?)?;
     // The legacy save_ports runs inside the config lock and re-reads the
     // config before the single atomic write: a concurrent edit rejects the
     // whole proposal without touching the environment file.
@@ -934,17 +930,24 @@ pub(crate) fn apply_compose_ports(
     })
 }
 
-/// The verified conflict list: verification errors pass through unchanged.
-fn verified_conflicts(
-    original_env: &VerifiedCandidate,
-) -> Result<&[crate::compose_docker::Conflict], SetupError> {
-    original_env.verified.as_deref().map_err(|error| match error {
-        SetupError::RejectedPortProposal { message, report } => SetupError::RejectedPortProposal {
-            message: message.clone(),
-            report: report.clone(),
-        },
-        other => SetupError::Invalid(other.message().to_owned()),
-    })
+/// The verified candidate with conflicting proposals rejected up front:
+/// verification errors pass through with their machine report, and
+/// nonempty conflict lists reject with the legacy report.
+fn reject_conflicts(
+    original_env: VerifiedCandidate,
+) -> Result<VerifiedCandidate, SetupError> {
+    match &original_env.verified {
+        Err(error) => {
+            let message = error.message().to_owned();
+            let report = error.port_report().cloned();
+            Err(match report {
+                Some(report) => SetupError::RejectedPortProposal { message, report },
+                None => SetupError::Invalid(message),
+            })
+        }
+        Ok(conflicts) if conflicts.is_empty() => Ok(original_env),
+        Ok(conflicts) => Err(rejected_proposal_error(conflicts)),
+    }
 }
 
 /// The legacy rejected-report error: guidance plus the machine report.
