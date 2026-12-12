@@ -47,6 +47,12 @@ jobs:
       - name: Build dispatcher
         shell: bash
         run: ./build-rust-dispatcher.sh
+      - name: Audit Rust dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo audit --file rust/dispatcher/Cargo.lock --deny yanked
       - name: Run Rust tests
         shell: bash
         run: cargo test --manifest-path rust/dispatcher/Cargo.toml --all-targets
