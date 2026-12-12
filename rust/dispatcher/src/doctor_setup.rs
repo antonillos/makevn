@@ -42,6 +42,11 @@ pub(crate) fn setting_for(answer_id: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// The answer-presence requirements apply_answers enforces, in the legacy
+/// wording the repository support status uses in the snapshot.
+pub(crate) const SUPPORTED: &str = "supported";
+pub(crate) const UNSUPPORTED: &str = "unsupported";
+
 /// Exported answer settings excluding the compose-ports-only key.
 fn answer_setting(answer_id: &str) -> Result<&'static str, SetupError> {
     setting_for(answer_id)
@@ -60,17 +65,32 @@ pub(crate) enum SetupError {
     /// Configuration or questions changed since the token was minted.
     Stale(String),
     Invalid(String),
+    /// A rejected ports proposal: legacy guidance plus the machine report
+    /// the CLI and MCP layers publish in Compose port result.
+    RejectedPortProposal {
+        message: String,
+        report: Value,
+    },
 }
 
 impl SetupError {
     pub(crate) fn message(&self) -> &str {
         match self {
             SetupError::Stale(message) | SetupError::Invalid(message) => message,
+            SetupError::RejectedPortProposal { message, .. } => message,
         }
     }
 
     pub(crate) fn is_stale(&self) -> bool {
         matches!(self, SetupError::Stale(_))
+    }
+
+    /// The rejected-proposal machine report, when this error is one.
+    pub(crate) fn port_report(&self) -> Option<&Value> {
+        match self {
+            SetupError::RejectedPortProposal { report, .. } => Some(report),
+            _ => None,
+        }
     }
 }
 
@@ -519,7 +539,7 @@ fn parse_ipv6_host(stripped: &str) -> Option<String> {
 
 /// Validate a proposed compose environment-file answer resolved against the
 /// worktree root.
-fn compose_env_file(repo: &Path, value: &str) -> Result<String, SetupError> {
+pub(crate) fn validated_env_file(repo: &Path, value: &str) -> Result<String, SetupError> {
     if value.chars().any(|char| matches!(char, '\0' | '\r' | '\n')) {
         return Err(SetupError::Invalid(
             "compose_env_file requires a single-line path or an empty string.".to_string(),
@@ -639,7 +659,7 @@ fn compose_env_file_update(
     let value = value
         .as_str()
         .ok_or_else(|| value_error(answer_id, "single-line string"))?;
-    let value = compose_env_file(repo, value)?;
+    let value = validated_env_file(repo, value)?;
     Ok((setting_for(answer_id).unwrap(), value))
 }
 
@@ -801,6 +821,12 @@ impl SetupSnapshot {
 #[derive(Debug)]
 pub(crate) enum ApplyOutcome {
     Saved,
+    /// The approved ports proposal and the envelope the legacy CLI and MCP
+    /// layers print: status, file, ports.
+    PortsSaved {
+        file: String,
+        ports: Value,
+    },
 }
 
 /// Validate the request token, then atomically apply the answers.
@@ -877,15 +903,104 @@ pub(crate) fn apply_compose_ports(
     ports: &Value,
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
-    let original_env = prepare_candidate(snapshot, proposal)?;
-    reject_conflicts(original_env.verified?)?;
+    let original_env = reject_conflicts(prepare_candidate(snapshot, proposal)?)?;
+    publish_env(snapshot, &original_env)?;
+    pin_default_selection(snapshot, &original_env)?;
+    Ok(ApplyOutcome::PortsSaved {
+        file: original_env.path.display().to_string(),
+        ports: Value::Object(proposal.clone()),
+    })
+}
+
+/// The single atomic environment-file write, with the legacy env-file
+/// race wording that differs from the config one.
+fn publish_env(
+    snapshot: &SetupSnapshot,
+    original_env: &VerifiedCandidate,
+) -> Result<(), SetupError> {
+    // The legacy save_ports runs inside the config lock and re-reads the
+    // config before the single atomic write: a concurrent edit rejects the
+    // whole proposal without touching the environment file.
+    reject_config_drift(snapshot)?;
     crate::doctor_config::publish_env_bytes(
         &original_env.path,
         original_env.content.as_bytes(),
         Some(&original_env.original),
     )
-    .map_err(into_setup_error)?;
-    Ok(ApplyOutcome::Saved)
+    .map_err(|error| {
+        if error.is_stale() {
+            SetupError::Invalid(String::from(
+                "The Compose environment file changed during validation. Submit the proposal again.",
+            ))
+        } else {
+            into_setup_error(error)
+        }
+    })
+}
+
+/// The verified candidate with conflicting proposals rejected up front:
+/// verification errors pass through with their machine report, and
+/// nonempty conflict lists reject with the legacy report.
+fn reject_conflicts(
+    original_env: VerifiedCandidate,
+) -> Result<VerifiedCandidate, SetupError> {
+    match &original_env.verified {
+        Err(error) => {
+            let message = error.message().to_owned();
+            let report = error.port_report().cloned();
+            Err(match report {
+                Some(report) => SetupError::RejectedPortProposal { message, report },
+                None => SetupError::Invalid(message),
+            })
+        }
+        Ok(conflicts) if conflicts.is_empty() => Ok(original_env),
+        Ok(conflicts) => Err(rejected_proposal_error(conflicts)),
+    }
+}
+
+/// The legacy rejected-report error: guidance plus the machine report.
+fn rejected_proposal_error(conflicts: &[crate::compose_docker::Conflict]) -> SetupError {
+    SetupError::RejectedPortProposal {
+        message: conflicts
+            .iter()
+            .map(|conflict| conflict.reason.clone())
+            .collect::<Vec<_>>()
+            .join("; "),
+        report: serde_json::json!({
+            "status": "rejected",
+            "conflicts": conflicts.iter().map(|c| c.report.clone()).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+/// The legacy save_selection: a first-time proposal pins the default
+/// `.env` selection in the config, and a failed pin rolls the env write
+/// back so both files stay consistent.
+fn pin_default_selection(
+    snapshot: &SetupSnapshot,
+    original_env: &VerifiedCandidate,
+) -> Result<(), SetupError> {
+    if !snapshot.compose_env_file.is_empty() {
+        return Ok(());
+    }
+    match crate::doctor_config::update_settings(
+        &snapshot.config_path,
+        &[("MAKEVN_COMPOSE_ENV_FILE", String::from(".env"))],
+        Some(snapshot.config.as_deref().unwrap_or_default()),
+    ) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            restore_env_bytes(original_env)?;
+            // The legacy pin branch reports the ports-context staleness.
+            Err(if error.is_stale() {
+                SetupError::Stale(String::from(
+                    "Configuration changed; run doctor and submit the proposal again.",
+                ))
+            } else {
+                into_setup_error(error)
+            })
+        }
+    }
 }
 
 /// The staged candidate: the rewritten environment text verified by the
@@ -894,6 +1009,8 @@ struct VerifiedCandidate {
     path: std::path::PathBuf,
     content: String,
     original: Vec<u8>,
+    /// Whether the target environment file existed before the proposal.
+    originally_absent: bool,
     verified: Result<Vec<crate::compose_docker::Conflict>, SetupError>,
 }
 
@@ -904,7 +1021,7 @@ fn prepare_candidate(
     proposal: &serde_json::Map<String, Value>,
 ) -> Result<VerifiedCandidate, SetupError> {
     let path = compose_env_file_path(snapshot)?;
-    let (original, content) = compose_ports_content(&path, proposal)?;
+    let (original, content, originally_absent) = compose_ports_content(&path, proposal)?;
     let stacks = crate::compose_docker::stack_files_for(
         &snapshot.boot_compose_file,
         &snapshot.e2e_compose_file,
@@ -922,6 +1039,7 @@ fn prepare_candidate(
         path,
         content,
         original,
+        originally_absent,
         verified,
     })
 }
@@ -929,7 +1047,8 @@ fn prepare_candidate(
 fn compose_ports_content(
     path: &Path,
     proposal: &serde_json::Map<String, Value>,
-) -> Result<(Vec<u8>, String), SetupError> {
+) -> Result<(Vec<u8>, String, bool), SetupError> {
+    let originally_absent = !path.exists();
     let original = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -941,7 +1060,7 @@ fn compose_ports_content(
         ))
     })?;
     let content = compose_ports_file_text(text, proposal)?;
-    Ok((original, content))
+    Ok((original, content, originally_absent))
 }
 
 /// Write the candidate scratch file beside the target environment file.
@@ -993,24 +1112,57 @@ fn validated_ports(
         .collect()
 }
 
-/// The legacy conflict failure: reasons joined like PortConflict.
-fn reject_conflicts(conflicts: Vec<crate::compose_docker::Conflict>) -> Result<(), SetupError> {
-    if conflicts.is_empty() {
+/// The legacy staleness gate before the env-file write: the config bytes
+/// must still match the snapshot's; otherwise the proposal is rejected with
+/// the stale-token wording and no file changes.
+fn reject_config_drift(snapshot: &SetupSnapshot) -> Result<(), SetupError> {
+    let current = std::fs::read(&snapshot.config_path).ok();
+    if current.as_deref() != snapshot.config.as_deref() {
+        return Err(SetupError::Stale(
+            "Doctor configuration or questions changed; ask the updated questions before applying answers."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// The legacy recovery for a failed selection pin: restore the exact
+/// original environment-file state, removing a first-time file entirely.
+fn restore_env_bytes(original_env: &VerifiedCandidate) -> Result<(), SetupError> {
+    if original_env.originally_absent {
+        // The legacy guard: only remove the file we wrote, leaving a file a
+        // concurrent writer has already replaced; failures propagate.
+        if std::fs::read(&original_env.path).is_ok_and(|current| current == original_env.content.as_bytes()) {
+            std::fs::remove_file(&original_env.path)
+                .map_err(|error| SetupError::Invalid(error.to_string()))?;
+        }
         return Ok(());
     }
-    let joined = conflicts
-        .iter()
-        .map(|conflict| conflict.reason.clone())
-        .collect::<Vec<_>>()
-        .join("; ");
-    Err(SetupError::Invalid(joined))
+    if std::fs::read(&original_env.path)
+        .is_ok_and(|current| current != original_env.content.as_bytes())
+    {
+        // The file already moved past the written content; nothing to undo.
+        return Ok(());
+    }
+    crate::doctor_config::publish_env_bytes(
+        &original_env.path,
+        &original_env.original,
+        Some(&original_env.content.as_bytes()),
+    )
+    .map_err(|error| {
+        if error.is_stale() {
+            SetupError::Invalid(String::from(
+                "The Compose environment file changed during validation. Submit the proposal again.",
+            ))
+        } else {
+            into_setup_error(error)
+        }
+    })
 }
 
 /// The environment file the proposal writes, mirroring the legacy guard
 /// chain: a configured selection or `.env`, never the config itself, and
 /// always a regular in-worktree file.
-/// The `MAKEVN_COMPOSE_ENV_FILE` assignment in the config snapshot, if any.
-
 fn compose_env_file_path(snapshot: &SetupSnapshot) -> Result<std::path::PathBuf, SetupError> {
     let relative = if snapshot.compose_env_file.is_empty() {
         String::from(".env")

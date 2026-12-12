@@ -18,39 +18,118 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     if command != "doctor" || marker != "--repo" {
         return Err("Invalid native doctor invocation".into());
     }
+    let setup_mode = crate::doctor_setup_cli::compose_mode(flags);
     let repo = PathBuf::from(repo);
     let compact = flags.iter().any(|arg| arg == "--compact")
         || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1");
+    if let Some(code) = disposition_exit_code(handle_setup_mode(&setup_mode, &repo)?) {
+        let _ = io::stdout().flush();
+        std::process::exit(code);
+    }
     let mut progress = DoctorProgress::new(repo.clone(), compact);
-    let result = (|| {
-        let snapshot =
-            crate::doctor_core::DoctorDiagnosis::collect_with_progress(&repo, !compact, |title| {
-                progress.start(title)
-            })?
-            .to_snapshot_json();
-        let base = snapshot["repository_analysis"]["maven_base_path"]
-            .as_str()
-            .map(std::path::Path::new)
-            .unwrap_or(&repo);
-        let impact = impact_line(&repo, base);
-        progress.start("Reporting repository analysis")?;
-        let mut stdout = io::stdout().lock();
-        let lines = render(&snapshot, compact, impact);
-        let first = usize::from(progress.directory.is_some());
-        for line in &lines[first..] {
-            let line = if progress.directory.is_some() {
-                line.strip_prefix("│ ")
-                    .or_else(|| line.strip_prefix(":: "))
-                    .unwrap_or(line)
-            } else {
-                line
-            };
-            writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    })();
+    let result = print_report(&repo, compact, &mut progress);
     progress.complete(i32::from(result.is_err()))?;
     result
+}
+
+/// The standard doctor reporting: full or compact diagnosis collection,
+/// impact refresh, and the snapshot rendering, minus the progress bookkeeping.
+fn print_report(
+    repo: &std::path::Path,
+    compact: bool,
+    progress: &mut DoctorProgress,
+) -> Result<(), String> {
+    let snapshot =
+        crate::doctor_core::DoctorDiagnosis::collect_with_progress(repo, !compact, |title| {
+            progress.start(title)
+        })?
+        .to_snapshot_json();
+    let base = snapshot["repository_analysis"]["maven_base_path"]
+        .as_str()
+        .map(std::path::Path::new)
+        .unwrap_or(repo);
+    let impact = impact_line(repo, base);
+    progress.start("Reporting repository analysis")?;
+    print_lines(&io::stdout(), &snapshot, compact, impact, progress)
+}
+
+/// The rendered lines, skipping the already-emitted first phase line.
+fn print_lines(
+    stdout: &io::Stdout,
+    snapshot: &Value,
+    compact: bool,
+    impact: Option<String>,
+    progress: &DoctorProgress,
+) -> Result<(), String> {
+    let mut stdout = stdout.lock();
+    let lines = render(snapshot, compact, impact);
+    let first = usize::from(progress.directory.is_some());
+    for line in &lines[first..] {
+        let line = if progress.directory.is_some() {
+            line.strip_prefix("│ ")
+                .or_else(|| line.strip_prefix(":: "))
+                .unwrap_or(line)
+        } else {
+            line
+        };
+        writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The flagged setup mode's terminal exit code, if any; the consumed and
+/// not-setup dispositions fall through to the standard reporting.
+pub(crate) fn disposition_exit_code(disposition: SetupDisposition) -> Option<i32> {
+    match disposition {
+        SetupDisposition::NotSetup | SetupDisposition::Consumed => None,
+        SetupDisposition::Exit(code) => Some(code),
+    }
+}
+
+/// Whether a flagged setup mode consumed the invocation, and the exit code
+/// it determined: option misuse exits like the legacy makevn_die (Error
+/// wording, 1), applied modes report 2 for any failure (doctor.sh maps the
+/// setup helper's 3 onto 2), and success falls through to the compact
+/// refreshed diagnosis.
+pub(crate) enum SetupDisposition {
+    NotSetup,
+    Consumed,
+    Exit(i32),
+}
+
+pub(crate) fn handle_setup_mode(
+    setup_mode: &Result<Option<crate::doctor_setup_cli::ComposeMode>, String>,
+    repo: &std::path::Path,
+) -> Result<SetupDisposition, String> {
+    let disposition = match setup_mode {
+        // Option misuse reaches makevn_die in the legacy flow: plain Error
+        // wording and exit 1, unlike the setup helper's wording.
+        Err(message) => {
+            eprintln!("Error: {message}");
+            SetupDisposition::Exit(1)
+        }
+        Ok(None) => SetupDisposition::NotSetup,
+        Ok(Some(mode)) => {
+            if crate::doctor_setup_cli::run(repo, mode) == 0 {
+                compact_report(repo)?;
+                SetupDisposition::Consumed
+            } else {
+                SetupDisposition::Exit(2)
+            }
+        }
+    };
+    Ok(disposition)
+}
+
+/// The refreshed compact diagnosis after a successful Compose setup change:
+/// the compact "makevn doctor" block through the final suggestions.
+pub(crate) fn compact_report(repo: &std::path::Path) -> Result<(), String> {
+    let snapshot = crate::doctor_core::DoctorDiagnosis::collect(repo)?.to_snapshot_json();
+    let mut stdout = io::stdout().lock();
+    for line in render(&snapshot, true, None) {
+        writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 struct DoctorProgress {
@@ -257,16 +336,24 @@ fn published_port_lines(snapshot: &Value) -> Vec<String> {
         let bindings: Vec<String> = ports
             .iter()
             .map(|entry| {
-                let host = entry["host"].as_str().unwrap_or("*");
+                let host = match entry["host"].as_str() {
+                    Some(host) if !host.is_empty() => host.to_owned(),
+                    _ => String::from("*"),
+                };
                 let host = if host.contains(':') {
                     format!("[{host}]")
                 } else {
-                    host.to_owned()
+                    host
                 };
+                let port = entry["port"]
+                    .as_u64()
+                    .map(|number| number.to_string())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| value(entry, "port").to_owned());
                 format!(
                     "{} {host}:{}/{}",
                     value(entry, "service"),
-                    value(entry, "port"),
+                    port,
                     value(entry, "protocol"),
                 )
             })
