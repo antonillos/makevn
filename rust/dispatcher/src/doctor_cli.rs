@@ -32,35 +32,54 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         SetupDisposition::Exit(code) => std::process::exit(code),
     }
     let mut progress = DoctorProgress::new(repo.clone(), compact);
-    let result = (|| {
-        let snapshot =
-            crate::doctor_core::DoctorDiagnosis::collect_with_progress(&repo, !compact, |title| {
-                progress.start(title)
-            })?
-            .to_snapshot_json();
-        let base = snapshot["repository_analysis"]["maven_base_path"]
-            .as_str()
-            .map(std::path::Path::new)
-            .unwrap_or(&repo);
-        let impact = impact_line(&repo, base);
-        progress.start("Reporting repository analysis")?;
-        let mut stdout = io::stdout().lock();
-        let lines = render(&snapshot, compact, impact);
-        let first = usize::from(progress.directory.is_some());
-        for line in &lines[first..] {
-            let line = if progress.directory.is_some() {
-                line.strip_prefix("│ ")
-                    .or_else(|| line.strip_prefix(":: "))
-                    .unwrap_or(line)
-            } else {
-                line
-            };
-            writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    })();
+    let result = print_report(&repo, compact, &mut progress);
     progress.complete(i32::from(result.is_err()))?;
     result
+}
+
+/// The standard doctor reporting: full or compact diagnosis collection,
+/// impact refresh, and the snapshot rendering, minus the progress bookkeeping.
+fn print_report(
+    repo: &std::path::Path,
+    compact: bool,
+    progress: &mut DoctorProgress,
+) -> Result<(), String> {
+    let snapshot =
+        crate::doctor_core::DoctorDiagnosis::collect_with_progress(repo, !compact, |title| {
+            progress.start(title)
+        })?
+        .to_snapshot_json();
+    let base = snapshot["repository_analysis"]["maven_base_path"]
+        .as_str()
+        .map(std::path::Path::new)
+        .unwrap_or(repo);
+    let impact = impact_line(repo, base);
+    progress.start("Reporting repository analysis")?;
+    print_lines(&io::stdout(), &snapshot, compact, impact, progress)
+}
+
+/// The rendered lines, skipping the already-emitted first phase line.
+fn print_lines(
+    stdout: &io::Stdout,
+    snapshot: &Value,
+    compact: bool,
+    impact: Option<String>,
+    progress: &DoctorProgress,
+) -> Result<(), String> {
+    let mut stdout = stdout.lock();
+    let lines = render(snapshot, compact, impact);
+    let first = usize::from(progress.directory.is_some());
+    for line in &lines[first..] {
+        let line = if progress.directory.is_some() {
+            line.strip_prefix("│ ")
+                .or_else(|| line.strip_prefix(":: "))
+                .unwrap_or(line)
+        } else {
+            line
+        };
+        writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// Whether a flagged setup mode consumed the invocation, and the exit code
