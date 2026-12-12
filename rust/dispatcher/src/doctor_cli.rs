@@ -292,16 +292,24 @@ fn published_port_lines(snapshot: &Value) -> Vec<String> {
         let bindings: Vec<String> = ports
             .iter()
             .map(|entry| {
-                let host = entry["host"].as_str().unwrap_or("*");
+                let host = match entry["host"].as_str() {
+                    Some(host) if !host.is_empty() => host.to_owned(),
+                    _ => String::from("*"),
+                };
                 let host = if host.contains(':') {
                     format!("[{host}]")
                 } else {
-                    host.to_owned()
+                    host
                 };
+                let port = entry["port"]
+                    .as_u64()
+                    .map(|number| number.to_string())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| value(entry, "port").to_owned());
                 format!(
                     "{} {host}:{}/{}",
                     value(entry, "service"),
-                    value(entry, "port"),
+                    port,
                     value(entry, "protocol"),
                 )
             })
