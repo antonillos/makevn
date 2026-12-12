@@ -42,6 +42,11 @@ pub(crate) fn setting_for(answer_id: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// The answer-presence requirements apply_answers enforces, in the legacy
+/// wording the repository support status uses in the snapshot.
+pub(crate) const SUPPORTED: &str = "supported";
+pub(crate) const UNSUPPORTED: &str = "unsupported";
+
 /// Exported answer settings excluding the compose-ports-only key.
 fn answer_setting(answer_id: &str) -> Result<&'static str, SetupError> {
     setting_for(answer_id)
@@ -60,17 +65,29 @@ pub(crate) enum SetupError {
     /// Configuration or questions changed since the token was minted.
     Stale(String),
     Invalid(String),
+    /// A rejected ports proposal: legacy guidance plus the machine report
+    /// the CLI and MCP layers publish in Compose port result.
+    RejectedPortProposal { message: String, report: Value },
 }
 
 impl SetupError {
     pub(crate) fn message(&self) -> &str {
         match self {
             SetupError::Stale(message) | SetupError::Invalid(message) => message,
+            SetupError::RejectedPortProposal { message, .. } => message,
         }
     }
 
     pub(crate) fn is_stale(&self) -> bool {
         matches!(self, SetupError::Stale(_))
+    }
+
+    /// The rejected-proposal machine report, when this error is one.
+    pub(crate) fn port_report(&self) -> Option<&Value> {
+        match self {
+            SetupError::RejectedPortProposal { report, .. } => Some(report),
+            _ => None,
+        }
     }
 }
 
@@ -519,7 +536,7 @@ fn parse_ipv6_host(stripped: &str) -> Option<String> {
 
 /// Validate a proposed compose environment-file answer resolved against the
 /// worktree root.
-fn compose_env_file(repo: &Path, value: &str) -> Result<String, SetupError> {
+pub(crate) fn validated_env_file(repo: &Path, value: &str) -> Result<String, SetupError> {
     if value.chars().any(|char| matches!(char, '\0' | '\r' | '\n')) {
         return Err(SetupError::Invalid(
             "compose_env_file requires a single-line path or an empty string.".to_string(),
@@ -639,7 +656,7 @@ fn compose_env_file_update(
     let value = value
         .as_str()
         .ok_or_else(|| value_error(answer_id, "single-line string"))?;
-    let value = compose_env_file(repo, value)?;
+    let value = validated_env_file(repo, value)?;
     Ok((setting_for(answer_id).unwrap(), value))
 }
 
@@ -801,6 +818,9 @@ impl SetupSnapshot {
 #[derive(Debug)]
 pub(crate) enum ApplyOutcome {
     Saved,
+    /// The approved ports proposal and the envelope the legacy CLI and MCP
+    /// layers print: status, file, ports.
+    PortsSaved { file: String, ports: Value },
 }
 
 /// Validate the request token, then atomically apply the answers.
@@ -878,14 +898,49 @@ pub(crate) fn apply_compose_ports(
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
     let original_env = prepare_candidate(snapshot, proposal)?;
-    reject_conflicts(original_env.verified?)?;
+    let conflicts = original_env.verified.as_ref().map_err(|error| match error {
+        SetupError::RejectedPortProposal { message, report } => SetupError::RejectedPortProposal {
+            message: message.clone(),
+            report: report.clone(),
+        },
+        other => SetupError::Invalid(other.message().to_owned()),
+    })?;
+    if !conflicts.is_empty() {
+        return Err(SetupError::RejectedPortProposal {
+            message: conflicts
+                .iter()
+                .map(|conflict| conflict.reason.clone())
+                .collect::<Vec<_>>()
+                .join("; "),
+            report: serde_json::json!({
+                "status": "rejected",
+                "conflicts": conflicts.iter().map(|c| c.report.clone()).collect::<Vec<_>>(),
+            }),
+        });
+    }
     crate::doctor_config::publish_env_bytes(
         &original_env.path,
         original_env.content.as_bytes(),
         Some(&original_env.original),
     )
     .map_err(into_setup_error)?;
-    Ok(ApplyOutcome::Saved)
+    // The legacy save_selection: a first-time proposal pins the default
+    // .env selection in the config, and a failed pin rolls the env write
+    // back so both files stay consistent.
+    if snapshot.compose_env_file.is_empty() {
+        if let Err(error) = crate::doctor_config::update_settings(
+            &snapshot.config_path,
+            &[("MAKEVN_COMPOSE_ENV_FILE", String::from(".env"))],
+            Some(snapshot.config.as_deref().unwrap_or_default()),
+        ) {
+            restore_env_bytes(&original_env)?;
+            return Err(into_setup_error(error));
+        }
+    }
+    Ok(ApplyOutcome::PortsSaved {
+        file: original_env.path.display().to_string(),
+        ports: Value::Object(proposal.clone()),
+    })
 }
 
 /// The staged candidate: the rewritten environment text verified by the
@@ -994,23 +1049,20 @@ fn validated_ports(
 }
 
 /// The legacy conflict failure: reasons joined like PortConflict.
-fn reject_conflicts(conflicts: Vec<crate::compose_docker::Conflict>) -> Result<(), SetupError> {
-    if conflicts.is_empty() {
-        return Ok(());
-    }
-    let joined = conflicts
-        .iter()
-        .map(|conflict| conflict.reason.clone())
-        .collect::<Vec<_>>()
-        .join("; ");
-    Err(SetupError::Invalid(joined))
+/// The legacy recovery for a failed selection pin: restore the exact
+/// original environment-file bytes under the same lock.
+fn restore_env_bytes(original_env: &VerifiedCandidate) -> Result<(), SetupError> {
+    crate::doctor_config::publish_env_bytes(
+        &original_env.path,
+        &original_env.original,
+        Some(&original_env.content.as_bytes()),
+    )
+    .map_err(into_setup_error)
 }
 
 /// The environment file the proposal writes, mirroring the legacy guard
 /// chain: a configured selection or `.env`, never the config itself, and
 /// always a regular in-worktree file.
-/// The `MAKEVN_COMPOSE_ENV_FILE` assignment in the config snapshot, if any.
-
 fn compose_env_file_path(snapshot: &SetupSnapshot) -> Result<std::path::PathBuf, SetupError> {
     let relative = if snapshot.compose_env_file.is_empty() {
         String::from(".env")

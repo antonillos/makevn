@@ -21,9 +21,10 @@ fn doctor_flags_require_values_and_reject_unknown_options() {
 }
 
 #[test]
-fn doctor_setup_flags_stay_on_the_legacy_path() {
-    for flag in ["--reset-config", "--compose-env-file", "--compose-ports"] {
-        assert!(defer_doctor_to_backend(&[flag.into()]));
+fn only_reset_config_still_reaches_the_legacy_backend() {
+    assert!(defer_doctor_to_backend(&["--reset-config".into()]));
+    for flag in ["--compose-env-file", "--compose-ports"] {
+        assert!(!defer_doctor_to_backend(&[OsString::from(flag)]));
     }
     assert!(!defer_doctor_to_backend(&["--compact".into()]));
 }

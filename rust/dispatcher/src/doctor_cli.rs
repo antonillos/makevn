@@ -18,9 +18,31 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     if command != "doctor" || marker != "--repo" {
         return Err("Invalid native doctor invocation".into());
     }
+    let setup_mode = crate::doctor_setup_cli::compose_mode(flags);
     let repo = PathBuf::from(repo);
     let compact = flags.iter().any(|arg| arg == "--compact")
         || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1");
+    match setup_mode {
+        Err(message) => {
+            // The legacy doctor_setup.py handler wording and exit code for
+            // option misuse and unparseable proposals: no file changes.
+            eprintln!("Doctor configuration unchanged: {message}");
+            std::process::exit(2);
+        }
+        Ok(Some(mode)) => {
+            // The legacy mode: validate and persist, then report the compact
+            // refreshed diagnosis so the caller sees the applied setting.
+            let exit_code = crate::doctor_setup_cli::run(&repo, &mode);
+            if exit_code == 0 {
+                compact_report(&repo)?;
+            }
+            if exit_code != 0 {
+                std::process::exit(exit_code);
+            }
+            return Ok(());
+        }
+        Ok(None) => {}
+    }
     let mut progress = DoctorProgress::new(repo.clone(), compact);
     let result = (|| {
         let snapshot =
@@ -51,6 +73,17 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     })();
     progress.complete(i32::from(result.is_err()))?;
     result
+}
+
+/// The refreshed compact diagnosis after a successful Compose setup change:
+/// the compact "makevn doctor" block through the final suggestions.
+fn compact_report(repo: &std::path::Path) -> Result<(), String> {
+    let snapshot = crate::doctor_core::DoctorDiagnosis::collect(repo)?.to_snapshot_json();
+    let mut stdout = io::stdout().lock();
+    for line in render(&snapshot, true, None) {
+        writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 struct DoctorProgress {

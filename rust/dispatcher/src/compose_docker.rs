@@ -20,6 +20,20 @@ pub(crate) struct PortRequest {
 #[derive(Debug)]
 pub(crate) struct Conflict {
     pub(crate) reason: String,
+    /// The machine report fields the legacy PortConflict carries; the
+    /// rejected-proposal JSON keeps the same attribution.
+    pub(crate) report: serde_json::Value,
+}
+
+impl Conflict {
+    fn host(reason: String, port: u16, protocol: &str, address: &str) -> Conflict {
+        Conflict {
+            reason,
+            report: serde_json::json!({
+                "source": "host", "port": port, "protocol": protocol, "host": address,
+            }),
+        }
+    }
 }
 
 /// The command the chain uses, mirroring compose_command: the standalone
@@ -349,6 +363,7 @@ fn collect_record_conflicts(
         .as_str()
         .unwrap_or_default()
         .trim_start_matches('/');
+    let labels = record["Config"]["Labels"].as_object();
     let bindings = match record["NetworkSettings"]["Ports"].as_object() {
         Some(bindings) => bindings,
         None => return,
@@ -357,7 +372,14 @@ fn collect_record_conflicts(
         let protocol = container_port.split('/').nth(1).unwrap_or("tcp");
         let endpoints = endpoints.as_array().map(Vec::as_slice).unwrap_or_default();
         for endpoint in endpoints {
-            collect_endpoint_conflicts(container, protocol, endpoint, requests, conflicts);
+            collect_endpoint_conflicts(
+                container,
+                protocol,
+                labels,
+                endpoint,
+                requests,
+                conflicts,
+            );
         }
     }
 }
@@ -366,6 +388,7 @@ fn collect_record_conflicts(
 fn collect_endpoint_conflicts(
     container: &str,
     protocol: &str,
+    labels: Option<&serde_json::Map<String, serde_json::Value>>,
     endpoint: &serde_json::Value,
     requests: &[PortRequest],
     conflicts: &mut Vec<Conflict>,
@@ -373,21 +396,74 @@ fn collect_endpoint_conflicts(
     let host_port = endpoint["HostPort"].as_str();
     let host_ip = endpoint["HostIp"].as_str().unwrap_or_default();
     for request in requests {
-        if protocol == request.protocol
-            && host_port == Some(&request.port.to_string())
-            && addresses_overlap(request.host.as_deref(), host_ip)
+        if protocol != request.protocol
+            || host_port != Some(&request.port.to_string())
+            || !addresses_overlap(request.host.as_deref(), host_ip)
         {
-            conflicts.push(Conflict {
-                reason: format!(
-                    "{} port {} is published by Docker container {} at {}:{}.",
-                    protocol.to_uppercase(),
-                    request.port,
-                    container,
-                    host_ip,
-                    host_port.unwrap_or_default(),
-                ),
-            });
+            continue;
         }
+        let label = |key: &str| {
+            labels
+                .and_then(|labels| labels.get(key))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let owner = label("com.docker.compose.service");
+        let project = label("com.docker.compose.project");
+        let working_dir = label("com.docker.compose.project.working_dir");
+        let worktree = owning_worktree(&working_dir);
+        let owner_context: Vec<&str> = [
+            owner.as_str(),
+            project.as_str(),
+            worktree.as_deref().unwrap_or(working_dir.as_str()),
+        ]
+        .into_iter()
+        .filter(|item| !item.is_empty())
+        .collect();
+        let suffix = if owner_context.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", owner_context.join(", "))
+        };
+        conflicts.push(Conflict {
+            reason: format!(
+                "{} port {} is published by Docker container {}{}. at {}:{}.",
+                protocol.to_uppercase(),
+                request.port,
+                container,
+                suffix,
+                host_ip,
+                host_port.unwrap_or_default(),
+            ),
+            report: serde_json::json!({
+                "service": request.service,
+                "port": request.port,
+                "protocol": protocol,
+                "requestedHost": request.host,
+                "boundHost": host_ip,
+                "container": container,
+                "project": project,
+                "workingDir": working_dir,
+                "source": "docker",
+                "ownerService": owner,
+                "worktree": worktree,
+            }),
+        });
+    }
+}
+
+/// The legacy owning_worktree: the first ancestor with a .git entry.
+fn owning_worktree(directory: &str) -> Option<String> {
+    if !directory.starts_with('/') {
+        return None;
+    }
+    let mut current = std::path::PathBuf::from(directory);
+    loop {
+        if current.join(".git").exists() {
+            return Some(current.to_string_lossy().into_owned());
+        }
+        current = current.parent()?.to_path_buf();
     }
 }
 
@@ -409,7 +485,7 @@ fn propose_binds(host: Option<&str>) -> Vec<String> {
 fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
     let address = bind.parse().ok()?;
     let endpoint = std::net::SocketAddr::new(address, request.port);
-    let bind_error = bind_port(endpoint, &request.protocol)?;
+    let bind_error = bind_without_reuse(endpoint, &request.protocol)?;
     if ignore_implicit_ipv6_error(bind, request.host.as_deref(), bind_error.raw_os_error()) {
         return None;
     }
@@ -418,22 +494,120 @@ fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
         std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
         other => format!("system error {other:?}"),
     };
-    Some(Conflict {
-        reason: format!(
+    Some(Conflict::host(
+        format!(
             "{} port {} is unavailable on {}: {}.",
             request.protocol.to_uppercase(),
             request.port,
             bind,
             detail,
         ),
-    })
+        request.port,
+        &request.protocol,
+        bind,
+    ))
 }
 
-fn bind_port(endpoint: std::net::SocketAddr, protocol: &str) -> Option<std::io::Error> {
-    if protocol == "tcp" {
-        std::net::TcpListener::bind(endpoint).err()
+/// Bind a probe socket without SO_REUSEADDR, mirroring the legacy Python
+/// `socket.bind`: std's listener enables SO_REUSEADDR, which silently
+/// accepts wildcard binds over listeners that hold a specific address and
+/// would conflict for Compose.
+fn bind_without_reuse(endpoint: std::net::SocketAddr, protocol: &str) -> Option<std::io::Error> {
+    let domain = match endpoint {
+        std::net::SocketAddr::V4(_) => libc::AF_INET,
+        std::net::SocketAddr::V6(_) => libc::AF_INET6,
+    };
+    let kind = if protocol == "tcp" {
+        libc::SOCK_STREAM
     } else {
-        std::net::UdpSocket::bind(endpoint).err()
+        libc::SOCK_DGRAM
+    };
+    unsafe {
+        let fd = libc::socket(domain, kind, 0);
+        if fd < 0 {
+            return Some(std::io::Error::last_os_error());
+        }
+        let address = socket_address(endpoint);
+        let bound = libc::bind(
+            fd,
+            (&raw const address).cast::<libc::sockaddr>(),
+            socket_length(endpoint),
+        );
+        let error = if bound < 0 {
+            Some(std::io::Error::last_os_error())
+        } else {
+            None
+        };
+        libc::close(fd);
+        error
+    }
+}
+
+/// The sockaddr storage `libc::bind` consumes for one endpoint.
+fn socket_address(endpoint: std::net::SocketAddr) -> libc::sockaddr_storage {
+    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    match endpoint {
+        std::net::SocketAddr::V4(address) => {
+            let sin = libc::sockaddr_in {
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd",
+                    target_os = "dragonfly"
+                ))]
+                sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: address.port().to_be(),
+                sin_addr: libc::in_addr {
+                    s_addr: u32::from_ne_bytes(address.ip().octets()),
+                },
+                sin_zero: [0; 8],
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    &sin,
+                    (&raw mut storage).cast::<libc::sockaddr_in>(),
+                    1,
+                );
+            }
+        }
+        std::net::SocketAddr::V6(address) => {
+            let sin6 = libc::sockaddr_in6 {
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd",
+                    target_os = "dragonfly"
+                ))]
+                sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
+                sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                sin6_port: address.port().to_be(),
+                sin6_flowinfo: address.flowinfo(),
+                sin6_addr: libc::in6_addr {
+                    s6_addr: address.ip().octets(),
+                },
+                sin6_scope_id: address.scope_id(),
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    &sin6,
+                    (&raw mut storage).cast::<libc::sockaddr_in6>(),
+                    1,
+                );
+            }
+        }
+    }
+    storage
+}
+
+fn socket_length(endpoint: std::net::SocketAddr) -> libc::socklen_t {
+    match endpoint {
+        std::net::SocketAddr::V4(_) => std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        std::net::SocketAddr::V6(_) => std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
     }
 }
 
