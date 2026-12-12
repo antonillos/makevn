@@ -904,6 +904,12 @@ pub(crate) fn apply_compose_ports(
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
     let original_env = reject_conflicts(prepare_candidate(snapshot, proposal)?)?;
+    // The whole transaction runs under the config lock, like the legacy
+    // apply_compose_ports config_lock block: the drift check, the env
+    // write, the first-time pin, and any recovery see a stable config,
+    // so a concurrent edit cannot slip between check and write.
+    let _lock = crate::doctor_config::hold_exclusive_lock(&snapshot.config_path)
+        .map_err(|message| SetupError::Invalid(message))?;
     publish_env(snapshot, &original_env)?;
     pin_default_selection(snapshot, &original_env)?;
     Ok(ApplyOutcome::PortsSaved {
@@ -918,14 +924,15 @@ fn publish_env(
     snapshot: &SetupSnapshot,
     original_env: &VerifiedCandidate,
 ) -> Result<(), SetupError> {
-    // The legacy save_ports runs inside the config lock and re-reads the
-    // config before the single atomic write: a concurrent edit rejects the
-    // whole proposal without touching the environment file.
+    // Called with the config lock held, like the legacy save_ports inside
+    // config_lock: the config re-read cannot race a concurrent editor, and
+    // the env file is written under its own file lock with the expectation
+    // observed before the config could change.
     reject_config_drift(snapshot)?;
-    crate::doctor_config::publish_env_bytes(
+    crate::doctor_config::publish_env_bytes_locked(
         &original_env.path,
         original_env.content.as_bytes(),
-        Some(&original_env.original),
+        &original_env.original,
     )
     .map_err(|error| {
         if error.is_stale() {
@@ -941,9 +948,7 @@ fn publish_env(
 /// The verified candidate with conflicting proposals rejected up front:
 /// verification errors pass through with their machine report, and
 /// nonempty conflict lists reject with the legacy report.
-fn reject_conflicts(
-    original_env: VerifiedCandidate,
-) -> Result<VerifiedCandidate, SetupError> {
+fn reject_conflicts(original_env: VerifiedCandidate) -> Result<VerifiedCandidate, SetupError> {
     match &original_env.verified {
         Err(error) => {
             let message = error.message().to_owned();
@@ -983,10 +988,10 @@ fn pin_default_selection(
     if !snapshot.compose_env_file.is_empty() {
         return Ok(());
     }
-    match crate::doctor_config::update_settings(
+    match crate::doctor_config::update_settings_locked(
         &snapshot.config_path,
         &[("MAKEVN_COMPOSE_ENV_FILE", String::from(".env"))],
-        Some(snapshot.config.as_deref().unwrap_or_default()),
+        snapshot.config.as_deref().unwrap_or_default(),
     ) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -1132,7 +1137,9 @@ fn restore_env_bytes(original_env: &VerifiedCandidate) -> Result<(), SetupError>
     if original_env.originally_absent {
         // The legacy guard: only remove the file we wrote, leaving a file a
         // concurrent writer has already replaced; failures propagate.
-        if std::fs::read(&original_env.path).is_ok_and(|current| current == original_env.content.as_bytes()) {
+        if std::fs::read(&original_env.path)
+            .is_ok_and(|current| current == original_env.content.as_bytes())
+        {
             std::fs::remove_file(&original_env.path)
                 .map_err(|error| SetupError::Invalid(error.to_string()))?;
         }
@@ -1144,10 +1151,10 @@ fn restore_env_bytes(original_env: &VerifiedCandidate) -> Result<(), SetupError>
         // The file already moved past the written content; nothing to undo.
         return Ok(());
     }
-    crate::doctor_config::publish_env_bytes(
+    crate::doctor_config::publish_env_bytes_locked(
         &original_env.path,
         &original_env.original,
-        Some(&original_env.content.as_bytes()),
+        &original_env.content.as_bytes(),
     )
     .map_err(|error| {
         if error.is_stale() {

@@ -434,6 +434,26 @@ pub(crate) fn publish_env_bytes(
     let _lock = hold_exclusive_lock(path).map_err(ConfigError::Invalid)?;
     let original = current_bytes(path);
     verify_expectation(&original, expect)?;
+    write_env_checked(path, content, &original)
+}
+
+/// Variant of [`publish_env_bytes`] for callers already holding the lock
+/// that serializes this file's writers, like the legacy save_ports running
+/// inside config_lock. The caller observed expect under that lock; the
+/// same expectation and rename checkpoints apply.
+pub(crate) fn publish_env_bytes_locked(
+    path: &Path,
+    content: &[u8],
+    expect: &[u8],
+) -> Result<(), ConfigError> {
+    let original = current_bytes(path);
+    verify_expectation(&original, Some(expect))?;
+    write_env_checked(path, content, &original)
+}
+
+/// Stage the replacement, re-read the file, and rename only when the
+/// content still matches the expectation observed at entry.
+fn write_env_checked(path: &Path, content: &[u8], original: &[u8]) -> Result<(), ConfigError> {
     let mode = current_mode(path);
     let mut staged = staged_file(path)?;
     write_staged(&mut staged, content, mode).map_err(ConfigError::Invalid)?;
@@ -481,6 +501,28 @@ pub(crate) fn update_settings(
     let _lock = hold_exclusive_lock(path).map_err(ConfigError::Invalid)?;
     let original = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
     if expect.is_some_and(|expected| original != expected) {
+        return Err(ConfigError::Stale);
+    }
+    let text = std::str::from_utf8(&original)
+        .map_err(|error| ConfigError::Invalid(format!("config is not valid UTF-8: {error}")))?;
+    parse_state_text(text, &path.display().to_string())?;
+    let content = compose_update(text, updates);
+    let mode = fs::metadata(path)
+        .map(|metadata| metadata.permissions().mode())
+        .map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    publish_config(path, &original, content.as_bytes(), mode)
+}
+
+/// Variant of [`update_settings`] for callers already holding this file's
+/// lock, like the legacy selection pin running inside config_lock. The
+/// expectation must have been observed under that same lock.
+pub(crate) fn update_settings_locked(
+    path: &Path,
+    updates: &[(&str, String)],
+    expect: &[u8],
+) -> Result<(), ConfigError> {
+    let original = fs::read(path).map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    if original != expect {
         return Err(ConfigError::Stale);
     }
     let text = std::str::from_utf8(&original)
