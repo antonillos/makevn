@@ -159,3 +159,16 @@ fn handle_setup_mode_covers_the_dispositions() {
         "{applied:?}"
     );
 }
+#[test]
+fn disposition_exit_code_maps_the_terminal_codes() {
+    assert!(crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::NotSetup).is_none());
+    assert!(crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::Consumed).is_none());
+    assert_eq!(
+        crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::Exit(1)),
+        Some(1),
+    );
+    assert_eq!(
+        crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::Exit(2)),
+        Some(2),
+    );
+}

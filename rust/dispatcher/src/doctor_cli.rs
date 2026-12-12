@@ -22,14 +22,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     let repo = PathBuf::from(repo);
     let compact = flags.iter().any(|arg| arg == "--compact")
         || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1");
-    match handle_setup_mode(&setup_mode, &repo)? {
-        SetupDisposition::NotSetup => {}
-        SetupDisposition::Consumed => return Ok(()),
-        SetupDisposition::Exit(1) => {
-            let _ = io::stdout().flush();
-            std::process::exit(1);
-        }
-        SetupDisposition::Exit(code) => std::process::exit(code),
+    if let Some(code) = disposition_exit_code(handle_setup_mode(&setup_mode, &repo)?) {
+        let _ = io::stdout().flush();
+        std::process::exit(code);
     }
     let mut progress = DoctorProgress::new(repo.clone(), compact);
     let result = print_report(&repo, compact, &mut progress);
@@ -80,6 +75,15 @@ fn print_lines(
         writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// The flagged setup mode's terminal exit code, if any; the consumed and
+/// not-setup dispositions fall through to the standard reporting.
+pub(crate) fn disposition_exit_code(disposition: SetupDisposition) -> Option<i32> {
+    match disposition {
+        SetupDisposition::NotSetup | SetupDisposition::Consumed => None,
+        SetupDisposition::Exit(code) => Some(code),
+    }
 }
 
 /// Whether a flagged setup mode consumed the invocation, and the exit code
