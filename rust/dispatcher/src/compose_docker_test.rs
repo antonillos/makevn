@@ -263,7 +263,7 @@ fn host_conflicts_detect_an_occupied_port() {
         protocol: String::from("tcp"),
         host: Some(String::from("127.0.0.1")),
     };
-    let conflicts = host_conflicts(&request);
+    let conflicts = host_conflicts(Path::new("/"), &request);
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
     assert!(conflicts[0].reason.contains("unavailable"), "{conflicts:?}");
     drop(listener);
@@ -274,7 +274,7 @@ fn host_conflicts_detect_an_occupied_port() {
         protocol: String::from("tcp"),
         host: Some(String::from("127.0.0.1")),
     };
-    assert!(host_conflicts(&free).is_empty());
+    assert!(host_conflicts(Path::new("/"), &free).is_empty());
 }
 
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {

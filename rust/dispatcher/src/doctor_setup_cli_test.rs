@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
@@ -10,14 +9,12 @@ fn compose_mode_extracts_a_single_flag_with_value() {
     let mode = compose_mode(&args(&["--compose-env-file", "custom env"])).expect("env file mode");
     assert!(matches!(mode, Some(ComposeMode::EnvFile(value)) if value == "custom env"));
 
-    let mode =
-        compose_mode(&args(&["--compose-ports", r#"{"BOOT_PORT": 36511}"#])).expect("ports mode");
-    match mode {
-        Some(ComposeMode::Ports(ports)) => {
-            assert_eq!(ports.get("BOOT_PORT"), Some(&json!(36511)));
-        }
-        other => panic!("ports mode expected: {other:?}"),
-    }
+    let raw = r#"{"BOOT_PORT": 36511}"#;
+    let mode = compose_mode(&args(&["--compose-ports", raw])).expect("ports mode");
+    assert!(
+        matches!(&mode, Some(ComposeMode::Ports(stored)) if stored == raw),
+        "{mode:?}"
+    );
 }
 
 #[test]
@@ -48,7 +45,22 @@ fn compose_mode_flags_stay_compatible_with_the_legacy_rules() {
 }
 
 #[test]
-fn compose_ports_reject_malformed_json_before_any_write() {
-    assert!(compose_mode(&args(&["--compose-ports", "not-json"])).is_err());
-    assert!(compose_mode(&args(&["--compose-ports", "[1,2]"])).is_err());
+fn compose_ports_keeps_legacy_value_rules() {
+    // Malformed and non-object proposals stay accepted by the parser and
+    // rejected inside the setup flow with the setup wording.
+    let mode = compose_mode(&args(&["--compose-ports", "not-json"])).expect("raw ports");
+    assert!(matches!(mode, Some(ComposeMode::Ports(raw)) if raw == "not-json"));
+
+    // The empty env-file value clears the selection, the legacy smoke path.
+    let mode = compose_mode(&args(&["--compose-env-file", ""])).expect("empty env file");
+    assert!(matches!(mode, Some(ComposeMode::EnvFile(value)) if value.is_empty()));
+}
+
+#[test]
+fn parse_ports_reports_the_legacy_json_guidance() {
+    assert!(parse_ports("not-json").is_err());
+    assert!(parse_ports("[1,2]").is_err());
+    // An empty object parses; the nonempty requirement is enforced later,
+    // inside the shared setup core, like the legacy flow.
+    assert!(parse_ports("{}").is_ok());
 }

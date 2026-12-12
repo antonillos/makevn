@@ -16,6 +16,13 @@ pub(crate) struct PortRequest {
     pub(crate) host: Option<String>,
 }
 
+impl PortRequest {
+    /// The legacy guard: only tcp and udp host checks are verifiable.
+    fn verify_protocol(&self) -> bool {
+        self.protocol == "tcp" || self.protocol == "udp"
+    }
+}
+
 /// A conflict verdict the legacy report renders.
 #[derive(Debug)]
 pub(crate) struct Conflict {
@@ -336,7 +343,10 @@ pub(crate) fn addresses_overlap(requested: Option<&str>, bound: &str) -> bool {
         requested.parse::<std::net::IpAddr>(),
         bound.parse::<std::net::IpAddr>(),
     ) {
-        return requested == bound || requested.is_unspecified() || bound.is_unspecified();
+        // Legacy addresses_overlap: only same-family wildcards overlap.
+        let same_family = requested.is_ipv4() == bound.is_ipv4();
+        return same_family
+            && (requested == bound || requested.is_unspecified() || bound.is_unspecified());
     }
     requested == bound
 }
@@ -372,14 +382,7 @@ fn collect_record_conflicts(
         let protocol = container_port.split('/').nth(1).unwrap_or("tcp");
         let endpoints = endpoints.as_array().map(Vec::as_slice).unwrap_or_default();
         for endpoint in endpoints {
-            collect_endpoint_conflicts(
-                container,
-                protocol,
-                labels,
-                endpoint,
-                requests,
-                conflicts,
-            );
+            collect_endpoint_conflicts(container, protocol, labels, endpoint, requests, conflicts);
         }
     }
 }
@@ -468,10 +471,26 @@ fn owning_worktree(directory: &str) -> Option<String> {
 }
 
 /// Conflicts for one proposed binding measured through host probes.
-pub(crate) fn host_conflicts(request: &PortRequest) -> Vec<Conflict> {
+pub(crate) fn host_conflicts(repo: &std::path::Path, request: &PortRequest) -> Vec<Conflict> {
+    if !request.verify_protocol() {
+        return vec![Conflict::host(
+            format!(
+                "Cannot verify {} host port {}.",
+                request.protocol.to_uppercase(),
+                request.port,
+            ),
+            request.port,
+            &request.protocol,
+            "",
+        )];
+    }
     propose_binds(request.host.as_deref())
         .iter()
         .filter_map(|bind| probe(bind, request))
+        .map(|mut conflict| {
+            conflict.attach_owner_processes(repo);
+            conflict
+        })
         .collect()
 }
 
@@ -506,6 +525,69 @@ fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
         &request.protocol,
         bind,
     ))
+}
+
+impl Conflict {
+    /// The legacy diagnostic suffix: which processes hold the port, from
+    /// lsof; failures keep the plain reason, matching the Python helper.
+    fn attach_owner_processes(&mut self, repo: &std::path::Path) {
+        let Some(report) = self.report.as_object_mut() else {
+            return;
+        };
+        let port = report.get("port").and_then(Value::as_u64).unwrap_or(0);
+        let protocol = report
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let owners = owner_processes(repo, port, &protocol);
+        report.insert(String::from("processes"), serde_json::json!(owners));
+        if owners.is_empty() {
+            return;
+        }
+        let suffix = owners
+            .iter()
+            .map(|owner| format!("{} (PID {})", owner["command"], owner["pid"]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.reason
+            .push_str(&format!(" Host processes on that port: {suffix}."));
+    }
+}
+
+/// The legacy listening_processes: lsof p/c record pairs by port.
+fn owner_processes(repo: &std::path::Path, port: u64, protocol: &str) -> Vec<serde_json::Value> {
+    let mut owned: Vec<String> = vec![
+        String::from("lsof"),
+        String::from("-nP"),
+        format!("-i{}:{port}", protocol.to_uppercase()),
+        String::from("-Fpc"),
+    ];
+    if protocol == "tcp" {
+        owned.push(String::from("-sTCP:LISTEN"));
+    }
+    let argv: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let Some(result) = query(repo, &argv) else {
+        return Vec::new();
+    };
+    if !result.status.success() {
+        return Vec::new();
+    }
+    let mut owners = Vec::new();
+    let mut pid: Option<u64> = None;
+    for line in String::from_utf8_lossy(&result.stdout).lines() {
+        if let Some(number) = line
+            .strip_prefix('p')
+            .filter(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
+        {
+            pid = number.parse().ok();
+        } else if let Some(command) = line.strip_prefix('c') {
+            if let Some(pid) = pid.take() {
+                owners.push(serde_json::json!({"pid": pid, "command": command}));
+            }
+        }
+    }
+    owners
 }
 
 /// Bind a probe socket without SO_REUSEADDR, mirroring the legacy Python
@@ -849,7 +931,7 @@ pub(crate) fn verify_chain(
     let resolved = resolve_stacks(repo, &command, stacks, candidate_env)?;
     let published = effective_ports(&resolved, proposal)?;
     let records = running_records(repo)?;
-    let conflicts = conflict_report(&published, &records)?;
+    let conflicts = conflict_report(repo, &published, &records)?;
     finalize_chain(
         repo,
         &command,
@@ -898,6 +980,7 @@ fn finalize_chain(
 
 /// The running-container and host-listener conflicts the legacy reports.
 fn conflict_report(
+    repo: &Path,
     published: &[PortRequest],
     records: &[serde_json::Value],
 ) -> Result<Vec<Conflict>, String> {
@@ -909,7 +992,7 @@ fn conflict_report(
         if records.iter().any(|record| covers_binding(record, request)) {
             continue;
         }
-        conflicts.extend(host_conflicts(request));
+        conflicts.extend(host_conflicts(repo, request));
     }
     Ok(conflicts)
 }

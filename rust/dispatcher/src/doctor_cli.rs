@@ -24,20 +24,22 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1");
     match setup_mode {
         Err(message) => {
-            // The legacy doctor_setup.py handler wording and exit code for
-            // option misuse and unparseable proposals: no file changes.
-            eprintln!("Doctor configuration unchanged: {message}");
-            std::process::exit(2);
+            // Option misuse reaches makevn_die in the legacy flow: plain
+            // Error wording and exit 1, unlike the setup helper's wording.
+            eprintln!("Error: {message}");
+            std::process::exit(1);
         }
         Ok(Some(mode)) => {
             // The legacy mode: validate and persist, then report the compact
             // refreshed diagnosis so the caller sees the applied setting.
+            // doctor.sh maps the setup helper's internal stale code 3 onto
+            // the public doctor exit 2.
             let exit_code = crate::doctor_setup_cli::run(&repo, &mode);
             if exit_code == 0 {
                 compact_report(&repo)?;
             }
             if exit_code != 0 {
-                std::process::exit(exit_code);
+                std::process::exit(2);
             }
             return Ok(());
         }

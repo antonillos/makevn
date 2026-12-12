@@ -287,6 +287,7 @@ fn owns_request(record: &Value, request: &PortRequest, project: &str, compose: &
 }
 
 fn available(
+    repo: &Path,
     port: u16,
     requests: &[PortRequest],
     running: &[Value],
@@ -304,7 +305,7 @@ fn available(
         if !published_conflicts(std::slice::from_ref(&request), other).is_empty() {
             return false;
         }
-        port_is_bound(&owned, &request) || host_conflicts(&request).is_empty()
+        port_is_bound(&owned, &request) || host_conflicts(repo, &request).is_empty()
     })
 }
 
@@ -326,6 +327,7 @@ fn port_is_bound(records: &[&Value], request: &PortRequest) -> bool {
 }
 
 fn select_port(
+    repo: &Path,
     previous: Option<&String>,
     requests: &[PortRequest],
     excluded: &BTreeSet<u16>,
@@ -335,7 +337,7 @@ fn select_port(
 ) -> Result<u16, String> {
     if let Some(port) = previous
         .and_then(|value| value.parse().ok())
-        .filter(|port| available(*port, requests, running, project, compose))
+        .filter(|port| available(repo, *port, requests, running, project, compose))
     {
         return Ok(port);
     }
@@ -344,7 +346,7 @@ fn select_port(
             .and_then(|probe| probe.local_addr())
             .map_err(|error| format!("Could not request an isolated port: {error}"))?
             .port();
-        if !excluded.contains(&port) && available(port, requests, running, project, compose) {
+        if !excluded.contains(&port) && available(repo, port, requests, running, project, compose) {
             return Ok(port);
         }
     }
@@ -407,7 +409,9 @@ fn plan_assignments(
     let (mut published, excluded) = discover(repo, command, names, previous)?;
     add_application_port(&mut published, settings);
     let running = compose_docker::running_records(repo)?;
-    let ports = allocate_ports(&published, excluded, previous, &running, project, compose)?;
+    let ports = allocate_ports(
+        repo, &published, excluded, previous, &running, project, compose,
+    )?;
     Ok((published, ports))
 }
 
@@ -494,6 +498,7 @@ fn add_application_port(published: &mut BTreeMap<String, Vec<PortRequest>>, sett
 }
 
 fn allocate_ports(
+    repo: &Path,
     published: &BTreeMap<String, Vec<PortRequest>>,
     mut fixed_or_allocated: BTreeSet<u16>,
     previous: &Settings,
@@ -514,7 +519,9 @@ fn allocate_ports(
                 .parse::<u16>()
                 .is_ok_and(|port| !fixed_or_allocated.contains(&port))
         });
-        let port = select_port(reusable, requests, &excluded, running, project, compose)?;
+        let port = select_port(
+            repo, reusable, requests, &excluded, running, project, compose,
+        )?;
         fixed_or_allocated.insert(port);
         excluded.insert(port);
         ports.insert(name.clone(), port.to_string());

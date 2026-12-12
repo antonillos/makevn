@@ -3,10 +3,9 @@
 //!
 //! Both flags validate through the shared setup core and leave every file
 //! byte-for-byte unchanged on any rejected or conflicting input. Errors
-//! print to stderr as `Doctor configuration unchanged: <reason>` with the
-//! legacy exit codes: 0 on success, 2 on invalid input or rejected
-//! proposals, and 3 when concurrent configuration changes invalidated the
-//! setup token.
+//! print to stderr as `Doctor configuration unchanged: <reason>` and the
+//! public doctor command exits 2, the code doctor.sh reports for both
+//! invalid input and the setup helper's internal stale-token result.
 
 use crate::doctor_core::DoctorDiagnosis;
 use crate::doctor_setup::{self, SetupError, SetupSnapshot};
@@ -18,8 +17,9 @@ use std::ffi::OsString;
 pub(crate) enum ComposeMode {
     /// The selected shared environment file, empty to restore discovery.
     EnvFile(String),
-    /// The proposed environment-variable-to-host-port mapping.
-    Ports(Map<String, Value>),
+    /// The raw ports proposal; parsed inside the setup flow so malformed
+    /// JSON reports the setup wording, like the legacy json.loads site.
+    Ports(String),
 }
 
 /// Parse the trailing doctor flags into one Compose setup mode.
@@ -40,7 +40,7 @@ pub(crate) fn compose_mode(args: &[OsString]) -> Result<Option<ComposeMode>, Str
             mode = Some(if flag == "--compose-env-file" {
                 ComposeMode::EnvFile(text)
             } else {
-                ComposeMode::Ports(parse_ports(&text)?)
+                ComposeMode::Ports(text)
             });
             continue;
         }
@@ -63,11 +63,9 @@ pub(crate) fn compose_mode(args: &[OsString]) -> Result<Option<ComposeMode>, Str
     Ok(mode)
 }
 
+/// Parse the ports proposal with the legacy json.loads failure text.
 fn parse_ports(value: &str) -> Result<Map<String, Value>, String> {
-    // The guidance prefix is added once by the caller; the message here
-    // stays the bare reason, like the legacy diagnostic.
-    let parsed: Value =
-        serde_json::from_str(value).map_err(|error| error.to_string())?;
+    let parsed: Value = serde_json::from_str(value).map_err(|error| error.to_string())?;
     parsed.as_object().cloned().ok_or_else(|| {
         String::from(
             "compose_ports requires a nonempty object mapping environment names to host ports.",
@@ -135,11 +133,9 @@ fn mode_answers(mode: &ComposeMode) -> Result<Map<String, Value>, SetupError> {
                 Value::String(value.clone()),
             );
         }
-        ComposeMode::Ports(ports) => {
-            answers.insert(
-                String::from("compose_ports"),
-                Value::Object(ports.clone()),
-            );
+        ComposeMode::Ports(raw) => {
+            let parsed = parse_ports(raw).map_err(SetupError::Invalid)?;
+            answers.insert(String::from("compose_ports"), Value::Object(parsed));
         }
     }
     Ok(answers)
