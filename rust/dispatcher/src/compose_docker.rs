@@ -35,10 +35,11 @@ pub(crate) struct Conflict {
 impl Conflict {
     fn host(reason: String, port: u16, protocol: &str, address: &str) -> Conflict {
         Conflict {
-            reason,
             report: serde_json::json!({
                 "source": "host", "port": port, "protocol": protocol, "host": address,
+                "reason": reason,
             }),
+            reason,
         }
     }
 }
@@ -453,6 +454,13 @@ fn collect_endpoint_conflicts(
                 "worktree": worktree,
             }),
         });
+        // Mirror the legacy per-conflict reason key after computing it.
+        if let Some(entry) = conflicts.last_mut() {
+            if let Some(report) = entry.report.as_object_mut() {
+                let reason = entry.reason.clone();
+                report.insert(String::from("reason"), serde_json::json!(reason));
+            }
+        }
     }
 }
 
@@ -471,19 +479,20 @@ fn owning_worktree(directory: &str) -> Option<String> {
 }
 
 /// Conflicts for one proposed binding measured through host probes.
-pub(crate) fn host_conflicts(repo: &std::path::Path, request: &PortRequest) -> Vec<Conflict> {
-    if !request.verify_protocol() {
-        return vec![Conflict::host(
-            format!(
-                "Cannot verify {} host port {}.",
-                request.protocol.to_uppercase(),
-                request.port,
-            ),
-            request.port,
-            &request.protocol,
-            "",
-        )];
+/// The legacy protocol guard: an unverifiable proposal fails the whole
+/// validation with the Python ValueError wording, before any probing.
+pub(crate) fn verify_host_protocol(request: &PortRequest) -> Result<(), String> {
+    if request.verify_protocol() {
+        return Ok(());
     }
+    Err(format!(
+        "Cannot verify {} host port {}.",
+        request.protocol.to_uppercase(),
+        request.port,
+    ))
+}
+
+pub(crate) fn host_conflicts(repo: &std::path::Path, request: &PortRequest) -> Vec<Conflict> {
     propose_binds(request.host.as_deref())
         .iter()
         .filter_map(|bind| probe(bind, request))
@@ -992,6 +1001,7 @@ fn conflict_report(
         if records.iter().any(|record| covers_binding(record, request)) {
             continue;
         }
+        verify_host_protocol(request)?;
         conflicts.extend(host_conflicts(repo, request));
     }
     Ok(conflicts)

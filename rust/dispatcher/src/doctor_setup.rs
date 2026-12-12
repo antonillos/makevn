@@ -953,7 +953,14 @@ pub(crate) fn apply_compose_ports(
             Some(snapshot.config.as_deref().unwrap_or_default()),
         ) {
             restore_env_bytes(&original_env)?;
-            return Err(into_setup_error(error));
+            // The legacy pin branch reports the ports-context staleness.
+            return Err(if error.is_stale() {
+                SetupError::Stale(String::from(
+                    "Configuration changed; run doctor and submit the proposal again.",
+                ))
+            } else {
+                into_setup_error(error)
+            });
         }
     }
     Ok(ApplyOutcome::PortsSaved {
@@ -1071,7 +1078,6 @@ fn validated_ports(
         .collect()
 }
 
-/// The legacy conflict failure: reasons joined like PortConflict.
 /// The legacy staleness gate before the env-file write: the config bytes
 /// must still match the snapshot's; otherwise the proposal is rejected with
 /// the stale-token wording and no file changes.
@@ -1090,7 +1096,12 @@ fn reject_config_drift(snapshot: &SetupSnapshot) -> Result<(), SetupError> {
 /// original environment-file state, removing a first-time file entirely.
 fn restore_env_bytes(original_env: &VerifiedCandidate) -> Result<(), SetupError> {
     if original_env.originally_absent {
-        let _ = std::fs::remove_file(&original_env.path);
+        // The legacy guard: only remove the file we wrote, leaving a file a
+        // concurrent writer has already replaced; failures propagate.
+        if std::fs::read(&original_env.path).is_ok_and(|current| current == original_env.content.as_bytes()) {
+            std::fs::remove_file(&original_env.path)
+                .map_err(|error| SetupError::Invalid(error.to_string()))?;
+        }
         return Ok(());
     }
     if std::fs::read(&original_env.path)

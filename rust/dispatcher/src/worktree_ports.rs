@@ -305,6 +305,9 @@ fn available(
         if !published_conflicts(std::slice::from_ref(&request), other).is_empty() {
             return false;
         }
+        if compose_docker::verify_host_protocol(&request).is_err() {
+            return false;
+        }
         port_is_bound(&owned, &request) || host_conflicts(repo, &request).is_empty()
     })
 }
