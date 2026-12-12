@@ -252,20 +252,43 @@ fn digest_hex(bytes: &[u8]) -> String {
 /// mode): resolved model, bind-mount samples, and the published ports the
 /// summary prints. Read-only; no container or volume provisioning.
 pub(crate) fn doctor_stack_diagnostics(repo: &Path, compose: &str) -> serde_json::Value {
+    let unavailable = serde_json::json!({"status": "unavailable", "checks": []});
     if compose.is_empty()
         || compose == "none"
         || compose == "not found"
         || !Path::new(compose).is_file()
     {
-        return serde_json::json!({"status": "unavailable", "checks": []});
+        return unavailable;
     }
-    let env_file = doctor_env_file(repo);
     let Some(command) = compose_command(repo) else {
         return serde_json::json!({
             "status": "unavailable", "checks": [],
             "note": "No usable Docker Compose command found.",
         });
     };
+    let Some(model) = resolved_doctor_model(repo, &command, compose, doctor_env_file(repo)) else {
+        return unavailable;
+    };
+    let checks = volume_checks(&model);
+    let status = if checks.iter().any(|check| check["status"].as_str() == Some("error")) {
+        "error"
+    } else {
+        "checked"
+    };
+    serde_json::json!({
+        "status": status,
+        "checks": checks,
+        "compose": {"publishedPorts": published_ports_json(&model)},
+    })
+}
+
+/// One resolved Compose model, None when the resolution or the parse fails.
+fn resolved_doctor_model(
+    repo: &Path,
+    command: &[String],
+    compose: &str,
+    env_file: Option<std::path::PathBuf>,
+) -> Option<serde_json::Value> {
     let compose_path = Path::new(compose);
     let override_path = compose_path.with_file_name("docker-compose.override.yml");
     let mut argv = command.to_vec();
@@ -280,65 +303,67 @@ pub(crate) fn doctor_stack_diagnostics(repo: &Path, compose: &str) -> serde_json
         String::from("--format"),
         String::from("json"),
     ]);
-    let Some(output) = query(repo, &argv.iter().map(String::as_str).collect::<Vec<_>>()) else {
-        return serde_json::json!({"status": "unavailable", "checks": []});
-    };
+    let output = query(repo, &argv.iter().map(String::as_str).collect::<Vec<_>>())?;
     if !output.status.success() {
-        return serde_json::json!({
-            "status": "unavailable", "checks": [],
-            "note": "Resolved compose JSON unavailable; bind mounts were not verified.",
-        });
+        return None;
     }
-    let Ok(model) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
-        return serde_json::json!({"status": "unavailable", "checks": []});
-    };
-    let mut checks = Vec::new();
-    for (service, definition) in model["services"]
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()
+}
+
+/// The legacy bind-mount checks for a resolved model (doctor mode): one
+/// record per bind volume with bounded host-side samples.
+fn volume_checks(model: &serde_json::Value) -> Vec<Value> {
+    model["services"]
         .as_object()
         .map(|services| services.iter())
         .into_iter()
         .flatten()
-    {
-        for volume in definition["volumes"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-        {
-            if volume["type"].as_str() != Some("bind") {
-                continue;
-            }
-            let (Some(source), Some(target)) =
-                (volume["source"].as_str(), volume["target"].as_str())
-            else {
-                continue;
-            };
-            if source.is_empty() || target.is_empty() {
-                continue;
-            }
-            let samples = source_samples(source);
-            let mut check = serde_json::json!({
-                "service": service, "source": source, "target": target,
-                "status": "unverified",
-            });
-            match samples {
-                None => {
-                    check["status"] = serde_json::json!("warning");
-                    check["reason"] = serde_json::json!("Host source is missing or unreadable from this client; daemon visibility is unverified, not a confirmed mount failure. Remote daemon paths may differ.");
-                }
-                Some(samples) if samples.is_empty() => {
-                    check["status"] = serde_json::json!("empty_source");
-                    check["reason"] = serde_json::json!("Host source directory is empty; no entries are available for visibility comparison. This does not establish missing initialization data or a mount failure.");
-                }
-                Some(_) => {}
-            }
-            checks.push(check);
-        }
+        .flat_map(|(service, definition)| {
+            definition["volumes"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|volume| volume_check(service, volume))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// One bind-volume check, None for non-bind or incomplete entries.
+fn volume_check(service: &str, volume: &Value) -> Option<Value> {
+    if volume["type"].as_str() != Some("bind") {
+        return None;
     }
-    let failed = checks
-        .iter()
-        .any(|check| check["status"].as_str() == Some("error"));
-    let status = if failed { "error" } else { "checked" };
-    let ports: Vec<Value> = fixed_port_requests(&model)
+    let (Some(source), Some(target)) =
+        (volume["source"].as_str(), volume["target"].as_str())
+    else {
+        return None;
+    };
+    if source.is_empty() || target.is_empty() {
+        return None;
+    }
+    let mut check = serde_json::json!({
+        "service": service, "source": source, "target": target,
+        "status": "unverified",
+    });
+    match source_samples(source) {
+        None => {
+            check["status"] = serde_json::json!("warning");
+            check["reason"] = serde_json::json!("Host source is missing or unreadable from this client; daemon visibility is unverified, not a confirmed mount failure. Remote daemon paths may differ.");
+        }
+        Some(samples) if samples.is_empty() => {
+            check["status"] = serde_json::json!("empty_source");
+            check["reason"] = serde_json::json!("Host source directory is empty; no entries are available for visibility comparison. This does not establish missing initialization data or a mount failure.");
+        }
+        Some(_) => {}
+    }
+    Some(check)
+}
+
+/// The published ports in the legacy diagnostics shape.
+fn published_ports_json(model: &serde_json::Value) -> Vec<Value> {
+    fixed_port_requests(model)
         .into_iter()
         .map(|request| {
             serde_json::json!({
@@ -348,12 +373,7 @@ pub(crate) fn doctor_stack_diagnostics(repo: &Path, compose: &str) -> serde_json
                 "host": request.host,
             })
         })
-        .collect();
-    serde_json::json!({
-        "status": status,
-        "checks": checks,
-        "compose": {"publishedPorts": ports},
-    })
+        .collect()
 }
 
 /// The configured environment file the doctor diagnostics resolve with.

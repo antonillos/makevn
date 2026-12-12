@@ -78,22 +78,48 @@ fn parse_ports(value: &str) -> Result<Map<String, Value>, String> {
 /// Returns the legacy exit code: 0 approved, 2 rejected, 3 stale token.
 /// Every failure prints the legacy stderr guidance and changes no file.
 pub(crate) fn run(repo: &std::path::Path, mode: &ComposeMode) -> i32 {
-    let mut diagnosis = match DoctorDiagnosis::collect(repo) {
-        Ok(diagnosis) => diagnosis,
+    let Some(diagnosis) = collect_diagnosis(repo) else {
+        return 2;
+    };
+    let snapshot = SetupSnapshot::collect(repo, diagnosis.questions.clone());
+    match apply_mode(mode, &diagnosis, &snapshot) {
+        Ok(outcome) => report_outcome(&outcome),
+        Err(error) => {
+            if let Some(report) = error.port_report() {
+                println!("Compose port result: {report}");
+            }
+            report(&error)
+        }
+    }
+}
+
+/// The fresh diagnosis the flagged modes validate against; failure prints
+/// the legacy guidance and returns None for the caller's exit 2.
+fn collect_diagnosis(repo: &std::path::Path) -> Option<DoctorDiagnosis> {
+    match DoctorDiagnosis::collect(repo) {
+        Ok(mut diagnosis) => {
+            let (_, _) = diagnosis.interactive_setup();
+            Some(diagnosis)
+        }
         Err(message) => {
             eprintln!("Doctor configuration unchanged: {message}");
-            return 2;
+            None
         }
-    };
-    let (_, _) = diagnosis.interactive_setup();
-    let snapshot = SetupSnapshot::collect(repo, diagnosis.questions.clone());
-    let answers = match mode_answers(mode) {
-        Ok(answers) => answers,
-        Err(error) => return report(&error),
-    };
+    }
+}
+
+/// Validate the answer through the shared setup core with the legacy
+/// requirement order: the token comparison inside apply_answers runs
+/// before answer validation.
+fn apply_mode(
+    mode: &ComposeMode,
+    diagnosis: &DoctorDiagnosis,
+    snapshot: &SetupSnapshot,
+) -> Result<doctor_setup::ApplyOutcome, SetupError> {
+    let answers = mode_answers(mode)?;
     let token = snapshot.token();
-    let outcome = doctor_setup::apply_answers(
-        &snapshot,
+    doctor_setup::apply_answers(
+        snapshot,
         if diagnosis.supported {
             doctor_setup::SUPPORTED
         } else {
@@ -102,24 +128,21 @@ pub(crate) fn run(repo: &std::path::Path, mode: &ComposeMode) -> i32 {
         &diagnosis.suggested_next,
         &token,
         &answers,
-    );
-    match outcome {
-        Ok(doctor_setup::ApplyOutcome::PortsSaved { file, ports }) => {
-            println!("Compose ports approved and saved to {file}.");
-            let result = serde_json::json!({
-                "status": "approved", "file": file, "ports": ports,
-            });
-            println!("Compose port result: {result}");
-            0
-        }
-        Ok(_) => 0,
-        Err(error) => {
-            if let Some(report) = error.port_report() {
-                println!("Compose port result: {report}");
-            }
-            report(&error)
-        }
-    }
+    )
+}
+
+/// The legacy stdout pair for an approved proposal: the human line and the
+/// machine line the MCP layer parses into untrustedData.composePortResult.
+fn report_outcome(outcome: &doctor_setup::ApplyOutcome) -> i32 {
+    let doctor_setup::ApplyOutcome::PortsSaved { file, ports } = outcome else {
+        return 0;
+    };
+    println!("Compose ports approved and saved to {file}.");
+    let result = serde_json::json!({
+        "status": "approved", "file": file, "ports": ports,
+    });
+    println!("Compose port result: {result}");
+    0
 }
 
 /// The mode's answer keyed by its setting. Validation happens inside
