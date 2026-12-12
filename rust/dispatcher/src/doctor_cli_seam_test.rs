@@ -113,7 +113,11 @@ fn handle_setup_mode_covers_the_dispositions() {
     .expect("Maven project");
     let _ = fs::create_dir(repo.join(".git"));
     fs::create_dir_all(repo.join(".makevn")).expect("state");
-    fs::write(repo.join(".makevn/manifest"), format!("makevn_version={}\n", doctor_core::MAKEVN_VERSION)).expect("manifest");
+    fs::write(
+        repo.join(".makevn/manifest"),
+        format!("makevn_version={}\n", doctor_core::MAKEVN_VERSION),
+    )
+    .expect("manifest");
     fs::write(repo.join(".makevn/profile.env"), "").expect("profile");
     fs::write(repo.join(".makevn/state.json"), "{}").expect("state");
     fs::write(repo.join(".makevn/config"), "").expect("config");
@@ -140,10 +144,7 @@ fn handle_setup_mode_covers_the_dispositions() {
     .unwrap());
     let disposition = handle_setup_mode(&missing, repo).unwrap();
     assert!(matches!(disposition, SetupDisposition::Exit(2)));
-    assert_eq!(
-        fs::read_to_string(repo.join(".makevn/config")).unwrap(),
-        "",
-    );
+    assert_eq!(fs::read_to_string(repo.join(".makevn/config")).unwrap(), "",);
 
     // An applied selection is consumed after the compact refresh.
     let applied = Ok(crate::doctor_setup_cli::compose_mode(&[
@@ -153,16 +154,23 @@ fn handle_setup_mode_covers_the_dispositions() {
     .unwrap());
     let disposition = handle_setup_mode(&applied, repo).unwrap();
     assert!(matches!(disposition, SetupDisposition::Consumed));
-    assert!(fs::read_to_string(repo.join(".makevn/config"))
-        .unwrap()
-        .contains("MAKEVN_COMPOSE_ENV_FILE=supported.env"),
+    assert!(
+        fs::read_to_string(repo.join(".makevn/config"))
+            .unwrap()
+            .contains("MAKEVN_COMPOSE_ENV_FILE=supported.env"),
         "{applied:?}"
     );
 }
 #[test]
 fn disposition_exit_code_maps_the_terminal_codes() {
-    assert!(crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::NotSetup).is_none());
-    assert!(crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::Consumed).is_none());
+    assert!(crate::doctor_cli::disposition_exit_code(
+        crate::doctor_cli::SetupDisposition::NotSetup
+    )
+    .is_none());
+    assert_eq!(
+        crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::Consumed),
+        Some(0),
+    );
     assert_eq!(
         crate::doctor_cli::disposition_exit_code(crate::doctor_cli::SetupDisposition::Exit(1)),
         Some(1),

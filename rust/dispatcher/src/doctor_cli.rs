@@ -77,11 +77,13 @@ fn print_lines(
     Ok(())
 }
 
-/// The flagged setup mode's terminal exit code, if any; the consumed and
-/// not-setup dispositions fall through to the standard reporting.
+/// The flagged setup mode's terminal exit code. Only the not-setup
+/// disposition falls through to the standard reporting: an applied mode
+/// already printed the refreshed compact diagnosis and stops the flow.
 pub(crate) fn disposition_exit_code(disposition: SetupDisposition) -> Option<i32> {
     match disposition {
-        SetupDisposition::NotSetup | SetupDisposition::Consumed => None,
+        SetupDisposition::NotSetup => None,
+        SetupDisposition::Consumed => Some(0),
         SetupDisposition::Exit(code) => Some(code),
     }
 }
@@ -89,8 +91,8 @@ pub(crate) fn disposition_exit_code(disposition: SetupDisposition) -> Option<i32
 /// Whether a flagged setup mode consumed the invocation, and the exit code
 /// it determined: option misuse exits like the legacy makevn_die (Error
 /// wording, 1), applied modes report 2 for any failure (doctor.sh maps the
-/// setup helper's 3 onto 2), and success falls through to the compact
-/// refreshed diagnosis.
+/// setup helper's 3 onto 2), and success ends the invocation after the
+/// compact refreshed diagnosis the run already printed.
 pub(crate) enum SetupDisposition {
     NotSetup,
     Consumed,
