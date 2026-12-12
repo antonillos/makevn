@@ -22,28 +22,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     let repo = PathBuf::from(repo);
     let compact = flags.iter().any(|arg| arg == "--compact")
         || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1");
-    match setup_mode {
-        Err(message) => {
-            // Option misuse reaches makevn_die in the legacy flow: plain
-            // Error wording and exit 1, unlike the setup helper's wording.
-            eprintln!("Error: {message}");
-            std::process::exit(1);
-        }
-        Ok(Some(mode)) => {
-            // The legacy mode: validate and persist, then report the compact
-            // refreshed diagnosis so the caller sees the applied setting.
-            // doctor.sh maps the setup helper's internal stale code 3 onto
-            // the public doctor exit 2.
-            let exit_code = crate::doctor_setup_cli::run(&repo, &mode);
-            if exit_code == 0 {
-                compact_report(&repo)?;
-            }
-            if exit_code != 0 {
-                std::process::exit(2);
-            }
-            return Ok(());
-        }
-        Ok(None) => {}
+    if handle_setup_mode(&setup_mode, &repo)? {
+        return Ok(());
     }
     let mut progress = DoctorProgress::new(repo.clone(), compact);
     let result = (|| {
@@ -75,6 +55,34 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     })();
     progress.complete(i32::from(result.is_err()))?;
     result
+}
+
+/// One flagged setup mode's lifecycle: option misuse exits like the legacy
+/// makevn_die (Error wording, 1), applied modes report exit 2 for any
+/// failure (doctor.sh maps the setup helper's 3 onto 2), and success falls
+/// through to the compact refreshed diagnosis. Returns whether the
+/// invocation was consumed by a setup mode.
+fn handle_setup_mode(
+    setup_mode: &Result<Option<crate::doctor_setup_cli::ComposeMode>, String>,
+    repo: &std::path::Path,
+) -> Result<bool, String> {
+    match setup_mode {
+        Err(message) => {
+            // Option misuse reaches makevn_die in the legacy flow: plain
+            // Error wording and exit 1, unlike the setup helper's wording.
+            eprintln!("Error: {message}");
+            std::process::exit(1);
+        }
+        Ok(Some(mode)) => {
+            let exit_code = crate::doctor_setup_cli::run(repo, mode);
+            if exit_code == 0 {
+                compact_report(repo)?;
+                return Ok(true);
+            }
+            std::process::exit(2);
+        }
+        Ok(None) => Ok(false),
+    }
 }
 
 /// The refreshed compact diagnosis after a successful Compose setup change:

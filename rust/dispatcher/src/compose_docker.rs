@@ -577,62 +577,71 @@ fn collect_endpoint_conflicts(
         {
             continue;
         }
-        let label = |key: &str| {
-            labels
-                .and_then(|labels| labels.get(key))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let owner = label("com.docker.compose.service");
-        let project = label("com.docker.compose.project");
-        let working_dir = label("com.docker.compose.project.working_dir");
-        let worktree = owning_worktree(&working_dir);
-        let owner_context: Vec<&str> = [
-            owner.as_str(),
-            project.as_str(),
-            worktree.as_deref().unwrap_or(working_dir.as_str()),
-        ]
-        .into_iter()
-        .filter(|item| !item.is_empty())
-        .collect();
-        let suffix = if owner_context.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", owner_context.join(", "))
-        };
-        conflicts.push(Conflict {
-            reason: format!(
-                "{} port {} is published by Docker container {}{}. at {}:{}.",
-                protocol.to_uppercase(),
-                request.port,
-                container,
-                suffix,
-                host_ip,
-                host_port.unwrap_or_default(),
-            ),
-            report: serde_json::json!({
-                "service": request.service,
-                "port": request.port,
-                "protocol": protocol,
-                "requestedHost": request.host,
-                "boundHost": host_ip,
-                "container": container,
-                "project": project,
-                "workingDir": working_dir,
-                "source": "docker",
-                "ownerService": owner,
-                "worktree": worktree,
-            }),
-        });
-        // Mirror the legacy per-conflict reason key after computing it.
-        if let Some(entry) = conflicts.last_mut() {
-            if let Some(report) = entry.report.as_object_mut() {
-                let reason = entry.reason.clone();
-                report.insert(String::from("reason"), serde_json::json!(reason));
-            }
-        }
+        conflicts.push(docker_conflict(
+            request, container, protocol, labels, endpoint,
+        ));
     }
+}
+
+/// One container binding's conflict verdict with the legacy human reason
+/// and the machine report attribution.
+fn docker_conflict(
+    request: &PortRequest,
+    container: &str,
+    protocol: &str,
+    labels: Option<&serde_json::Map<String, serde_json::Value>>,
+    endpoint: &serde_json::Value,
+) -> Conflict {
+    let label = |key: &str| {
+        labels
+            .and_then(|labels| labels.get(key))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let owner = label("com.docker.compose.service");
+    let project = label("com.docker.compose.project");
+    let working_dir = label("com.docker.compose.project.working_dir");
+    let worktree = owning_worktree(&working_dir);
+    let owner_context: Vec<&str> = [
+        owner.as_str(),
+        project.as_str(),
+        worktree.as_deref().unwrap_or(working_dir.as_str()),
+    ]
+    .into_iter()
+    .filter(|item| !item.is_empty())
+    .collect();
+    let suffix = if owner_context.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", owner_context.join(", "))
+    };
+    let host_port = endpoint["HostPort"].as_str().unwrap_or_default();
+    let host_ip = endpoint["HostIp"].as_str().unwrap_or_default();
+    let reason = format!(
+        "{} port {} is published by Docker container {}{}. at {}:{}.",
+        protocol.to_uppercase(),
+        request.port,
+        container,
+        suffix,
+        host_ip,
+        host_port,
+    );
+    let report = serde_json::json!({
+        "service": request.service,
+        "port": request.port,
+        "protocol": protocol,
+        "requestedHost": request.host,
+        "boundHost": host_ip,
+        "container": container,
+        "project": project,
+        "workingDir": working_dir,
+        "source": "docker",
+        "ownerService": owner,
+        "worktree": worktree,
+        "reason": reason,
+    });
+    Conflict { reason, report }
 }
 
 /// The legacy owning_worktree: the first ancestor with a .git entry.

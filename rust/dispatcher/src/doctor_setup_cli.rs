@@ -33,34 +33,57 @@ pub(crate) fn compose_mode(args: &[OsString]) -> Result<Option<ComposeMode>, Str
     let mut pending: Option<String> = None;
     for arg in args {
         let text = arg.to_string_lossy().into_owned();
-        if let Some(flag) = pending.take() {
-            if text.starts_with("--") {
-                return Err(format!("{flag} requires a value."));
-            }
-            mode = Some(if flag == "--compose-env-file" {
-                ComposeMode::EnvFile(text)
-            } else {
-                ComposeMode::Ports(text)
-            });
+        if let Some(parsed) = consume_pending(&mut pending, &text)? {
+            mode = Some(parsed);
             continue;
         }
-        match text.as_str() {
-            "--compose-env-file" | "--compose-ports" => {
-                if mode.is_some() {
-                    return Err(String::from(
-                        "Use one Compose configuration option per doctor invocation.",
-                    ));
-                }
-                pending = Some(text);
-            }
-            "--compact" | "--reset-config" => {}
-            other => return Err(format!("Unknown doctor option: {other}")),
-        }
+        start_flag(&text, &mode, &mut pending)?;
     }
     if let Some(flag) = pending {
         return Err(format!("{flag} requires a value."));
     }
     Ok(mode)
+}
+
+/// Consume the value token a pending flag expects; Some exits the loop with
+/// the parsed mode, None keeps scanning.
+fn consume_pending(
+    pending: &mut Option<String>,
+    text: &str,
+) -> Result<Option<ComposeMode>, String> {
+    let Some(flag) = pending.take() else {
+        return Ok(None);
+    };
+    if text.starts_with("--") {
+        return Err(format!("{flag} requires a value."));
+    }
+    Ok(Some(if flag == "--compose-env-file" {
+        ComposeMode::EnvFile(text.to_owned())
+    } else {
+        ComposeMode::Ports(text.to_owned())
+    }))
+}
+
+/// Classify one scanned token: start a flag, ignore global doctor flags,
+/// or reject the unknown option.
+fn start_flag(
+    text: &str,
+    mode: &Option<ComposeMode>,
+    pending: &mut Option<String>,
+) -> Result<(), String> {
+    match text {
+        "--compose-env-file" | "--compose-ports" => {
+            if mode.is_some() {
+                return Err(String::from(
+                    "Use one Compose configuration option per doctor invocation.",
+                ));
+            }
+            *pending = Some(text.to_owned());
+        }
+        "--compact" | "--reset-config" => {}
+        other => return Err(format!("Unknown doctor option: {other}")),
+    }
+    Ok(())
 }
 
 /// Parse the ports proposal with the legacy json.loads failure text.

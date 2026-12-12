@@ -904,6 +904,20 @@ pub(crate) fn apply_compose_ports(
 ) -> Result<ApplyOutcome, SetupError> {
     let proposal = compose_ports_proposal(ports)?;
     let original_env = reject_conflicts(prepare_candidate(snapshot, proposal)?)?;
+    publish_env(snapshot, &original_env)?;
+    pin_default_selection(snapshot, &original_env)?;
+    Ok(ApplyOutcome::PortsSaved {
+        file: original_env.path.display().to_string(),
+        ports: Value::Object(proposal.clone()),
+    })
+}
+
+/// The single atomic environment-file write, with the legacy env-file
+/// race wording that differs from the config one.
+fn publish_env(
+    snapshot: &SetupSnapshot,
+    original_env: &VerifiedCandidate,
+) -> Result<(), SetupError> {
     // The legacy save_ports runs inside the config lock and re-reads the
     // config before the single atomic write: a concurrent edit rejects the
     // whole proposal without touching the environment file.
@@ -914,7 +928,6 @@ pub(crate) fn apply_compose_ports(
         Some(&original_env.original),
     )
     .map_err(|error| {
-        // The legacy env-file race wording differs from the config one.
         if error.is_stale() {
             SetupError::Invalid(String::from(
                 "The Compose environment file changed during validation. Submit the proposal again.",
@@ -922,11 +935,6 @@ pub(crate) fn apply_compose_ports(
         } else {
             into_setup_error(error)
         }
-    })?;
-    pin_default_selection(snapshot, &original_env)?;
-    Ok(ApplyOutcome::PortsSaved {
-        file: original_env.path.display().to_string(),
-        ports: Value::Object(proposal.clone()),
     })
 }
 
