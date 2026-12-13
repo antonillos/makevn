@@ -6,31 +6,16 @@
 //! state-command metadata and detail files drive the dashboard the same
 //! way, and the printed items keep the legacy labels and exit codes.
 use crate::{accent_text, dim_text};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// The legacy `makevn_die` for state commands: record the failure the
-/// way the Bash backend did, then exit 1. Under the interactive loader the
-/// reason goes to the dashboard detail file and a quick backend log; other
-/// runs keep the plain stderr line.
-pub(crate) fn die(command: &str, message: &str) -> ! {
-    // The legacy trio only appears when the Bash backend carries a metadata
-    // output; state commands never receive it, so this stays a no-op unless a
-    // future flow hands the native state command the same environment.
-    if let (Some(metadata), Some(repo_root)) = (
-        std::env::var_os("MAKEVN_BACKEND_METADATA_OUT"),
-        std::env::var_os("MAKEVN_BACKEND_REPO_ROOT"),
-    ) {
-        let _ = std::env::var_os("MAKEVN_BACKEND_COMMAND");
-        write_quick_backend_log(
-            repo_root.as_os_str(),
-            Path::new(&metadata),
-            command,
-            message,
-        );
-    }
+/// The legacy `makevn_die` for state commands exit path: under the
+/// interactive loader the reason goes to the dashboard detail file, like
+/// `makevn_die` does when the frontend owns the loader; other runs keep
+/// the plain stderr line.
+pub(crate) fn die(message: &str) -> ! {
     if std::env::var_os("MAKEVN_FRONTEND").as_deref() == Some(std::ffi::OsStr::new("rust"))
         && std::env::var_os("MAKEVN_FRONTEND_OWNS_LOADER").as_deref()
             == Some(std::ffi::OsStr::new("1"))
@@ -52,37 +37,6 @@ pub(crate) fn die(command: &str, message: &str) -> ! {
     std::process::exit(1);
 }
 
-/// The legacy `makevn_write_quick_backend_log`: append the failure to the
-/// repository log file and hand the dashboard its path through the state
-/// metadata file.
-fn write_quick_backend_log(
-    repo_root: &std::ffi::OsStr,
-    metadata_path: &Path,
-    command: &str,
-    message: &str,
-) {
-    let repo = PathBuf::from(repo_root);
-    let logs_dir = repo.join(".makevn/logs");
-    if fs::create_dir_all(&logs_dir).is_err() {
-        return;
-    }
-    let logfile = logs_dir.join(format!("{command}.log"));
-    let stamp = crate::doctor_core::now_utc();
-    let body = format!(
-        "started: {stamp}\ntitle: makevn {command}\ncommand: makevn {command}\nError: {message}\nfinished: {stamp} | exit_code: 0 | duration_seconds: 0\n"
-    );
-    if fs::write(&logfile, body).is_err() {
-        return;
-    }
-    let cwd = logfile.to_string_lossy().into_owned();
-    let metadata = format!(
-        "command={command}\nrepo={}\ncwd={}\nlog_path={cwd}\nrelative_log_path=.makevn/logs/{command}.log\ncommand_display=makevn {command}\ntitle={command}\n",
-        repo.display(),
-        repo.display(),
-    );
-    let _ = fs::write(metadata_path, metadata);
-}
-
 pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     let [command, marker, repo, flags @ ..] = args else {
         return Err("Missing repository for native state command".into());
@@ -90,36 +44,47 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     if marker != "--repo" {
         return Err("Invalid native state command invocation".into());
     }
-    let repo = PathBuf::from(repo);
-    match command.to_string_lossy().as_ref() {
-        "init" | "refresh" => {
+    execute(command, Path::new(repo), flags)
+}
+
+fn execute(command: &OsStr, repo: &Path, flags: &[OsString]) -> Result<(), String> {
+    match command.to_str() {
+        Some("init") | Some("refresh") => {
             let (force, dry_run) = init_options(command, flags)?;
-            init(&repo, force, dry_run)
+            init(repo, force, dry_run)
         }
-        "uninstall" => {
-            for arg in flags {
-                if arg != "--dry-run" {
-                    return Err(format!(
-                        "Unknown uninstall option: {}",
-                        arg.to_string_lossy()
-                    ));
-                }
-            }
-            uninstall(&repo, flags.iter().any(|arg| arg == "--dry-run"))
+        Some("uninstall") => {
+            uninstall_options(flags)?;
+            uninstall(repo, flags.iter().any(|arg| arg == "--dry-run"))
         }
-        "profile" => {
-            if flags.first().is_some_and(|arg| arg == "refresh") {
-                profile_refresh(&repo)
-            } else {
-                Err(String::from("Usage: makevn profile refresh"))
-            }
+        Some("profile") => profile_subcommand(repo, flags),
+        _ => Err(String::from("Unsupported native state command")),
+    }
+}
+
+/// The legacy uninstall option parser: only --dry-run is accepted.
+fn uninstall_options(flags: &[OsString]) -> Result<(), String> {
+    for arg in flags {
+        if arg != "--dry-run" {
+            return Err(format!(
+                "Unknown uninstall option: {}",
+                arg.to_string_lossy()
+            ));
         }
-        _ => Err("Invalid native state command invocation".into()),
+    }
+    Ok(())
+}
+
+fn profile_subcommand(repo: &Path, flags: &[OsString]) -> Result<(), String> {
+    if flags.first().is_some_and(|arg| arg == "refresh") {
+        profile_refresh(repo)
+    } else {
+        Err(String::from("Usage: makevn profile refresh"))
     }
 }
 
 /// The legacy option parsers reject anything else before any write.
-fn init_options(command: &OsString, flags: &[OsString]) -> Result<(bool, bool), String> {
+fn init_options(command: &OsStr, flags: &[OsString]) -> Result<(bool, bool), String> {
     let mut force = false;
     let mut dry_run = false;
     for arg in flags {
@@ -135,7 +100,7 @@ fn init_options(command: &OsString, flags: &[OsString]) -> Result<(bool, bool), 
             }
         }
     }
-    if command == "refresh" {
+    if command == OsStr::new("refresh") {
         force = true;
     }
     Ok((force, dry_run))
@@ -195,20 +160,30 @@ fn init(repo: &Path, force: bool, dry_run: bool) -> Result<(), String> {
     // check, and an existing manifest short-circuits even a dry run.
     crate::doctor_core::init_requires_maven(repo)?;
     if !force && repo.join(".makevn/manifest").is_file() {
-        print_dim_plain("Already initialized.");
-        if !dry_run {
-            refresh_impact_state(repo);
-            print_static_impact_item(repo);
-        }
-        return Ok(());
+        return already_initialized(repo, dry_run);
     }
     if dry_run {
         return dry_run_report(repo);
     }
     crate::doctor_core::native_init(repo, force)?;
-    if let Err(error) = fs::create_dir_all(repo.join(".makevn/logs")) {
-        return Err(error.to_string());
+    publish_created_state(repo)
+}
+
+/// The legacy "Already initialized." early return; a dry run stops before
+/// the impact refresh.
+fn already_initialized(repo: &Path, dry_run: bool) -> Result<(), String> {
+    print_dim_plain("Already initialized.");
+    if !dry_run {
+        refresh_impact_state(repo);
+        print_static_impact_item(repo);
     }
+    Ok(())
+}
+
+/// Create the legacy logs directory, refresh the derived state and print the
+/// legacy "Initialized makevn." items after the state files exist.
+fn publish_created_state(repo: &Path) -> Result<(), String> {
+    fs::create_dir_all(repo.join(".makevn/logs")).map_err(|error| error.to_string())?;
     refresh_impact_state(repo);
     print_static_impact_item(repo);
     print_dim_plain("Initialized makevn.");
@@ -248,7 +223,8 @@ fn refresh_impact_state(repo: &Path) {
 /// The legacy makevn_init_static_impact "Test impact" item: deferred lines
 /// keep the run successful like the legacy helper.
 fn print_static_impact_item(repo: &Path) {
-    let item = static_impact_summary(repo)
+    let install_root = std::env::var_os("MAKEVN_INSTALL_ROOT");
+    let item = static_impact_summary(repo, install_root)
         .unwrap_or_else(|| String::from("deferred: run makevn doctor to select a compatible JDK"));
     print_item("Test impact", &item);
 }
@@ -256,34 +232,69 @@ fn print_static_impact_item(repo: &Path) {
 /// The static-impact summary the legacy python helper reports; a None keeps
 /// the legacy deferred wording. The Java facts calculation still runs in the
 /// shipped helper until #334 ports change analysis into Rust.
-fn static_impact_summary(repo: &Path) -> Option<String> {
-    let install_root = std::env::var_os("MAKEVN_INSTALL_ROOT")?;
+pub(crate) fn static_impact_summary(repo: &Path, install_root: Option<OsString>) -> Option<String> {
     let diagnosis = crate::doctor_core::DoctorDiagnosis::collect(repo).ok()?;
-    if diagnosis.maven_base_path.is_empty() {
+    let base = impact_base(&diagnosis)?;
+    let java_home = impact_java_home(&diagnosis)?;
+    let install_root = install_root?;
+    let output = progressive_impact_output(&install_root, repo, &base, &java_home)?;
+    Some(impact_item_text(&output))
+}
+
+/// The Maven base the impact item needs; an unresolved base keeps the item
+/// deferred.
+fn impact_base(diagnosis: &crate::doctor_core::DoctorDiagnosis) -> Option<PathBuf> {
+    let base = PathBuf::from(&diagnosis.maven_base_path);
+    let has_components = base.components().next().is_some();
+    has_components.then_some(base)
+}
+
+/// The code Java home honors the running diagnosis; an empty or unresolved
+/// home keeps the item deferred.
+fn impact_java_home(diagnosis: &crate::doctor_core::DoctorDiagnosis) -> Option<PathBuf> {
+    let home = &diagnosis.java.code_java_home;
+    if home.is_empty() || home == "unresolved" {
         return None;
     }
-    let base = PathBuf::from(diagnosis.maven_base_path.clone());
-    if diagnosis.java.code_java_home.is_empty() || diagnosis.java.code_java_home == "unresolved" {
-        return None;
-    }
-    let java_home = PathBuf::from(diagnosis.java.code_java_home.clone());
-    let java = java_home.join("bin/java").to_string_lossy().into_owned();
-    let output = std::process::Command::new("python3")
-        .arg(Path::new(&install_root).join("libexec/makevn/common/progressive_impact.py"))
-        .args([
-            "init-summary",
-            repo.to_str()?,
-            base.to_str()?,
-            java.as_ref(),
-        ])
+    Some(PathBuf::from(home))
+}
+
+/// Run the shipped init-summary helper; a failed launch keeps the item
+/// deferred instead of failing the run.
+fn progressive_impact_output(
+    install_root: &OsStr,
+    repo: &Path,
+    base: &Path,
+    java_home: &Path,
+) -> Option<std::process::Output> {
+    let java = java_home.join("bin/java");
+    std::process::Command::new("python3")
+        .arg(Path::new(install_root).join("libexec/makevn/common/progressive_impact.py"))
+        .arg("init-summary")
+        .arg(repo)
+        .arg(base)
+        .arg(java)
         .output()
-        .ok()?;
+        .ok()
+}
+
+/// The legacy item text: a successful helper prints its summary, a failed
+/// one defers with its stderr, and an empty side keeps the item silent.
+pub(crate) fn impact_item_text(output: &std::process::Output) -> String {
     if output.status.success() {
         let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        (!text.is_empty()).then_some(text)
+        if text.is_empty() {
+            String::from("deferred: run makevn doctor to select a compatible JDK")
+        } else {
+            text
+        }
     } else {
         let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        (!text.is_empty()).then_some(format!("deferred: {text}"))
+        if text.is_empty() {
+            String::from("deferred: run makevn doctor to select a compatible JDK")
+        } else {
+            format!("deferred: {text}")
+        }
     }
 }
 

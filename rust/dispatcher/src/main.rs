@@ -108,10 +108,7 @@ fn main() {
             Err(error) => {
                 // The legacy makevn_die routes state-command failures
                 // through the state metadata and detail plumbing.
-                match args.first().map(|arg| arg.to_string_lossy().into_owned()) {
-                    Some(command) => state_commands::die(&command, &error),
-                    None => exit_with_error(error),
-                }
+                state_commands::die(&error);
             }
         }
     }

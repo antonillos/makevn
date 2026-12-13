@@ -169,6 +169,108 @@ fn missing_or_misordered_invocations_fail_without_writes() {
     let repo = maven_repo("misordered");
     assert!(run(&[]).is_err());
     assert!(run(&[OsString::from("init"), OsString::from("repo")]).is_err());
+    // The internal marker is rejected like any other malformed invocation.
+    assert!(run(&[
+        OsString::from("init"),
+        OsString::from("--wrong"),
+        OsString::from(&repo)
+    ])
+    .is_err());
     assert!(!repo.join(".makevn").exists());
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+fn uninstall_rejects_unknown_options_like_the_legacy() {
+    let repo = maven_repo("uninstall-option");
+    let outcome = run(&args("uninstall", &repo, &["--bogus"]));
+    assert_eq!(
+        outcome.unwrap_err(),
+        "Unknown uninstall option: --bogus".to_owned()
+    );
+    assert!(!repo.join(".makevn").exists());
+    fs::remove_dir_all(&repo).ok();
+}
+
+fn impact_process(status_code: i32, stdout: &str, stderr: &str) -> std::process::Output {
+    std::process::Output {
+        status: {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                std::process::ExitStatus::from_raw(status_code << 8)
+            }
+            #[cfg(windows)]
+            {
+                let _ = status_code;
+                unreachable!("the fixture only runs on unix runners")
+            }
+        },
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn impact_item_text_matches_the_legacy_wording() {
+    let deferred = "deferred: run makevn doctor to select a compatible JDK";
+    // A successful helper prints its summary.
+    assert_eq!(
+        crate::state_commands::impact_item_text(&impact_process(0, "static map updated", "")),
+        "static map updated"
+    );
+    // An empty stdout on success keeps the legacy deferred wording.
+    assert_eq!(
+        crate::state_commands::impact_item_text(&impact_process(0, "  \n", "")),
+        deferred
+    );
+    // A failed helper defers with its stderr.
+    assert_eq!(
+        crate::state_commands::impact_item_text(&impact_process(1, "", "no python module\n")),
+        "deferred: no python module"
+    );
+    // A failure without a reason keeps the legacy deferred wording too.
+    assert_eq!(
+        crate::state_commands::impact_item_text(&impact_process(1, "", "  ")),
+        deferred
+    );
+}
+
+#[test]
+fn static_impact_summary_defers_without_context() {
+    let repo = maven_repo("impact-deferred");
+    // Without an install root the item keeps the run successful but silent
+    // about details until doctor runs.
+    assert_eq!(
+        crate::state_commands::static_impact_summary(&repo, None),
+        None
+    );
+    // A repository without Maven signals never reaches the helper either.
+    let bare = std::env::temp_dir().join(format!("makevn-state-bare-{}", std::process::id()));
+    fs::create_dir_all(bare.join(".git")).unwrap();
+    assert_eq!(
+        crate::state_commands::static_impact_summary(&bare, Some(OsString::from("/tmp"))),
+        None
+    );
+    // An unresolved code Java home defers the item as well.
+    // The maven fixture has no configured or resolvable Java home.
+    assert_eq!(
+        crate::state_commands::static_impact_summary(&repo, Some(OsString::from("/tmp"))),
+        None
+    );
+    fs::remove_dir_all(&repo).ok();
+    fs::remove_dir_all(&bare).ok();
+}
+
+#[test]
+fn init_fails_when_the_logs_dir_is_occupied_by_a_file() {
+    let repo = maven_repo("logs-file");
+    run(&args("init", &repo, &[])).expect("first init");
+    // Replace the logs directory with a regular file so create_dir_all
+    // fails the way the legacy helper did.
+    fs::remove_dir_all(repo.join(".makevn/logs")).unwrap();
+    fs::write(repo.join(".makevn/logs"), "occupied").unwrap();
+    let outcome = run(&args("init", &repo, &["--force"]));
+    assert!(outcome.is_err(), "{outcome:?}");
     fs::remove_dir_all(&repo).ok();
 }
