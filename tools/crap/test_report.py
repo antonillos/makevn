@@ -22,11 +22,17 @@ class CrapReportTests(unittest.TestCase):
         threshold=8,
         base_threshold=None,
         effective_threshold=8,
+        rows=1,
     ):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             for language, crap in (("rust", rust_crap), ("shell", shell_crap)):
-                (tmp / f"{language}.json").write_text(json.dumps({"entries": [{"file": f"src.{language}", "line": 1, "function": "main", "cyclomatic": 2, "coverage": 50, "crap": crap}]}))
+                entries = [
+                    {"file": f"src.{language}", "line": line, "function": "main",
+                     "cyclomatic": 2, "coverage": 50, "crap": crap}
+                    for line in range(1, rows + 1)
+                ]
+                (tmp / f"{language}.json").write_text(json.dumps({"entries": entries}))
             baseline = {"threshold": threshold, "max_warnings": {"rust": limits[0], "shell": limits[1], "total": sum(limits)}}
             (tmp / "baseline.json").write_text(json.dumps(baseline))
             args = ["python3", str(REPORTER), "--rust", str(tmp / "rust.json"), "--shell", str(tmp / "shell.json"), "--baseline", str(tmp / "baseline.json"), "--output-dir", str(tmp / "out"), "--threshold", str(effective_threshold)]
@@ -41,17 +47,38 @@ class CrapReportTests(unittest.TestCase):
         result, report = self.run_report()
         self.assertEqual(result.returncode, 0)
         self.assertEqual(report["gate"]["warnings"], {"rust": 1, "shell": 0, "total": 1})
+        self.assertNotIn(">>> CRAP failure", result.stderr)
 
     def test_gate_fails_language_regression(self):
         result, report = self.run_report(shell_crap=9)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(report["gate"]["status"], "failed")
 
+        self.assertTrue(result.stderr.startswith(">>> CRAP failure\n"))
+        self.assertTrue(result.stderr.endswith("\n<<<\n"))
+        self.assertIn("src.shell:1 main CRAP=9.00 CC=2.00 coverage=50.00%", result.stderr)
+        self.assertNotIn("src.rust:", result.stderr)
+
+    def test_failure_block_fits_ghbrief_and_keeps_findings_from_both_languages(self):
+        result, report = self.run_report(rust_crap=12, shell_crap=9, rows=300)
+        self.assertEqual(result.returncode, 1)
+        self.assertLessEqual(len(result.stderr.encode("utf-8")), 12_000)
+        self.assertIn("Total: 600/1 warnings", result.stderr)
+        self.assertIn("src.rust:26 main", result.stderr)
+        self.assertIn("src.shell:26 main", result.stderr)
+        self.assertEqual(result.stderr.count("findings omitted."), 2)
+        self.assertIn("crap-reports artifact", result.stderr)
+        self.assertTrue(result.stderr.endswith("\n<<<\n"))
+        self.assertEqual(len(report["entries"]), 600)
+
     def test_baseline_may_decrease_but_never_increase(self):
         result, _ = self.run_report(limits=(0, 0), base_limits=(1, 0))
         self.assertEqual(result.returncode, 1)  # valid reduction, current warning now breaks it
         result, report = self.run_report(limits=(2, 0), base_limits=(1, 0))
         self.assertEqual(result.returncode, 2)
+        self.assertTrue(result.stderr.startswith(">>> CRAP failure\n"))
+        self.assertIn("rust baseline cannot increase (1 -> 2)", result.stderr)
+        self.assertTrue(result.stderr.endswith("\n<<<\n"))
         self.assertIsNone(report)
 
     def test_threshold_may_decrease_but_never_increase_or_diverge(self):
@@ -67,6 +94,9 @@ class CrapReportTests(unittest.TestCase):
     def test_missing_coverage_is_infrastructure_error(self):
         result, _ = self.run_report(rust_crap=None)
         self.assertEqual(result.returncode, 2)
+        self.assertTrue(result.stderr.startswith(">>> CRAP failure\n"))
+        self.assertIn("without coverage", result.stderr)
+        self.assertTrue(result.stderr.endswith("\n<<<\n"))
 
     def test_java_report_rejects_partially_missing_coverage(self):
         with tempfile.TemporaryDirectory() as directory:

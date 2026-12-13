@@ -14,8 +14,16 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "${OUT_DIR}"
-"${ROOT_DIR}/tools/crap/rust-crap.sh"
-"${ROOT_DIR}/tools/crap/shell-crap.sh"
+collect_evidence() {
+  local status
+  "$1" || {
+    status=$?
+    printf '>>> CRAP failure\nEvidence collection failed in %s (exit %s).\nSee preceding CI output and the crap-reports artifact (target/crap).\n<<<\n' "${1##*/}" "${status}" >&2
+    return "${status}"
+  }
+}
+collect_evidence "${ROOT_DIR}/tools/crap/rust-crap.sh"
+collect_evidence "${ROOT_DIR}/tools/crap/shell-crap.sh"
 args=(--rust "${OUT_DIR}/rust-report.json" --shell "${OUT_DIR}/shell-report.json" --baseline "${BASELINE}" --output-dir "${OUT_DIR}" --threshold 8)
 [[ -z "${BASE_BASELINE}" ]] || args+=(--base-baseline "${BASE_BASELINE}")
 python3 "${ROOT_DIR}/tools/crap/report.py" "${args[@]}"

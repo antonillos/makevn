@@ -47,6 +47,42 @@ def load_json(path, description):
         raise ValueError(f"invalid {description}: {exc}") from exc
 
 
+# Leave room below ghbrief's 12,000-byte failureBlock limit.
+FAILURE_BLOCK_BYTES = 11_500
+ARTIFACT = "Full evidence: crap-reports artifact (target/crap)."
+
+
+def print_failure(lines):
+    print("\n".join([">>> CRAP failure", *lines, ARTIFACT, "<<<"]), file=sys.stderr)
+
+
+def print_ratchet_failure(failures, findings, warnings, limits, threshold):
+    lines = [f"Ratchet exceeded (CRAP > {threshold:g})."]
+    lines.extend(f"{language}: {warnings[language]}/{limits[language]} warnings"
+                 for language in warnings)
+    lines.append(f"Total: {sum(warnings.values())}/{sum(limits[lang] for lang in warnings)} warnings")
+    remaining = (FAILURE_BLOCK_BYTES - len("\n".join(lines + [ARTIFACT]).encode()) - 256) // len(failures)
+    for language in failures:
+        candidates = [entry for entry in findings if entry["language"] == language]
+        lines.append(f"{language} highest CRAP findings ({len(candidates)} total):")
+        used = 0
+        shown = 0
+        for entry in candidates:
+            row = (f"  {entry['file']}:{entry['line']} {entry['symbol']} "
+                   f"CRAP={entry['crap']:.2f} CC={entry['complexity']:.2f} "
+                   f"coverage={entry['coverage_percent']:.2f}%")
+            row = "  " + " ".join(row.split())
+            size = len(row.encode()) + 1
+            if used + size > remaining:
+                continue
+            lines.append(row)
+            used += size
+            shown += 1
+        if shown < len(candidates):
+            lines.append(f"  {len(candidates) - shown} findings omitted.")
+    print_failure(lines)
+
+
 def main():
     args = parse_args()
     try:
@@ -75,14 +111,15 @@ def main():
                 raise ValueError(f"{language} baseline cannot increase ({old_limits[language]} -> {limits[language]})")
         if limits.get("total") != limits["rust"] + limits["shell"]:
             raise ValueError("baseline total must equal the Rust and shell limits")
-    except (KeyError, TypeError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        message = " ".join(str(exc).split())
+        print_failure([f"Evidence or configuration error: {message[:2000]}"])
         return 2
 
     root = Path.cwd().resolve()
     entries = [normalized("rust", entry, root, args.threshold) for entry in rust["entries"]] + [normalized("shell", entry, root, args.threshold) for entry in shell["entries"]]
     if any(entry["crap"] is None for entry in entries):
-        print("Error: CRAP evidence has functions without coverage.", file=sys.stderr)
+        print_failure(["Evidence error: CRAP evidence has functions without coverage."])
         return 2
     entries.sort(key=lambda entry: (-entry["crap"], entry["language"], entry["file"], entry["line"]))
     warnings = {language: sum(entry["language"] == language and entry["crap"] > args.threshold for entry in entries) for language in ("rust", "shell")}
@@ -105,7 +142,10 @@ def main():
     summary = f"CRAP report completed\nGate: {status.upper()}\nRust: {warnings['rust']}/{limits['rust']} warnings\nShell: {warnings['shell']}/{limits['shell']} warnings\nTotal: {total} warnings\n"
     (out / "summary.txt").write_text(summary)
     print(summary, end="")
-    return 1 if failures else 0
+    if failures:
+        print_ratchet_failure(failures, findings, warnings, limits, args.threshold)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
