@@ -262,6 +262,21 @@ fn profile_refresh_rewrites_the_profile_and_lists_legacy_items() {
 }
 
 #[test]
+fn init_tolerates_the_dashboard_compact_option() {
+    let installed = Installed::layout(Path::new(env!("CARGO_BIN_EXE_makevn")));
+    let repo = maven_repo("compact-init");
+    // backend.sh consumed --compact for state commands; the dispatcher
+    // forwards it to the native handler only to drop it.
+    let output = installed.run(&repo, &["init", "--compact"]);
+    assert!(output.status.success(), "{}", error_text(&output));
+    assert!(repo.join(".makevn/manifest").is_file());
+    // Plain all-options order keeps the same contract.
+    let output = installed.run(&repo, &["--compact", "init"]);
+    assert!(output.status.success(), "{}", error_text(&output));
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
 fn dashboard_failure_records_the_error_in_the_detail_file() {
     let installed = Installed::layout(Path::new(env!("CARGO_BIN_EXE_makevn")));
     // A repository without Maven signals dies like the legacy: plain runs

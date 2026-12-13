@@ -1323,6 +1323,9 @@ fn dispatch_backend_invocations(
             command.arg("--makevn-native-doctor");
             command
         } else if native_state {
+            // backend.sh consumed --compact before dispatching state
+            // commands; the native state commands keep the same tolerance.
+            backend_invocation.args.retain(|arg| arg != "--compact");
             let mut command = process::Command::new(current_exe);
             command.arg("--makevn-native-state");
             command
