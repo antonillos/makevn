@@ -91,19 +91,16 @@ fn setup_repo(name: &str) -> std::path::PathBuf {
 fn run_applies_the_env_file_selection_with_the_legacy_output() {
     let repo = setup_repo("env-run");
     fs::write(repo.join("custom.env"), "OTHER=1\n").expect("env");
-    let exit = run(
-        &repo,
-        &ComposeMode::EnvFile(String::from("custom.env")),
-    );
+    let exit = run(&repo, &ComposeMode::EnvFile(String::from("custom.env")));
     assert_eq!(exit, 0);
     let config = fs::read_to_string(repo.join(".makevn/config")).unwrap();
-    assert!(config.contains("MAKEVN_COMPOSE_ENV_FILE=custom.env"), "{config}");
+    assert!(
+        config.contains("MAKEVN_COMPOSE_ENV_FILE=custom.env"),
+        "{config}"
+    );
     // An unknown selection keeps the config and reports exit 2.
     let before = fs::read(&repo.join(".makevn/config")).unwrap();
-    let exit = run(
-        &repo,
-        &ComposeMode::EnvFile(String::from("missing.env")),
-    );
+    let exit = run(&repo, &ComposeMode::EnvFile(String::from("missing.env")));
     assert_eq!(exit, 2);
     assert_eq!(fs::read(&repo.join(".makevn/config")).unwrap(), before);
     fs::remove_dir_all(&repo).ok();
@@ -122,18 +119,19 @@ fn run_reports_the_legacy_exit_codes_for_invalid_and_stale() {
 
 #[test]
 fn mode_answers_parse_errors_use_the_setup_wording() {
-    let error = mode_answers(&ComposeMode::Ports(String::from("[1]")))
-        .expect_err("non-object");
-    assert!(error.message().contains("compose_ports requires"), "{error:?}");
-    let answers = mode_answers(&ComposeMode::Ports(String::from("{}")))
-        .expect("empty object parses");
+    let error = mode_answers(&ComposeMode::Ports(String::from("[1]"))).expect_err("non-object");
+    assert!(
+        error.message().contains("compose_ports requires"),
+        "{error:?}"
+    );
+    let answers =
+        mode_answers(&ComposeMode::Ports(String::from("{}"))).expect("empty object parses");
     assert_eq!(
         answers.get("compose_ports"),
         Some(&serde_json::json!({})),
         "{answers:?}"
     );
-    let answers = mode_answers(&ComposeMode::EnvFile(String::new()))
-        .expect("empty env file");
+    let answers = mode_answers(&ComposeMode::EnvFile(String::new())).expect("empty env file");
     assert_eq!(
         answers.get("compose_env_file"),
         Some(&serde_json::Value::String(String::new())),
@@ -146,10 +144,7 @@ fn collect_diagnosis_reports_unsupported_repositories_and_applies_modes() {
     fs::create_dir_all(empty.join(".git")).expect("git");
     // An unsupported repo's diagnosis still exists; the mode fails.
     assert!(collect_diagnosis(&empty).is_some());
-    let exit = run(
-        &empty,
-        &ComposeMode::EnvFile(String::from("whatever.env")),
-    );
+    let exit = run(&empty, &ComposeMode::EnvFile(String::from("whatever.env")));
     assert_eq!(exit, 2);
     fs::remove_dir_all(&empty).ok();
 }

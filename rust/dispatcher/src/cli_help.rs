@@ -94,12 +94,16 @@ pub(super) fn maven_command_help(
         "--          Forward remaining arguments to Maven",
     ];
     if matches!(command, "verify" | "verify-it" | "verify-it-coverage") {
-        return Some((usage, description, &[
-            "--compose-file PATH|none  Override boot Compose for this execution only",
-            "--tail  Start in interactive log tail mode",
-            "--compact  Use compact non-interactive output",
-            "--  Forward remaining arguments to Maven",
-        ]));
+        return Some((
+            usage,
+            description,
+            &[
+                "--compose-file PATH|none  Override boot Compose for this execution only",
+                "--tail  Start in interactive log tail mode",
+                "--compact  Use compact non-interactive output",
+                "--  Forward remaining arguments to Maven",
+            ],
+        ));
     }
     if clean_contract {
         let options: &[&str] = &[
@@ -120,12 +124,24 @@ pub(super) fn tail_command_help(
 ) -> Option<(&'static str, &'static str, &'static [&'static str])> {
     let usage = [
         ("docker-up", "makevn [--repo PATH] docker-up [--tail]"),
-        ("docker-down", "makevn [--repo PATH] docker-down [--tail] [--owned-only]"),
+        (
+            "docker-down",
+            "makevn [--repo PATH] docker-down [--tail] [--owned-only]",
+        ),
         ("docker-ps", "makevn [--repo PATH] docker-ps [--tail]"),
         ("docker-stats", "makevn [--repo PATH] docker-stats [--tail]"),
-        ("karate-docker-up", "makevn [--repo PATH] karate-docker-up [--tail]"),
-        ("karate-docker-down", "makevn [--repo PATH] karate-docker-down [--tail] [--owned-only]"),
-    ].iter().find(|(name, _)| *name == command)?.1;
+        (
+            "karate-docker-up",
+            "makevn [--repo PATH] karate-docker-up [--tail]",
+        ),
+        (
+            "karate-docker-down",
+            "makevn [--repo PATH] karate-docker-down [--tail] [--owned-only]",
+        ),
+    ]
+    .iter()
+    .find(|(name, _)| *name == command)?
+    .1;
     let options: &[&str] = match command {
         "docker-down" | "karate-docker-down" => &[
             "--tail  Start in interactive log tail mode",

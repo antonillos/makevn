@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::mcp_execution::{effective_repo, inspection, save_record, ExecutionRecord, ExecutionStore};
+use crate::mcp_execution::{
+    effective_repo, inspection, save_record, ExecutionRecord, ExecutionStore,
+};
 use crate::mcp_server::{self, ToolCallResult};
 use crate::mcp_supervisor;
 
@@ -103,7 +105,12 @@ fn supports_daemon(tool: &Value) -> bool {
     matches!(tool.as_str(), Some("test" | "format"))
 }
 
-fn apply_daemon_preference(tool: &str, args: &mut Value, repo: &str, backend: &Path) -> Result<(), String> {
+fn apply_daemon_preference(
+    tool: &str,
+    args: &mut Value,
+    repo: &str,
+    backend: &Path,
+) -> Result<(), String> {
     if args.get("mvnd").is_some() {
         return Ok(());
     }
@@ -114,7 +121,11 @@ fn apply_daemon_preference(tool: &str, args: &mut Value, repo: &str, backend: &P
     Ok(())
 }
 
-fn daemon_worktrees(params: &mut Value, repo: &str, backend: &Path) -> Result<BTreeSet<String>, String> {
+fn daemon_worktrees(
+    params: &mut Value,
+    repo: &str,
+    backend: &Path,
+) -> Result<BTreeSet<String>, String> {
     if supports_daemon(&params["name"]) {
         let tool = params["name"].as_str().unwrap_or_default().to_owned();
         let args = &mut params["arguments"];
@@ -126,7 +137,10 @@ fn daemon_worktrees(params: &mut Value, repo: &str, backend: &Path) -> Result<BT
         return Ok(BTreeSet::new());
     }
     let parallel = params["name"] == "parallel_run";
-    let Some(steps) = params.pointer_mut("/arguments/steps").and_then(Value::as_array_mut) else {
+    let Some(steps) = params
+        .pointer_mut("/arguments/steps")
+        .and_then(Value::as_array_mut)
+    else {
         return Ok(BTreeSet::new());
     };
     let writes = if parallel {
@@ -139,7 +153,10 @@ fn daemon_worktrees(params: &mut Value, repo: &str, backend: &Path) -> Result<BT
 
 fn workflow_write_counts(steps: &[Value], repo: &str) -> Result<HashMap<String, usize>, String> {
     let mut writes = HashMap::new();
-    for step in steps.iter().filter(|step| !inspection(step["tool"].as_str().unwrap_or_default())) {
+    for step in steps
+        .iter()
+        .filter(|step| !inspection(step["tool"].as_str().unwrap_or_default()))
+    {
         let worktree = effective_repo(&step["arguments"], Some(repo))?;
         *writes.entry(worktree).or_insert(0) += 1;
     }
@@ -153,18 +170,33 @@ fn workflow_daemon_worktrees(
     backend: &Path,
 ) -> Result<BTreeSet<String>, String> {
     let mut worktrees = BTreeSet::new();
-    for step in steps.iter_mut().filter(|step| supports_daemon(&step["tool"])) {
+    for step in steps
+        .iter_mut()
+        .filter(|step| supports_daemon(&step["tool"]))
+    {
         let tool = step["tool"].as_str().unwrap_or_default().to_owned();
         let args = &mut step["arguments"];
         let worktree = effective_repo(args, Some(repo))?;
-        if configure_workflow_daemon(&tool, args, &worktree, writes.get(&worktree).copied().unwrap_or_default(), backend)? {
+        if configure_workflow_daemon(
+            &tool,
+            args,
+            &worktree,
+            writes.get(&worktree).copied().unwrap_or_default(),
+            backend,
+        )? {
             worktrees.insert(worktree);
         }
     }
     Ok(worktrees)
 }
 
-fn configure_workflow_daemon(tool: &str, args: &mut Value, worktree: &str, writes: usize, backend: &Path) -> Result<bool, String> {
+fn configure_workflow_daemon(
+    tool: &str,
+    args: &mut Value,
+    worktree: &str,
+    writes: usize,
+    backend: &Path,
+) -> Result<bool, String> {
     if writes > 1 {
         if args["mvnd"] == true {
             return Err(format!("Parallel Maven Daemon {tool} shares worktree {worktree} with another build. Use composite_run or separate worktrees."));
@@ -184,13 +216,17 @@ fn preferred_daemon(repo: &str, backend: &Path) -> bool {
         return false;
     };
     Command::new("bash")
-        .args(["-c", r#"
+        .args([
+            "-c",
+            r#"
             source "$1"
             base_path="$(makevn_detect_maven_base_path "$2")"
             [[ -n "$base_path" ]] || exit 1
             makevn_mvnd_status "$2" "$base_path"
             [[ "$MAKEVN_MVND_STATUS" == mvnd ]]
-        "#, "makevn-mvnd-preference"])
+        "#,
+            "makevn-mvnd-preference",
+        ])
         .arg(install_root.join("libexec/makevn/common.sh"))
         .arg(repo)
         .current_dir(repo)
@@ -308,11 +344,14 @@ impl McpSession {
             return self.write_tool_response(json!({"jsonrpc":"2.0", "id":id, "result":result}));
         }
         if let Err(error) = mcp_server::validate_call(&params) {
-            return self.write_tool_response(mcp_server::tool_validation_response(id, &params, error));
+            return self
+                .write_tool_response(mcp_server::tool_validation_response(id, &params, error));
         }
         match self.launch(id.clone(), params.clone()) {
             Ok(()) => Ok(()),
-            Err(error) => self.write_tool_response(mcp_server::tool_failure_response(id, &params, error)),
+            Err(error) => {
+                self.write_tool_response(mcp_server::tool_failure_response(id, &params, error))
+            }
         }
     }
 
@@ -431,7 +470,8 @@ impl McpSession {
                 exit_code: 0,
                 duration_ms: 0,
                 doctor_snapshot: None,
-                next_suggestion: None, test_failures: None,
+                next_suggestion: None,
+                test_failures: None,
             },
             params,
         );
@@ -556,9 +596,12 @@ fn add_identity(result: &mut Value, record: &ExecutionRecord) {
     if record.state == "cancelled" && result["structuredContent"]["tool"] == record.command {
         result["structuredContent"]["message"] =
             json!("MakeVN execution cancelled; logs preserved.");
-        result["structuredContent"]["nextSuggestion"] =
-            json!(format!("Execution cancelled; inspect its preserved logs before retrying. {}",
-                result["structuredContent"]["nextSuggestion"].as_str().unwrap_or_default()));
+        result["structuredContent"]["nextSuggestion"] = json!(format!(
+            "Execution cancelled; inspect its preserved logs before retrying. {}",
+            result["structuredContent"]["nextSuggestion"]
+                .as_str()
+                .unwrap_or_default()
+        ));
     }
     let logs = result["structuredContent"]["logPaths"]
         .as_array_mut()
@@ -601,7 +644,8 @@ fn cleanup_control(store: &ExecutionStore, params: &Value) -> Result<Value, Stri
             exit_code: 0,
             duration_ms: 0,
             doctor_snapshot: None,
-            next_suggestion: None, test_failures: None,
+            next_suggestion: None,
+            test_failures: None,
         },
         params,
     );
@@ -650,7 +694,8 @@ fn control_tool(name: &str, description: &str) -> Value {
     let mut output = mcp_server::result_schema(name);
     let input = if name == "execution_logs" {
         output["properties"]["execution"] = crate::mcp_execution::record_schema();
-        output["properties"]["untrustedData"]["properties"]["executionLogs"] = crate::execution_logs::schema();
+        output["properties"]["untrustedData"]["properties"]["executionLogs"] =
+            crate::execution_logs::schema();
         crate::execution_logs::input_schema()
     } else if name == "execution_cleanup" {
         output["properties"]["cleanup"] = crate::execution_retention::schema();

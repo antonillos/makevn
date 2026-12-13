@@ -16,14 +16,17 @@ pub(crate) fn extract(output: String, tool: &str, params: &Value) -> (String, Op
         return (output, None);
     }
     let mut diagram = None;
-    let lines: Vec<&str> = output.lines().filter(|line| {
-        if let Some(value) = payload(line) {
-            diagram = Some(value);
-            false
-        } else {
-            true
-        }
-    }).collect();
+    let lines: Vec<&str> = output
+        .lines()
+        .filter(|line| {
+            if let Some(value) = payload(line) {
+                diagram = Some(value);
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
     (lines.join("\n"), diagram)
 }
 

@@ -87,7 +87,7 @@ fn result_properties(tool: &str) -> Value {
             properties["repository_analysis"] = json!({"type": "object"});
             properties["interactive_setup"] = crate::mcp_doctor::setup_schema();
             properties["compose_project_scope"] = json!({"type": "string"});
-    properties["compose_worktree_ports"] = json!({"type": ["object", "null"]});
+            properties["compose_worktree_ports"] = json!({"type": ["object", "null"]});
             properties["compose_env_file"] = json!({"type": "string"});
             properties["docker_bind_mounts"] = json!({"type": "object"});
             properties["docker_e2e_compose"] = json!({"type": ["object", "null"]});
@@ -139,7 +139,7 @@ pub(crate) fn result_schema(tool: &str) -> Value {
     }
     if tool.starts_with("docker_") || tool.starts_with("karate_docker_") {
         data["dockerDiagnosis"] = json!({"type": "object", "required": ["code"]});
-    data["composeWorktreePorts"] = json!({"type": "object"});
+        data["composeWorktreePorts"] = json!({"type": "object"});
     }
     if reports_test_failures(tool) {
         advertise_test_failures(data);
@@ -385,7 +385,8 @@ fn docker_diagnosis(tool: &str, output: &str) -> Option<Value> {
 
 fn attach_worktree_ports(data: &mut Value, output: &str) {
     if let Some(report) = output.lines().rev().find_map(|line| {
-        serde_json::from_str::<Map<String, Value>>(line.strip_prefix("Compose worktree ports: ")?).ok()
+        serde_json::from_str::<Map<String, Value>>(line.strip_prefix("Compose worktree ports: ")?)
+            .ok()
     }) {
         data["composeWorktreePorts"] = Value::Object(report);
     }
@@ -479,7 +480,8 @@ fn attach_legacy_worktree_ports(structured: &mut Value, snapshot: &Value) {
     if let Some(repo) = analysis["repo_root"].as_str() {
         let state = |key: &str| {
             crate::compose_docker::worktree_port_state(
-                Path::new(repo), analysis[key].as_str().unwrap_or_default(),
+                Path::new(repo),
+                analysis[key].as_str().unwrap_or_default(),
             )
         };
         structured["compose_worktree_ports"] = json!({

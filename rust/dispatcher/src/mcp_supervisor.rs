@@ -56,11 +56,18 @@ impl DaemonGroup {
     ) -> Result<i32, String> {
         if let Some(group) = groups.get_mut(repo) {
             let id = group.owner.id() as i32;
-            if group.owner.try_wait().map_err(|error| error.to_string())?.is_none() {
+            if group
+                .owner
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
                 return Ok(id);
             }
             if group_alive(id) {
-                return Err("The previous Maven Daemon group is still active for this worktree".into());
+                return Err(
+                    "The previous Maven Daemon group is still active for this worktree".into(),
+                );
             }
         }
         let group = Self::start(executable)?;
@@ -173,9 +180,21 @@ pub fn run() -> Result<i32, String> {
         cancelled: AtomicBool::new(false),
         cancellation_started: OnceLock::new(),
         command_index: AtomicUsize::new(0),
-        daemon_groups: Mutex::new(config.daemon_groups.into_iter().map(|(repo, group)| {
-            (repo, DaemonLease { group: Some(group), replacement: None })
-        }).collect()),
+        daemon_groups: Mutex::new(
+            config
+                .daemon_groups
+                .into_iter()
+                .map(|(repo, group)| {
+                    (
+                        repo,
+                        DaemonLease {
+                            group: Some(group),
+                            replacement: None,
+                        },
+                    )
+                })
+                .collect(),
+        ),
     });
     WORKER
         .set(worker.clone())
@@ -267,7 +286,9 @@ impl ExecutionWorker {
 
     fn daemon_group(&self, repo: &str) -> Result<i32, String> {
         let mut groups = self.daemon_groups.lock().unwrap();
-        let lease = groups.get_mut(repo).ok_or("Maven Daemon worktree was not reserved")?;
+        let lease = groups
+            .get_mut(repo)
+            .ok_or("Maven Daemon worktree was not reserved")?;
         if let Some(group) = lease.group {
             return Ok(group);
         }

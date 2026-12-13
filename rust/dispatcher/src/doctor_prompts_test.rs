@@ -3,7 +3,7 @@
 use crate::doctor_cli::answer_pending;
 use crate::doctor_core::DoctorDiagnosis;
 use crate::doctor_prompts::{
-    PendingDecisions, PromptFlow, PromptIo, pending_decisions, prompting_allowed, read_answer,
+    pending_decisions, prompting_allowed, read_answer, PendingDecisions, PromptFlow, PromptIo,
 };
 use std::fs;
 use std::path::PathBuf;
