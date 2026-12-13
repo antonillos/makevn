@@ -42,7 +42,13 @@ fn native_init_creates_the_legacy_state_files_on_a_fresh_worktree() {
         fs::read_to_string(state.join("config")).unwrap(),
         super::DEFAULT_CONFIG
     );
-    assert_eq!(fs::read_to_string(state.join("profile.env")).unwrap(), "");
+    // Native init refreshes the detected profile like legacy cmd_init.
+    let profile = fs::read_to_string(state.join("profile.env")).unwrap();
+    assert!(
+        profile.contains("# makevn detected repository profile"),
+        "{profile}"
+    );
+    assert!(profile.contains("GENERATED_AT="), "{profile}");
     assert!(state.join("state.json").is_file());
     assert_eq!(
         super::initialization_status(&repo).unwrap(),
@@ -53,6 +59,29 @@ fn native_init_creates_the_legacy_state_files_on_a_fresh_worktree() {
         .unwrap()
         .contains(&format!("makevn_version={}", super::MAKEVN_VERSION)));
     assert!(!super::native_init(&repo, false).unwrap().created.is_empty() == false);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn native_init_persists_workflow_detected_maven_flags_in_the_profile() {
+    let repo = maven_repo("native-init-workflow-flags");
+    let workflow = repo.join(".github/workflows");
+    fs::create_dir_all(&workflow).unwrap();
+    fs::write(
+        workflow.join("ci.yml"),
+        "jobs:\n  build:\n    steps:\n      - run: ./mvnw -B -DskipTests=false verify\n",
+    )
+    .unwrap();
+    super::native_init(&repo, false).unwrap();
+    let profile = fs::read_to_string(repo.join(".makevn/profile.env")).unwrap();
+    assert!(
+        profile.contains("MAKEVN_PROFILE_WORKFLOW_FILES=.github/workflows/ci.yml"),
+        "{profile}"
+    );
+    assert!(
+        profile.contains("MAKEVN_PROFILE_MAVEN_CLI_FLAGS=-B\n"),
+        "{profile}"
+    );
     fs::remove_dir_all(repo).unwrap();
 }
 

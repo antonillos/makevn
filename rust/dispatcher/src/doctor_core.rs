@@ -1531,6 +1531,7 @@ pub(crate) fn native_init(repo_root: &Path, force: bool) -> Result<InitOutcome, 
     }
     create_state_dir(&state)?;
     let created = init_settings(&state)?;
+    refresh_detected_profile(repo_root)?;
     refresh_versioned_state(&state, force)?;
     let created = if had_manifest {
         // Legacy `init --force` restores the current-version manifest
@@ -1543,6 +1544,14 @@ pub(crate) fn native_init(repo_root: &Path, force: bool) -> Result<InitOutcome, 
         created,
         already_initialized: false,
     })
+}
+
+/// Legacy init calls `makevn_refresh_profile` unconditionally after the
+/// config write: workflows-detected Maven flags and profiles persist here
+/// because downstream commands read only the saved profile.
+fn refresh_detected_profile(repo_root: &Path) -> Result<(), String> {
+    let base = detect_maven_base_path(repo_root)?;
+    crate::doctor_profile::refresh_profile(repo_root, base.as_deref())
 }
 
 /// The settings files this run creates, each reported when newly written.
