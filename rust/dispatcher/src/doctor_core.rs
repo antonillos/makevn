@@ -1596,7 +1596,7 @@ fn init_already_done(state: &Path, force: bool) -> bool {
 }
 
 /// The `cmd_init` guard: a repository without Maven signals rejects the run.
-fn init_requires_maven(repo_root: &Path) -> Result<(), String> {
+pub(crate) fn init_requires_maven(repo_root: &Path) -> Result<(), String> {
     match detect_maven_base_path(repo_root) {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(String::from(
@@ -1668,7 +1668,7 @@ fn repo_root_display(state_dir: &Path) -> String {
 }
 
 /// The UTC wall clock in the legacy `date -u +%Y-%m-%dT%H:%M:%SZ` shape.
-fn now_utc() -> String {
+pub(crate) fn now_utc() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_secs())

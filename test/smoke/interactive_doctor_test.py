@@ -101,6 +101,11 @@ def terminal(binary, repo, env, command="doctor", compact=True, prompt=False):
 def verify(binary):
     with tempfile.TemporaryDirectory(prefix="makevn-interactive-doctor-") as folder:
         repo = Path(folder)
+        # The state commands run natively in the dispatcher; `init` needs a
+        # real Maven repository instead of the fake backend loopback.
+        (repo / "pom.xml").write_text(
+            "<project><modelVersion>4.0.0</modelVersion></project>"
+        )
         script = repo / "libexec/makevn/backend.sh"
         script.parent.mkdir(parents=True)
         common = Path(__file__).resolve().parents[2] / "libexec/makevn/common.sh"
