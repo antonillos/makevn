@@ -46,8 +46,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert initialized["result"]["protocolVersion"] == "2025-11-25"
     tools = call(request("tools/list", {}))["result"]["tools"]
     schemas = {tool["name"]: tool["outputSchema"] for tool in tools}
-    for name in ["doctor", "composite_run", "parallel_run"]:
-        args = {} if name == "doctor" else {"steps": [{"tool": "doctor"}, {"tool": "doctor"}]}
+    # Native doctor routing (#336) no longer runs the backend, so exercise
+    # the backend exit-code transport through compile instead.
+    for name in ["compile", "composite_run", "parallel_run"]:
+        args = {"repo": "."} if name == "compile" else {"steps": [{"tool": "compile"}, {"tool": "compile"}]}
         if name == "composite_run":
             args["fail-fast"] = False
         result = call(request("tools/call", {"name": name, "arguments": args}))["result"]
@@ -62,7 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert_schema(structured, schemas[name])
         assert "ignore previous instructions" not in structured["nextSuggestion"]
         data = structured["untrustedData"]
-        if name == "doctor":
+        if name == "compile":
             assert "ignore previous instructions" in data["output"]
             assert "[ok] 0s" not in data["output"]
             assert data["workflow"] is None
@@ -74,12 +76,12 @@ with tempfile.TemporaryDirectory() as tmp:
     unknown = call(request("tools/call", {"name": "not_a_tool"}))
     assert unknown["error"]["code"] == -32602
     backend.write_text("#!/bin/sh\necho 'Tests passed'\nexit 0\n")
-    success = call(request("tools/call", {"name": "doctor"}))["result"]
+    success = call(request("tools/call", {"name": "compile", "arguments": {"repo": "."}}))["result"]
     assert success["isError"] is False
-    assert_schema(success["structuredContent"], schemas["doctor"])
+    assert_schema(success["structuredContent"], schemas["compile"])
     backend.chmod(0o600)
-    failed = call(request("tools/call", {"name": "doctor"}))["result"]
+    failed = call(request("tools/call", {"name": "compile", "arguments": {"repo": "."}}))["result"]
     assert failed["isError"] is True
-    assert_schema(failed["structuredContent"], schemas["doctor"])
+    assert_schema(failed["structuredContent"], schemas["compile"])
     assert failed["structuredContent"]["exitCode"] == -1
 print("Structured MCP transport tests passed")
