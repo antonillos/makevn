@@ -19,7 +19,11 @@ fn replacing_the_executable_warns_existing_sessions_and_preserves_guidance() {
     std::fs::rename(&replacement, &executable).unwrap();
     add_stale_session_warning(&mut response, original, &executable);
     let mut current_session = unchanged.clone();
-    add_stale_session_warning(&mut current_session, executable_revision(&executable), &executable);
+    add_stale_session_warning(
+        &mut current_session,
+        executable_revision(&executable),
+        &executable,
+    );
     let mut rpc_error = json!({"id": 2, "error": {"code": -32602, "message": "invalid params"}});
     let unchanged_error = rpc_error.clone();
     add_stale_session_warning(&mut rpc_error, original, &executable);
@@ -30,10 +34,13 @@ fn replacing_the_executable_warns_existing_sessions_and_preserves_guidance() {
     let next = data["nextSuggestion"].as_str().unwrap();
     assert!(next.contains(env!("CARGO_PKG_VERSION")));
     assert!(next.contains("Reconnect the MakeVN MCP server after active executions finish"));
-    let previous = unchanged["result"]["structuredContent"]["nextSuggestion"].as_str().unwrap();
+    let previous = unchanged["result"]["structuredContent"]["nextSuggestion"]
+        .as_str()
+        .unwrap();
     assert!(next.ends_with(previous));
     assert_eq!(result["isError"], true);
-    let mirrored: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let mirrored: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&mirrored, data);
     assert_eq!(current_session, unchanged);
     assert_eq!(rpc_error, unchanged_error);
@@ -46,16 +53,24 @@ fn format_daemon_is_managed_directly_and_in_workflows() {
     let expected = BTreeSet::from([repo.clone()]);
     let backend = Path::new("/unused/makevn");
     let mut direct = json!({"name":"format","arguments":{"apply":true,"mvnd":true}});
-    assert_eq!(daemon_worktrees(&mut direct, &repo, backend).unwrap(), expected);
+    assert_eq!(
+        daemon_worktrees(&mut direct, &repo, backend).unwrap(),
+        expected
+    );
     assert_eq!(direct["arguments"]["repo"], repo);
     direct["arguments"]["mvnd"] = json!(false);
-    assert!(daemon_worktrees(&mut direct, &repo, backend).unwrap().is_empty());
+    assert!(daemon_worktrees(&mut direct, &repo, backend)
+        .unwrap()
+        .is_empty());
 
     let mut workflow = json!({"name":"composite_run","arguments":{"steps":[
         {"tool":"format","arguments":{"mvnd":true}},
         {"tool":"test","arguments":{"mvnd":true,"name":"ExampleTest"}}
     ]}});
-    assert_eq!(daemon_worktrees(&mut workflow, &repo, backend).unwrap(), expected);
+    assert_eq!(
+        daemon_worktrees(&mut workflow, &repo, backend).unwrap(),
+        expected
+    );
     for step in workflow["arguments"]["steps"].as_array().unwrap() {
         assert_eq!(step["arguments"]["repo"], repo);
     }
@@ -67,23 +82,36 @@ fn format_daemon_is_managed_directly_and_in_workflows() {
 
 #[test]
 fn cancellation_preserves_tool_guidance_and_mirrors_the_final_result() {
-    for tool in ["docker_up", "docker_down", "docker_ps", "docker_stats",
-        "docker_ps_required", "karate_docker_up", "karate_docker_down", "karate_all"] {
+    for tool in [
+        "docker_up",
+        "docker_down",
+        "docker_ps",
+        "docker_stats",
+        "docker_ps_required",
+        "karate_docker_up",
+        "karate_docker_down",
+        "karate_all",
+    ] {
         let result = ToolCallResult {
             output: "startup interrupted".into(),
             exit_code: -1,
             duration_ms: 1,
             doctor_snapshot: None,
-            next_suggestion: None, test_failures: None,
+            next_suggestion: None,
+            test_failures: None,
         };
         let mut response = mcp_server::standard_tool_result(&result, &json!({"name": tool}));
-        let original = response["structuredContent"]["nextSuggestion"].as_str().unwrap().to_owned();
+        let original = response["structuredContent"]["nextSuggestion"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let record: ExecutionRecord = serde_json::from_value(json!({
             "executionId": "execution", "sessionId": "session", "command": tool,
             "repo": "/repo", "pr": null, "repositories": ["/repo"], "pullRequests": [],
             "startedAtMs": 0, "durationMs": 1, "state": "cancelled",
             "logPaths": ["supervisor.log"], "exitCode": -1, "currentPhase": null
-        })).unwrap();
+        }))
+        .unwrap();
 
         add_identity(&mut response, &record);
 
@@ -96,7 +124,8 @@ fn cancellation_preserves_tool_guidance_and_mirrors_the_final_result() {
         assert_eq!(data["logPaths"], json!(["supervisor.log"]));
         assert_eq!(data["exitCode"], -1);
         assert_eq!(response["isError"], true);
-        let mirrored: Value = serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+        let mirrored: Value =
+            serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(&mirrored, data);
     }
 }
@@ -104,13 +133,31 @@ fn cancellation_preserves_tool_guidance_and_mirrors_the_final_result() {
 #[test]
 fn cleanup_tool_exposes_options_and_structured_counts() {
     let tools = control_tools();
-    let tool = tools.iter().find(|tool| tool["name"] == "execution_cleanup").unwrap();
+    let tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "execution_cleanup")
+        .unwrap();
     assert!(!control_name("execution_cleanup"));
-    assert_eq!(tool["inputSchema"]["properties"]["dryRun"]["type"], "boolean");
-    assert_eq!(tool["outputSchema"]["properties"]["cleanup"]["properties"]["logsDeleted"]["type"], "integer");
-    assert!(validate_control_arguments(&json!({"name":"execution_cleanup","arguments":{"retentionDays":7,"dryRun":true}})).is_ok());
-    assert!(validate_control_arguments(&json!({"name":"execution_cleanup","arguments":{"dryRun":"yes"}})).is_err());
-    assert!(validate_control_arguments(&json!({"name":"execution_cleanup","arguments":{"unknown":true}})).is_err());
+    assert_eq!(
+        tool["inputSchema"]["properties"]["dryRun"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        tool["outputSchema"]["properties"]["cleanup"]["properties"]["logsDeleted"]["type"],
+        "integer"
+    );
+    assert!(validate_control_arguments(
+        &json!({"name":"execution_cleanup","arguments":{"retentionDays":7,"dryRun":true}})
+    )
+    .is_ok());
+    assert!(validate_control_arguments(
+        &json!({"name":"execution_cleanup","arguments":{"dryRun":"yes"}})
+    )
+    .is_err());
+    assert!(validate_control_arguments(
+        &json!({"name":"execution_cleanup","arguments":{"unknown":true}})
+    )
+    .is_err());
 }
 
 #[test]
@@ -119,17 +166,26 @@ fn failed_execution_suggests_the_registered_log_query_and_preserves_guidance() {
     let params = json!({"name":"execution_logs","arguments":{"executionId":id,"tail":40,"contains":"ERROR"}});
     assert!(control_name("execution_logs"));
     assert!(validate_control_arguments(&params).is_ok());
-    let tool = control_tools().into_iter().find(|tool| tool["name"] == "execution_logs").unwrap();
-    assert_eq!(tool["outputSchema"]["properties"]["untrustedData"]["properties"]["executionLogs"]["type"], "object");
+    let tool = control_tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "execution_logs")
+        .unwrap();
+    assert_eq!(
+        tool["outputSchema"]["properties"]["untrustedData"]["properties"]["executionLogs"]["type"],
+        "object"
+    );
 
     let record: ExecutionRecord = serde_json::from_value(json!({
         "executionId":id, "sessionId":"session", "command":"compile", "repo":"/repo",
         "repositories":["/repo"], "pullRequests":[], "startedAtMs":0, "durationMs":1,
         "state":"failed", "logPaths":[], "exitCode":1
-    })).unwrap();
+    }))
+    .unwrap();
     let mut result = json!({"structuredContent":{"nextSuggestion":"Check the compiler error."}});
     suggest_execution_logs(&mut result, &record);
-    let guidance = result["structuredContent"]["nextSuggestion"].as_str().unwrap();
+    let guidance = result["structuredContent"]["nextSuggestion"]
+        .as_str()
+        .unwrap();
     assert!(guidance.contains(&format!("execution_logs {}", json!({"executionId":id}))));
     assert!(guidance.starts_with("Check the compiler error."));
 }

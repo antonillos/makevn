@@ -30,8 +30,17 @@ fn reports_worktree_port_assignments_without_reporting_invalid_state() {
     let repo = scratch("worktree-port-state");
     let compose = write_compose(&repo, "services: {}\n");
     let compose_path = compose.to_str().unwrap();
-    assert_eq!(worktree_port_state(&repo, compose_path)["status"], "unassigned");
-    let digest = digest_hex(compose.canonicalize().unwrap().as_os_str().as_encoded_bytes());
+    assert_eq!(
+        worktree_port_state(&repo, compose_path)["status"],
+        "unassigned"
+    );
+    let digest = digest_hex(
+        compose
+            .canonicalize()
+            .unwrap()
+            .as_os_str()
+            .as_encoded_bytes(),
+    );
     let state_dir = repo.join(".makevn");
     std::fs::create_dir(&state_dir).unwrap();
     let state = state_dir.join(format!("compose-ports-{digest}.json"));
@@ -41,7 +50,10 @@ fn reports_worktree_port_assignments_without_reporting_invalid_state() {
         json!({"status": "assigned", "source": "worktree", "ports": {"POSTGRES_HOST_PORT": "25432"}}),
     );
     std::fs::write(state, r#"{"POSTGRES_HOST_PORT":"invalid"}"#).unwrap();
-    assert_eq!(worktree_port_state(&repo, compose_path), json!({"status": "invalid", "ports": {}}));
+    assert_eq!(
+        worktree_port_state(&repo, compose_path),
+        json!({"status": "invalid", "ports": {}})
+    );
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
@@ -397,12 +409,8 @@ fn doctor_diagnostics_walks_bind_volumes_and_published_ports() {
     // An empty host source directory is an empty_source check.
     std::fs::create_dir_all(compose.parent().unwrap().join("data")).unwrap();
     let mut empty_model = model.clone();
-    empty_model["services"]["db"]["volumes"][0]["source"] = json!(compose
-        .parent()
-        .unwrap()
-        .join("data")
-        .display()
-        .to_string());
+    empty_model["services"]["db"]["volumes"][0]["source"] =
+        json!(compose.parent().unwrap().join("data").display().to_string());
     let _empty_fake = Scoped::install(fake_chain(&empty_model, &[]));
     let empty = doctor_stack_diagnostics(&repo, &compose_name);
     assert_eq!(

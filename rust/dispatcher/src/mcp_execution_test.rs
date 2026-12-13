@@ -94,7 +94,8 @@ fn named_tests_share_worktree_locks_across_registries() {
     }
     let alias = worktrees.0.join("alias");
     symlink(&left, &alias).unwrap();
-    let named_test = |repo: &Path| json!({"name":"test","arguments":{"repo":repo,"name":"ExampleTest"}});
+    let named_test =
+        |repo: &Path| json!({"name":"test","arguments":{"repo":repo,"name":"ExampleTest"}});
     let (_, locks) = first.prepare(&named_test(&left)).unwrap();
 
     let conflict = second.prepare(&named_test(&alias)).err().unwrap();

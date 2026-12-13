@@ -196,7 +196,11 @@ pub(crate) fn print_runtime_scope(args: &[OsString]) -> Result<(), String> {
                 println!("{arg}");
             }
         }
-        _ => return Err(String::from("Expected a repository path and optional Compose file.")),
+        _ => {
+            return Err(String::from(
+                "Expected a repository path and optional Compose file.",
+            ))
+        }
     }
     Ok(())
 }
@@ -233,9 +237,12 @@ pub(crate) fn worktree_port_state(repo: &Path, compose: &str) -> serde_json::Val
 }
 
 pub(crate) fn worktree_port_file(repo: &Path, compose: &Path) -> PathBuf {
-    let path = compose.canonicalize().unwrap_or_else(|_| compose.to_path_buf());
+    let path = compose
+        .canonicalize()
+        .unwrap_or_else(|_| compose.to_path_buf());
     let digest = digest_hex(path.as_os_str().as_encoded_bytes());
-    repo.join(".makevn").join(format!("compose-ports-{digest}.json"))
+    repo.join(".makevn")
+        .join(format!("compose-ports-{digest}.json"))
 }
 
 fn digest_hex(bytes: &[u8]) -> String {
@@ -270,7 +277,10 @@ pub(crate) fn doctor_stack_diagnostics(repo: &Path, compose: &str) -> serde_json
         return unavailable;
     };
     let checks = volume_checks(&model);
-    let status = if checks.iter().any(|check| check["status"].as_str() == Some("error")) {
+    let status = if checks
+        .iter()
+        .any(|check| check["status"].as_str() == Some("error"))
+    {
         "error"
     } else {
         "checked"
@@ -335,8 +345,7 @@ fn volume_check(service: &str, volume: &Value) -> Option<Value> {
     if volume["type"].as_str() != Some("bind") {
         return None;
     }
-    let (Some(source), Some(target)) =
-        (volume["source"].as_str(), volume["target"].as_str())
+    let (Some(source), Some(target)) = (volume["source"].as_str(), volume["target"].as_str())
     else {
         return None;
     };

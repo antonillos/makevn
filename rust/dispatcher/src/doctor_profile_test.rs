@@ -505,15 +505,13 @@ fn describe_maven_reports_an_unreadable_wrapper_declaration() {
     std::fs::create_dir_all(dir.join(".mvn/wrapper")).expect("wrapper dir");
     std::fs::write(dir.join("pom.xml"), "<project/>").expect("pom");
     std::fs::write(dir.join("mvnw"), "#!/bin/sh\n").expect("wrapper");
-    std::fs::write(dir.join(".mvn/wrapper/maven-wrapper.properties"), "other=1\n")
-        .expect("bad props");
-    let error = super::describe_maven(
-        &dir.join("pom.xml"),
-        "mvnw",
-        &dir,
-        None,
+    std::fs::write(
+        dir.join(".mvn/wrapper/maven-wrapper.properties"),
+        "other=1\n",
     )
-    .expect_err("wrapper failure");
+    .expect("bad props");
+    let error = super::describe_maven(&dir.join("pom.xml"), "mvnw", &dir, None)
+        .expect_err("wrapper failure");
     assert!(
         error.contains("Maven version unresolved or incompatible"),
         "{error}"
@@ -542,8 +540,13 @@ fn describe_maven_honors_the_wrapper_declaration_and_enforcer_rule() {
         "distributionUrl=https://dl/apache-maven-3.9.9-bin.zip\n",
     )
     .expect("props");
-    let summary = super::describe_maven(&dir.join("pom.xml"), "mvnw", &dir, None)
-        .expect("summary");
-    assert!(summary.contains("3.9.9 (wrapper declaration; runtime not probed)"), "{summary}");
-    assert!(summary.contains("required: [3.6,); compatible"), "{summary}");
+    let summary = super::describe_maven(&dir.join("pom.xml"), "mvnw", &dir, None).expect("summary");
+    assert!(
+        summary.contains("3.9.9 (wrapper declaration; runtime not probed)"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("required: [3.6,); compatible"),
+        "{summary}"
+    );
 }

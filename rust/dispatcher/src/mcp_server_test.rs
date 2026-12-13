@@ -2355,7 +2355,10 @@ fn doctor_compose_routing_detects_discovered_and_configured_files() {
     fs::remove_dir_all(&repo).unwrap();
 }
 
-fn call_native_doctor(tool: &str, args: serde_json::Value) -> Result<super::ToolCallResult, String> {
+fn call_native_doctor(
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<super::ToolCallResult, String> {
     super::handle_native_doctor(tool, args.as_object().unwrap())
 }
 
@@ -2562,7 +2565,10 @@ fn native_doctor_pending_questions_match_the_smoke_contract() {
         .iter()
         .find(|q| q["id"] == "karate_app_profiles")
         .unwrap();
-    assert!(karate["prompt"].as_str().unwrap().contains("local"), "{karate}");
+    assert!(
+        karate["prompt"].as_str().unwrap().contains("local"),
+        "{karate}"
+    );
     fs::remove_dir_all(&repo).unwrap();
 }
 #[test]
@@ -2615,7 +2621,8 @@ fn legacy_doctor_reports_worktree_ports_only_when_snapshot_lacks_them() {
         result["compose_worktree_ports"],
         serde_json::json!({"boot": null, "karate": null})
     );
-    snapshot["compose_worktree_ports"] = serde_json::json!({"karate": {"ports": {"DB_HOST_PORT": "52001"}}});
+    snapshot["compose_worktree_ports"] =
+        serde_json::json!({"karate": {"ports": {"DB_HOST_PORT": "52001"}}});
     let mut native = serde_json::json!({});
     super::attach_legacy_worktree_ports(&mut native, &snapshot);
     assert_eq!(native, serde_json::json!({}));

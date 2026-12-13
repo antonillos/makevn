@@ -64,9 +64,12 @@ fn main() {
             Ok(()) => return,
             Err(error) => {
                 if args.first().is_some_and(|mode| mode == "prepare") {
-                    eprintln!("Docker diagnosis: {}", serde_json::json!({
-                        "code": "worktree_port_assignment_failed", "detail": error
-                    }));
+                    eprintln!(
+                        "Docker diagnosis: {}",
+                        serde_json::json!({
+                            "code": "worktree_port_assignment_failed", "detail": error
+                        })
+                    );
                 }
                 exit_with_error(error)
             }

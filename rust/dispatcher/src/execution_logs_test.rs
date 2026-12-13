@@ -9,7 +9,10 @@ fn failure_tail_prefers_latest_captured_step_and_ignores_external_receipts() {
     let id = crate::mcp_execution::new_id().unwrap();
     let directory = root.join(&id);
     crate::mcp_execution::private_directory(&directory).unwrap();
-    let store = ExecutionStore { root, session_id: id.clone() };
+    let store = ExecutionStore {
+        root,
+        session_id: id.clone(),
+    };
     let stdout = directory.join("2.stdout.log");
     let stderr = directory.join("2.stderr.log");
     let record: ExecutionRecord = serde_json::from_value(json!({
@@ -20,14 +23,24 @@ fn failure_tail_prefers_latest_captured_step_and_ignores_external_receipts() {
     .unwrap();
     fs::write(directory.join("0.stdout.log"), "earlier step\n").unwrap();
     fs::write(directory.join("supervisor.log"), "supervisor message\n").unwrap();
-    assert_eq!(failure_tail(&store, &record).unwrap()["lines"], json!(["supervisor message"]));
+    assert_eq!(
+        failure_tail(&store, &record).unwrap()["lines"],
+        json!(["supervisor message"])
+    );
 
     fs::write(&stdout, "latest stdout\n").unwrap();
     symlink(directory.join("0.stdout.log"), &stderr).unwrap();
-    assert_eq!(failure_tail(&store, &record).unwrap()["lines"], json!(["latest stdout"]));
+    assert_eq!(
+        failure_tail(&store, &record).unwrap()["lines"],
+        json!(["latest stdout"])
+    );
 
     fs::remove_file(&stderr).unwrap();
-    fs::write(&stderr, format!("{}\nlatest failure\n", "x".repeat(STREAM_BYTES as usize))).unwrap();
+    fs::write(
+        &stderr,
+        format!("{}\nlatest failure\n", "x".repeat(STREAM_BYTES as usize)),
+    )
+    .unwrap();
     let tail = failure_tail(&store, &record).unwrap();
     assert_eq!(tail["source"], json!(stderr));
     assert_eq!(tail["lines"], json!(["latest failure"]));
@@ -36,17 +49,32 @@ fn failure_tail_prefers_latest_captured_step_and_ignores_external_receipts() {
     let maven = directory.join("2.maven.log");
     fs::write(
         &maven,
-        format!("[ERROR] Failed to execute goal: missing parent\n{}", "[INFO] Additional output\n".repeat(115)),
-    ).unwrap();
+        format!(
+            "[ERROR] Failed to execute goal: missing parent\n{}",
+            "[INFO] Additional output\n".repeat(115)
+        ),
+    )
+    .unwrap();
     let tail = failure_tail(&store, &record).unwrap();
     assert_eq!(tail["source"], json!(maven));
     assert_eq!(tail["lines"].as_array().unwrap().len(), 100);
-    assert_eq!(tail["diagnostics"], json!(["[ERROR] Failed to execute goal: missing parent"]));
+    assert_eq!(
+        tail["diagnostics"],
+        json!(["[ERROR] Failed to execute goal: missing parent"])
+    );
     assert_eq!(tail["truncated"], true);
-    let older = read(&store, &record, &json!({
-        "step": tail["step"], "stream": tail["stream"], "cursor": tail["nextCursor"],
-    })).unwrap();
-    assert_eq!(older["streams"][0]["lines"][0], "[ERROR] Failed to execute goal: missing parent");
+    let older = read(
+        &store,
+        &record,
+        &json!({
+            "step": tail["step"], "stream": tail["stream"], "cursor": tail["nextCursor"],
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        older["streams"][0]["lines"][0],
+        "[ERROR] Failed to execute goal: missing parent"
+    );
 
     let succeeded = ExecutionRecord {
         state: "succeeded".into(),
@@ -159,12 +187,19 @@ fn snapshot_filters_and_bounds_each_stream_without_following_symlinks() {
     assert_eq!(logs["streams"][0]["truncatedByTail"], true);
     assert!(logs["streams"][0]["nextCursor"].is_null());
     let paged = read(
-        &store, &record,
+        &store,
+        &record,
         &json!({"step":1,"tail":1,"contains":"ERROR","stream":"stdout","paginate":true}),
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(paged["streams"].as_array().unwrap().len(), 1);
     let cursor = &paged["streams"][0]["nextCursor"];
-    assert!(read(&store, &record, &json!({"step":1,"stream":"stderr","cursor":cursor})).is_err());
+    assert!(read(
+        &store,
+        &record,
+        &json!({"step":1,"stream":"stderr","cursor":cursor})
+    )
+    .is_err());
     for changed_filter in [json!("INFO"), json!("")] {
         let error = read(
             &store,

@@ -204,7 +204,6 @@ fn poll_expires_stale_samples_and_records_new_results() {
     assert!(sampler.poll().0.is_none());
 }
 
-
 // Concurrent forks can briefly inherit a fixture write descriptor even after
 // this thread closes it. Retry only Linux ETXTBSY, never telemetry failures.
 fn collect_fixture(scope: &Path, stop: &AtomicBool) -> io::Result<Option<ResourceSample>> {

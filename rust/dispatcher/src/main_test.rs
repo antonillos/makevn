@@ -1,11 +1,10 @@
 use super::{
     clear_tail_rows, command_help, command_suggestion_suffix, command_supports_frontend_loader,
-    dashboard_hint, dim_text, exit_code_from_status,
-    format_failure_summary, format_resource_sample_cpu, format_resource_sample_ram,
-    insert_backend_option, install_root, install_root_with_override,
-    parse_invocation, parse_mcp_invocation, print_command_help, print_final_dashboard,
-    read_backend_metadata, read_failure_hint, register_signal_flag, spinner_hint,
-    spinner_resource_suffix, split_command_segments, strip_frontend_tail_flag,
+    dashboard_hint, dim_text, exit_code_from_status, format_failure_summary,
+    format_resource_sample_cpu, format_resource_sample_ram, insert_backend_option, install_root,
+    install_root_with_override, parse_invocation, parse_mcp_invocation, print_command_help,
+    print_final_dashboard, read_backend_metadata, read_failure_hint, register_signal_flag,
+    spinner_hint, spinner_resource_suffix, split_command_segments, strip_frontend_tail_flag,
     strip_jsonc_comments, summary_from_backend_metadata, tail_command_help, tail_status_lines,
     validate_maven_passthrough_args, Action, BackendDetailFile, BackendInvocation, BackendMetadata,
     CommandSummary, InputEvent, McpAction, ResourceHistory, ResourceSample, ResourceSampler,
@@ -33,14 +32,24 @@ fn repository_candidate_rejects_missing_paths_and_files() {
     let directory = env::temp_dir().join(format!("makevn-repo-candidate-{}", process::id()));
     fs::create_dir_all(&directory).unwrap();
     let missing = directory.join("missing").into_os_string();
-    assert_eq!(super::canonical_repo_candidate(Some(&missing)).unwrap_err(),
-               format!("Repository path does not exist: {}", Path::new(&missing).display()));
+    assert_eq!(
+        super::canonical_repo_candidate(Some(&missing)).unwrap_err(),
+        format!(
+            "Repository path does not exist: {}",
+            Path::new(&missing).display()
+        )
+    );
     let file = directory.join("file");
     fs::write(&file, "not a directory").unwrap();
-    assert_eq!(super::canonical_repo_candidate(Some(&file.clone().into_os_string())).unwrap_err(),
-               format!("Repository path does not exist: {}", file.display()));
+    assert_eq!(
+        super::canonical_repo_candidate(Some(&file.clone().into_os_string())).unwrap_err(),
+        format!("Repository path does not exist: {}", file.display())
+    );
     let candidate = directory.join(".").into_os_string();
-    assert_eq!(super::canonical_repo_candidate(Some(&candidate)).unwrap(), directory.canonicalize().unwrap());
+    assert_eq!(
+        super::canonical_repo_candidate(Some(&candidate)).unwrap(),
+        directory.canonicalize().unwrap()
+    );
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -239,9 +248,13 @@ fn tail_command_help_covers_all_interactive_commands() {
         assert!(usage.contains(command));
         assert_eq!(description, "description");
         assert!(options.iter().any(|option| option.starts_with("--tail")));
-        assert!(options.iter().any(|option| option.starts_with("--compose-file")));
+        assert!(options
+            .iter()
+            .any(|option| option.starts_with("--compose-file")));
         assert_eq!(
-            options.iter().any(|option| option.starts_with("--owned-only")),
+            options
+                .iter()
+                .any(|option| option.starts_with("--owned-only")),
             matches!(command, "docker-down" | "karate-docker-down")
         );
     }
@@ -293,8 +306,17 @@ fn maven_passthrough_accepts_option_values_and_separator() {
 #[test]
 fn test_impact_preview_accepts_focus_class() {
     let command = OsString::from("test-impact-preview");
-    let args = ["--graph", "--focus", "org.apache.commons.lang3.StringUtils", "--depth", "2", "--limit", "50", "--all"]
-        .map(OsString::from);
+    let args = [
+        "--graph",
+        "--focus",
+        "org.apache.commons.lang3.StringUtils",
+        "--depth",
+        "2",
+        "--limit",
+        "50",
+        "--all",
+    ]
+    .map(OsString::from);
     assert!(validate_maven_passthrough_args(&command, &args).is_ok());
 }
 
@@ -312,7 +334,8 @@ fn docker_recreate_routes_command_named_services_as_option_values() {
     for command in ["docker-up", "karate-docker-up"] {
         for service in ["test", "build", "run"] {
             let args = [command, "--recreate-service", service].map(OsString::from);
-            let Action::DispatchToBackend(invocations) = parse_invocation(args.to_vec()).unwrap() else {
+            let Action::DispatchToBackend(invocations) = parse_invocation(args.to_vec()).unwrap()
+            else {
                 panic!("expected backend dispatch");
             };
             assert_eq!(invocations.len(), 1);
@@ -324,13 +347,29 @@ fn docker_recreate_routes_command_named_services_as_option_values() {
 
 #[test]
 fn native_changed_code_commands_preserve_explicit_base_values() {
-    for command in ["verify-changes-preview", "verify-changes", "coverage-changes", "crap-changes"] {
+    for command in [
+        "verify-changes-preview",
+        "verify-changes",
+        "coverage-changes",
+        "crap-changes",
+    ] {
         for reference in ["develop", "origin/develop", "verify"] {
-            let action = parse_invocation([command, "--base", reference].into_iter().map(OsString::from).collect()).unwrap();
-            let Action::DispatchToBackend(invocations) = action else { panic!("expected backend dispatch") };
+            let action = parse_invocation(
+                [command, "--base", reference]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect(),
+            )
+            .unwrap();
+            let Action::DispatchToBackend(invocations) = action else {
+                panic!("expected backend dispatch")
+            };
             assert_eq!(invocations.len(), 1);
             assert_eq!(invocations[0].args[0], command);
-            assert_eq!(&invocations[0].args[3..], &[OsString::from("--base"), OsString::from(reference)]);
+            assert_eq!(
+                &invocations[0].args[3..],
+                &[OsString::from("--base"), OsString::from(reference)]
+            );
         }
     }
 }
@@ -695,7 +734,14 @@ fn parses_opencode_agent_install_without_backend_dispatch() {
         OsString::from("opencode"),
     ])
     .unwrap();
-    assert_eq!(action, Action::Agent(crate::agent_setup::Request { client: crate::agent_setup::Client::OpenCode, scope: None, status: false }));
+    assert_eq!(
+        action,
+        Action::Agent(crate::agent_setup::Request {
+            client: crate::agent_setup::Client::OpenCode,
+            scope: None,
+            status: false
+        })
+    );
 }
 
 #[test]
@@ -895,12 +941,18 @@ fn splits_top_level_command_sequence() {
 
 #[test]
 fn doctor_keeps_a_command_name_as_compose_env_file_value() {
-    let segments =
-        split_command_segments(vec!["doctor".into(), "--compose-env-file".into(), "test".into()])
-            .unwrap();
+    let segments = split_command_segments(vec![
+        "doctor".into(),
+        "--compose-env-file".into(),
+        "test".into(),
+    ])
+    .unwrap();
     assert_eq!(
         segments,
-        vec![("doctor".into(), vec!["--compose-env-file".into(), "test".into()])]
+        vec![(
+            "doctor".into(),
+            vec!["--compose-env-file".into(), "test".into()]
+        )]
     );
 }
 
@@ -2094,7 +2146,12 @@ fn maven_usage_lookup_keeps_all_supported_commands_and_options() {
         assert_eq!(description, "description");
         let supports_compose = matches!(command, "verify" | "verify-it" | "verify-it-coverage");
         assert_eq!(options.len(), if supports_compose { 4 } else { 3 });
-        assert_eq!(options.iter().any(|option| option.starts_with("--compose-file")), supports_compose);
+        assert_eq!(
+            options
+                .iter()
+                .any(|option| option.starts_with("--compose-file")),
+            supports_compose
+        );
         assert_eq!(
             super::maven_command_help(command, "description", true)
                 .unwrap()
@@ -2402,7 +2459,14 @@ fn replay_backend_output_handles_missing_empty_and_nonempty_files() {
 #[test]
 fn backend_diagnostics_preserve_order_without_duplicate_step_details() {
     let mut details = vec!["existing error".to_owned()];
-    super::append_unique_details(&mut details, &["existing error".to_owned(), "cause".to_owned(), "cause".to_owned()]);
+    super::append_unique_details(
+        &mut details,
+        &[
+            "existing error".to_owned(),
+            "cause".to_owned(),
+            "cause".to_owned(),
+        ],
+    );
     assert_eq!(details, vec!["existing error", "cause"]);
     super::append_unique_details(&mut details, &[]);
     assert_eq!(details.len(), 2);
@@ -2411,8 +2475,12 @@ fn backend_diagnostics_preserve_order_without_duplicate_step_details() {
 #[test]
 fn multi_phase_stderr_is_command_level_not_final_phase() {
     let make = |title: &str, exit_code| CommandSummary {
-        title: title.to_owned(), duration: "1s".to_owned(), log_path: None,
-        relative_log_path: None, exit_code, detail_lines: Vec::new(),
+        title: title.to_owned(),
+        duration: "1s".to_owned(),
+        log_path: None,
+        relative_log_path: None,
+        exit_code,
+        detail_lines: Vec::new(),
     };
     for exit_code in [0, 1] {
         let mut summaries = vec![make("run-app-bg", 0), make("karate-test", exit_code)];
@@ -2439,18 +2507,30 @@ fn multi_phase_stderr_is_command_level_not_final_phase() {
 fn backend_diagnostics_decode_non_utf8_lossily() {
     let path = env::temp_dir().join(format!("makevn-diagnostics-{}.stderr", process::id()));
     fs::write(&path, b"first\n\nNative diagnostic: \xff\n").unwrap();
-    assert_eq!(super::read_backend_diagnostics(&path).unwrap(), vec!["first", "Native diagnostic: \u{fffd}"]);
+    assert_eq!(
+        super::read_backend_diagnostics(&path).unwrap(),
+        vec!["first", "Native diagnostic: \u{fffd}"]
+    );
     fs::remove_file(&path).unwrap();
     assert!(super::read_backend_diagnostics(&path).is_err());
 }
 
 #[test]
 fn backend_diagnostics_are_bounded_and_report_truncation() {
-    let path = env::temp_dir().join(format!("makevn-diagnostics-limits-{}.stderr", process::id()));
+    let path = env::temp_dir().join(format!(
+        "makevn-diagnostics-limits-{}.stderr",
+        process::id()
+    ));
     for (bytes, expected_lines) in [
         (vec![b'x'; 64 * 1024], 1),
         (vec![b'x'; 8 * 1024 * 1024], 2),
-        ((0..10000).map(|i| format!("unique diagnostic {i}\n")).collect::<String>().into_bytes(), 201),
+        (
+            (0..10000)
+                .map(|i| format!("unique diagnostic {i}\n"))
+                .collect::<String>()
+                .into_bytes(),
+            201,
+        ),
     ] {
         fs::write(&path, &bytes).unwrap();
         let lines = super::read_backend_diagnostics(&path).unwrap();
@@ -2721,19 +2801,28 @@ fn doctor_reset_option_is_accepted_by_rust_dispatcher() {
 #[test]
 fn focused_phases_render_under_one_parent_without_losing_logs_or_failures() {
     let parent = CommandSummary {
-        title: "verify boot (*)".into(), duration: "30s".into(),
-        log_path: Some("/repo/last.log".into()), relative_log_path: Some("last.log".into()),
-        exit_code: 1, detail_lines: vec!["command failure".into()],
+        title: "verify boot (*)".into(),
+        duration: "30s".into(),
+        log_path: Some("/repo/last.log".into()),
+        relative_log_path: Some("last.log".into()),
+        exit_code: 1,
+        detail_lines: vec!["command failure".into()],
     };
     let phase = CommandSummary {
-        title: "prepare dependencies (no tests)".into(), duration: "5s".into(),
-        log_path: Some("/repo/prepare.log".into()), relative_log_path: Some("prepare.log".into()),
-        exit_code: 0, detail_lines: vec!["phase detail".into()],
+        title: "prepare dependencies (no tests)".into(),
+        duration: "5s".into(),
+        log_path: Some("/repo/prepare.log".into()),
+        relative_log_path: Some("prepare.log".into()),
+        exit_code: 0,
+        detail_lines: vec!["phase detail".into()],
     };
     let group = super::focused_summary(parent, vec![phase]);
     let lines = super::final_dashboard_lines(Duration::from_secs(30), &[group], false);
     assert_eq!(lines[1], "[x] verify-changes | 30s");
-    assert_eq!(lines[2], "│  ✓ prepare dependencies (no tests) | 5s | prepare.log");
+    assert_eq!(
+        lines[2],
+        "│  ✓ prepare dependencies (no tests) | 5s | prepare.log"
+    );
     assert!(lines.iter().any(|line| line.contains("phase detail")));
     assert!(lines.iter().any(|line| line.contains("command failure")));
     assert!(!lines.iter().any(|line| line.starts_with("[✓] prepare")));
@@ -2744,60 +2833,109 @@ fn focused_live_and_tail_show_active_parent_and_incremental_subtasks() {
     let mut metadata = super::pending_backend_metadata("verify-changes");
     metadata.title = "verify boot (*)".into();
     metadata.relative_log_path = "boot.log".into();
-    let phase = super::summary_from_backend_metadata(0, "4s".into(), "prepare dependencies (no tests)", None);
+    let phase = super::summary_from_backend_metadata(
+        0,
+        "4s".into(),
+        "prepare dependencies (no tests)",
+        None,
+    );
     let group = super::focused_summary(
         super::summary_from_backend_metadata(0, "5s".into(), "verify-changes", None),
         vec![phase],
     );
     let dashboard = super::dashboard_output_lines(
-        Duration::from_secs(5), &[group.clone()], &[], &metadata, 0, 0.0, "interrupt",
+        Duration::from_secs(5),
+        &[group.clone()],
+        &[],
+        &metadata,
+        0,
+        0.0,
+        "interrupt",
     );
     assert_eq!(dashboard[1], "[•] makevn verify-changes");
-    assert!(!dashboard.iter().any(|line| line.starts_with("[✓] verify-changes")));
-    assert!(dashboard.iter().any(|line| line == "│  ✓ prepare dependencies (no tests) | 4s"));
-    assert!(dashboard.iter().any(|line| line == "│  • boot (*) | boot.log"));
+    assert!(!dashboard
+        .iter()
+        .any(|line| line.starts_with("[✓] verify-changes")));
+    assert!(dashboard
+        .iter()
+        .any(|line| line == "│  ✓ prepare dependencies (no tests) | 4s"));
+    assert!(dashboard
+        .iter()
+        .any(|line| line == "│  • boot (*) | boot.log"));
     let tail = tail_status_lines(Duration::from_secs(5), &[group], &metadata);
     assert_eq!(tail[1], "[•] makevn verify-changes");
     assert!(tail.iter().any(|line| line.starts_with("│  •")));
 }
 
-
 #[test]
 fn focused_success_remains_one_check_before_coverage() {
     let parent = super::summary_from_backend_metadata(0, "12s".into(), "verify-changes", None);
-    let phases = (0..30).map(|index|
-        super::summary_from_backend_metadata(0, "1s".into(), &format!("verify module-{index} (*)"), None)
-    ).collect();
+    let phases = (0..30)
+        .map(|index| {
+            super::summary_from_backend_metadata(
+                0,
+                "1s".into(),
+                &format!("verify module-{index} (*)"),
+                None,
+            )
+        })
+        .collect();
     let group = super::focused_summary(parent, phases);
     let coverage = super::summary_from_backend_metadata(0, "2s".into(), "coverage-changes", None);
     let lines = super::final_dashboard_lines(Duration::from_secs(14), &[group, coverage], true);
-    assert_eq!(lines.iter().filter(|line| line.starts_with("[✓]")).count(), 2);
-    assert_eq!(lines.iter().filter(|line| line.starts_with("│  ✓")).count(), 30);
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with("[✓]")).count(),
+        2
+    );
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with("│  ✓")).count(),
+        30
+    );
     assert_eq!(lines[1], "[✓] verify-changes | 12s");
     assert_eq!(lines[32], "[✓] coverage-changes | 2s");
     assert_eq!(lines[2], "│  ✓ module-0 (*) | 1s");
 }
 
-
 #[test]
 fn focused_subtask_labels_strip_only_the_action_prefix() {
     assert_eq!(super::focused_phase_title("verify boot (*)"), "boot (*)");
-    assert_eq!(super::focused_phase_title("prepare dependencies (no tests)"), "prepare dependencies (no tests)");
-    assert_eq!(super::focused_phase_title("verify-client (*)"), "verify-client (*)");
+    assert_eq!(
+        super::focused_phase_title("prepare dependencies (no tests)"),
+        "prepare dependencies (no tests)"
+    );
+    assert_eq!(
+        super::focused_phase_title("verify-client (*)"),
+        "verify-client (*)"
+    );
     let failure = super::summary_from_backend_metadata(42, "3s".into(), "verify boot (*)", None);
-    assert_eq!(super::focused_phase_summary_line(&failure), "x boot (*) | 3s");
+    assert_eq!(
+        super::focused_phase_summary_line(&failure),
+        "x boot (*) | 3s"
+    );
     assert_eq!(super::focused_phase_mark(0), super::dim_text("✓"));
     assert_eq!(super::focused_phase_mark(42), super::warn_text("x"));
 }
 
 #[test]
 fn interrupted_runs_render_cancelled_without_failure_advice() {
-    assert_eq!(super::terminal_failure_label(130), super::dim_text("cancelled"));
+    assert_eq!(
+        super::terminal_failure_label(130),
+        super::dim_text("cancelled")
+    );
     assert_eq!(super::terminal_failure_label(1), super::warn_text("fail"));
-    assert_eq!(format_failure_summary(130, None, Some("Maven failed")), " exit 130");
-    assert_eq!(format_failure_summary(130, Some("3s"), None), " exit 130 | 3s");
+    assert_eq!(
+        format_failure_summary(130, None, Some("Maven failed")),
+        " exit 130"
+    );
+    assert_eq!(
+        format_failure_summary(130, Some("3s"), None),
+        " exit 130 | 3s"
+    );
     let summary = super::summary_from_backend_metadata(130, "3s".into(), "verify-changes", None);
-    assert_eq!(super::completed_summary_line(&summary), "[-] verify-changes | 3s");
+    assert_eq!(
+        super::completed_summary_line(&summary),
+        "[-] verify-changes | 3s"
+    );
     assert_eq!(super::focused_phase_mark(130), super::dim_text("-"));
 }
 
@@ -2805,10 +2943,19 @@ fn interrupted_runs_render_cancelled_without_failure_advice() {
 fn parses_agent_upgrade_with_conventional_scope_or_explicit_override() {
     for (args, scope) in [
         (vec!["agent", "upgrade"], None),
-        (vec!["agent", "upgrade", "--scope", "project"], Some(crate::agent_setup::Scope::Project)),
-        (vec!["agent", "upgrade", "--scope", "global"], Some(crate::agent_setup::Scope::Global)),
+        (
+            vec!["agent", "upgrade", "--scope", "project"],
+            Some(crate::agent_setup::Scope::Project),
+        ),
+        (
+            vec!["agent", "upgrade", "--scope", "global"],
+            Some(crate::agent_setup::Scope::Global),
+        ),
     ] {
-        assert_eq!(parse_invocation(args.into_iter().map(OsString::from).collect()).unwrap(), Action::AgentUpgrade(scope));
+        assert_eq!(
+            parse_invocation(args.into_iter().map(OsString::from).collect()).unwrap(),
+            Action::AgentUpgrade(scope)
+        );
     }
     for args in [
         vec!["agent", "upgrade", "codex"],
@@ -2829,7 +2976,10 @@ fn impact_initialization_preserves_its_title_and_nests_tail_under_active_phase()
     let tail = tail_status_lines(Duration::from_secs(5), &[group.clone()], &metadata);
     assert_eq!(tail[1], "[•] makevn test-impact-init");
     assert!(tail.iter().any(|line| line == "│  • . (example.OwnerTest)"));
-    assert_eq!(tail.last().unwrap(), "│    └ tailing log: verify-changes-3.log");
+    assert_eq!(
+        tail.last().unwrap(),
+        "│    └ tailing log: verify-changes-3.log"
+    );
     let final_lines = super::final_dashboard_lines(Duration::from_secs(5), &[group], false);
     assert_eq!(final_lines[1], "[✓] test-impact-init | 5s");
 }

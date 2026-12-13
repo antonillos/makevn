@@ -1,7 +1,7 @@
 use super::{
-    config_value, context_path_from_line, detected_health_path, effective_health_url, has_main_class,
-    health_pending, health_url, properties_port_line, server_block_port, testcontainers_signal,
-    walk_directories,
+    config_value, context_path_from_line, detected_health_path, effective_health_url,
+    has_main_class, health_pending, health_url, properties_port_line, server_block_port,
+    testcontainers_signal, walk_directories,
 };
 use crate::doctor_config::Assignment;
 use serde_json::json;
@@ -114,12 +114,30 @@ fn nested_context_and_config_priority_preserve_the_health_url() {
         .collect();
     assert_eq!(
         names,
-        ["application-standalone.yml", "application-local.yml", "application.yml", "application-team.yml"]
+        [
+            "application-standalone.yml",
+            "application-local.yml",
+            "application.yml",
+            "application-team.yml"
+        ]
     );
     let endpoint = detected_health_path(&repo).unwrap();
-    assert_eq!(health_url(&repo, &endpoint), "http://localhost:9191/api/ops/health");
-    assert_eq!(super::yaml_context_path("framework:\n  server:\n    context-path: /nested", true).as_deref(), Some("/nested"));
-    assert_eq!(super::yaml_context_path("server:\n  port: 8080\nunrelated:\n  context-path: /wrong", false), None);
+    assert_eq!(
+        health_url(&repo, &endpoint),
+        "http://localhost:9191/api/ops/health"
+    );
+    assert_eq!(
+        super::yaml_context_path("framework:\n  server:\n    context-path: /nested", true)
+            .as_deref(),
+        Some("/nested")
+    );
+    assert_eq!(
+        super::yaml_context_path(
+            "server:\n  port: 8080\nunrelated:\n  context-path: /wrong",
+            false
+        ),
+        None
+    );
     fs::remove_dir_all(repo).unwrap();
 }
 
@@ -133,8 +151,13 @@ fn detected_endpoint_requires_confirmation_without_a_server_dependency() {
         "management.endpoints.web.base-path=/ops\n",
     );
     let snapshot = super::native_doctor_snapshot(&repo).unwrap();
-    let questions = snapshot["interactive_setup"]["questions"].as_array().unwrap();
-    let health = questions.iter().find(|question| question["id"] == "app_health_url").unwrap();
+    let questions = snapshot["interactive_setup"]["questions"]
+        .as_array()
+        .unwrap();
+    let health = questions
+        .iter()
+        .find(|question| question["id"] == "app_health_url")
+        .unwrap();
     assert_eq!(health["suggestedValue"], "http://localhost:8080/ops/health");
     fs::remove_dir_all(repo).unwrap();
 }
@@ -147,9 +170,16 @@ fn management_health_settings_detect_an_endpoint_without_actuator_dependency() {
         "management.endpoints.web.exposure.include=info,health",
     ] {
         write_app_config(&repo, "application.properties", content);
-        assert_eq!(detected_health_path(&repo).as_deref(), Some("/actuator/health"));
+        assert_eq!(
+            detected_health_path(&repo).as_deref(),
+            Some("/actuator/health")
+        );
     }
-    write_app_config(&repo, "application.properties", "# management.endpoint.health.enabled=true");
+    write_app_config(
+        &repo,
+        "application.properties",
+        "# management.endpoint.health.enabled=true",
+    );
     assert_eq!(detected_health_path(&repo), None);
     fs::remove_dir_all(repo).unwrap();
 }
@@ -162,14 +192,20 @@ fn health_endpoint_prefers_configured_management_path_over_actuator_default() {
         "<project><dependencies><dependency><artifactId>spring-boot-starter-actuator</artifactId></dependency></dependencies></project>",
     )
     .unwrap();
-    assert_eq!(detected_health_path(&repo).as_deref(), Some("/actuator/health"));
+    assert_eq!(
+        detected_health_path(&repo).as_deref(),
+        Some("/actuator/health")
+    );
     write_app_config(
         &repo,
         "application.properties",
         "server.port=9090\nserver.servlet.context-path=/catalog\nmanagement.endpoints.web.base-path = /ops/\n",
     );
     let path = detected_health_path(&repo).unwrap();
-    assert_eq!(health_url(&repo, &path), "http://localhost:9090/catalog/ops/health");
+    assert_eq!(
+        health_url(&repo, &path),
+        "http://localhost:9090/catalog/ops/health"
+    );
     fs::remove_dir_all(repo).unwrap();
 }
 
@@ -194,8 +230,13 @@ fn app_http_and_testcontainer_signals_read_the_pom() {
     let exported = "http://localhost:9000/exported";
     let resolved = effective_health_url(&assignments, Some(exported));
     assert_eq!(resolved, exported);
-    assert!(!health_pending(&resolved, &repo, false, true, false, "missing"));
-    assert_eq!(effective_health_url(&assignments, Some("")), assignments[0].value);
+    assert!(!health_pending(
+        &resolved, &repo, false, true, false, "missing"
+    ));
+    assert_eq!(
+        effective_health_url(&assignments, Some("")),
+        assignments[0].value
+    );
     assert!(!testcontainers_signal(&repo));
     assert!(main_class_spans_beans(&repo));
     fs::remove_dir_all(repo).unwrap();

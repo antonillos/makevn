@@ -1418,12 +1418,10 @@ fn record_doctor_build(repo_root: &Path) -> (String, String, String) {
 }
 fn compose_scope(repo: &Path, config: &[Assignment]) -> String {
     match config_value(config, "MAKEVN_COMPOSE_PROJECT_SCOPE") {
-        value if value.is_empty() => {
-            std::env::var("MAKEVN_COMPOSE_PROJECT_SCOPE")
-                .ok()
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| crate::compose_docker::default_project_scope(repo).to_owned())
-        }
+        value if value.is_empty() => std::env::var("MAKEVN_COMPOSE_PROJECT_SCOPE")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| crate::compose_docker::default_project_scope(repo).to_owned()),
         value => value,
     }
 }
