@@ -1912,6 +1912,30 @@ fn docker_interface_policy_covers_tools_and_workflow_results() {
 }
 
 #[test]
+fn native_doctor_configure_reports_the_compose_port_result_line() {
+    let snapshot = json!({
+        "repository_analysis": {"repository_support_status": "supported"},
+        "interactive_setup": {"required": false},
+        "suggested_next_step": {"next": ""},
+        "message": "The proposed ports are not published by the selected Compose stacks: kafka",
+        "compose_port_result_line": "Compose port result: {\"status\":\"rejected\",\"conflicts\":[]}",
+    });
+    let output = super::render_native_doctor(&snapshot);
+    assert!(output.contains("Compose port result: {"), "{output}");
+    // And the approved shape from a PortsSaved outcome carries the file:
+    let approved = json!({
+        "repository_analysis": {"repository_support_status": "supported"},
+        "interactive_setup": {"required": false},
+        "suggested_next_step": {"next": ""},
+        "compose_port_result_line": "Compose port result: {\"status\":\"approved\",\"file\":\".env\"}",
+    });
+    assert!(
+        super::render_native_doctor(&approved).contains("Compose port result: {"),
+        "approved render"
+    );
+}
+
+#[test]
 fn native_doctor_output_carries_the_legacy_code_jdk_error_line() {
     let snapshot = json!({
         "repository_analysis": {"repository_support_status": "supported", "code_java_error": "No usable JDK"},

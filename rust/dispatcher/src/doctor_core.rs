@@ -1458,15 +1458,38 @@ pub(crate) fn native_doctor_configure(
         token,
         answers,
     );
-    let mut updated = native_doctor_snapshot(repo_root)?;
+    let updated = native_doctor_snapshot(repo_root)?;
+    Ok(apply_outcome_snapshot(outcome, updated))
+}
+
+/// Fold the setup outcome into the refreshed diagnosis snapshot: the
+/// legacy MCP doctor_configure stdout carried the machine "Compose port
+/// result" line mcp_server parses into untrustedData.composePortResult.
+fn apply_outcome_snapshot(
+    outcome: Result<crate::doctor_setup::ApplyOutcome, crate::doctor_setup::SetupError>,
+    mut snapshot: Value,
+) -> (Value, i32) {
     match outcome {
-        Ok(_) => Ok((updated, 0)),
-        Err(error) => {
-            updated["message"] = json!(error.message());
-            if error.is_stale() {
-                updated["errorCode"] = json!(crate::mcp_doctor::STALE_SETUP_TOKEN);
+        Ok(outcome) => {
+            if let crate::doctor_setup::ApplyOutcome::PortsSaved { file, ports } = outcome {
+                let result = serde_json::json!({
+                    "status": "approved", "file": file, "ports": ports,
+                });
+                snapshot["compose_port_result_line"] =
+                    json!(format!("Compose port result: {result}"));
             }
-            Ok((updated, 2))
+            (snapshot, 0)
+        }
+        Err(error) => {
+            snapshot["message"] = json!(error.message());
+            if let Some(report) = error.port_report() {
+                snapshot["compose_port_result_line"] =
+                    json!(format!("Compose port result: {report}"));
+            }
+            if error.is_stale() {
+                snapshot["errorCode"] = json!(crate::mcp_doctor::STALE_SETUP_TOKEN);
+            }
+            (snapshot, 2)
         }
     }
 }

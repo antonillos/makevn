@@ -1434,6 +1434,12 @@ fn render_native_doctor(snapshot: &Value) -> String {
         output.push('\n');
         output.push_str(message);
     }
+    // The machine line attach_compose_port_result parses from the output,
+    // mirroring the legacy backend stdout for port proposals.
+    if let Some(line) = snapshot["compose_port_result_line"].as_str() {
+        output.push('\n');
+        output.push_str(line);
+    }
     output
 }
 
