@@ -1423,6 +1423,12 @@ fn render_native_doctor(snapshot: &Value) -> String {
         .unwrap_or_default();
     let mut output =
         format!("Repository support status: {support}\nInit recommendation: {recommendation}");
+    let java_error = snapshot["repository_analysis"]["code_java_error"]
+        .as_str()
+        .unwrap_or_default();
+    if !java_error.is_empty() {
+        output.push_str(&format!("\nCode JDK error: {java_error}"));
+    }
     append_native_doctor_questions(&mut output, &snapshot["interactive_setup"]);
     if let Some(message) = snapshot["message"].as_str() {
         output.push('\n');

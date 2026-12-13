@@ -1912,6 +1912,19 @@ fn docker_interface_policy_covers_tools_and_workflow_results() {
 }
 
 #[test]
+fn native_doctor_output_carries_the_legacy_code_jdk_error_line() {
+    let snapshot = json!({
+        "repository_analysis": {"repository_support_status": "supported", "code_java_error": "No usable JDK"},
+        "interactive_setup": {"required": false},
+        "suggested_next_step": {"next": ""}
+    });
+    assert!(
+        super::render_native_doctor(&snapshot).contains("Code JDK error: No usable JDK"),
+        "legacy untrustedData.output parity"
+    );
+}
+
+#[test]
 fn missing_required_jdk_is_diagnostic_success_with_blocking_guidance() {
     let snapshot = json!({
         "repository_analysis": {"repository_support_status": "supported", "code_java_error": "No usable JDK"},
