@@ -20,8 +20,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     }
     let setup_mode = crate::doctor_setup_cli::compose_mode(flags);
     let repo = PathBuf::from(repo);
-    let compact = flags.iter().any(|arg| arg == "--compact")
-        || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1");
+    let compact = compact_output(flags);
+    reset_when_requested(flags, &repo, compact)?;
     if let Some(code) = disposition_exit_code(handle_setup_mode(&setup_mode, &repo)?) {
         let _ = io::stdout().flush();
         std::process::exit(code);
@@ -31,6 +31,165 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     progress.complete(i32::from(result.is_err()))?;
     result
 }
+
+/// The legacy compact mode: the explicit flag or the agent environment.
+fn compact_output(flags: &[OsString]) -> bool {
+    flags.iter().any(|arg| arg == "--compact")
+        || std::env::var_os("MAKEVN_COMPACT_OUTPUT").is_some_and(|value| value == "1")
+}
+
+/// Run the requested `--reset-config` before the report; a no-op otherwise.
+fn reset_when_requested(
+    flags: &[OsString],
+    repo: &std::path::Path,
+    compact: bool,
+) -> Result<(), String> {
+    if !flags.iter().any(|arg| arg == "--reset-config") {
+        return Ok(());
+    }
+    reset_config(repo, compact)
+}
+
+/// The native `--reset-config`: legacy `makevn_doctor_reset_config` plus the
+/// backup-and-regenerate body of `makevn_reset_repo_config`.
+///
+/// Guards run in the legacy order and each one prints its guidance before
+/// the failure: an interactive terminal without compact or agent output, a
+/// supported Maven repository, and an initialized manifest. Only which of
+/// `config` / `profile.env` exists is backed up, into
+/// `.makevn/config-backup.<pid-suffix>`, preserving permissions; the reset
+/// then rewrites the default configuration, regenerates the persisted
+/// profile and keeps the filesystem idempotent on the second run.
+fn reset_config(repo: &std::path::Path, compact: bool) -> Result<(), String> {
+    reset_config_with_gate(
+        repo,
+        compact,
+        crate::doctor_prompts::prompting_allowed(
+            compact,
+            io::stdin().is_terminal(),
+            io::stderr().is_terminal(),
+        ),
+    )
+}
+
+/// The reset flow with an injected interactivity gate for tests; production
+/// keeps the legacy `-t 0 && -t 2 && ! compact && ! agent` behaviour.
+pub(crate) fn reset_config_with_gate(
+    repo: &std::path::Path,
+    _compact: bool,
+    interactive: bool,
+) -> Result<(), String> {
+    let base = reset_config_guards(repo, interactive)?;
+    let state = repo.join(".makevn");
+    let backup = backup_directory(&state)?;
+    copy_preserving_mode(&state, &backup)?;
+    // The legacy reset renders the backup as the doctor report item
+    // makevn_print_item "Configuration backup" — same casing here.
+    println!(
+        "{} Configuration backup: {}",
+        crate::dim_text("│"),
+        backup.display()
+    );
+    apply_reset_config(&state, repo, base.as_deref())
+}
+
+/// The legacy reset guards in legacy order; each failure path keeps prior
+/// settings untouched.
+fn reset_config_guards(
+    repo: &std::path::Path,
+    interactive: bool,
+) -> Result<Option<std::path::PathBuf>, String> {
+    if !interactive {
+        return Err(String::from(
+            "doctor --reset-config requires an interactive terminal/PTY without --compact or --json. Configuration was not changed.",
+        ));
+    }
+    let base = crate::doctor_core::detect_maven_base_path(repo)?;
+    if base.is_none() {
+        return Err(String::from(
+            "No Maven project detected; configuration was not changed.",
+        ));
+    }
+    if !repo.join(".makevn/manifest").is_file() {
+        return Err(String::from(
+            "Initialize the repository with makevn init before resetting configuration.",
+        ));
+    }
+    Ok(base)
+}
+
+/// Replace the state settings with the defaults and regenerate the profile.
+fn apply_reset_config(
+    state: &std::path::Path,
+    repo: &std::path::Path,
+    base: Option<&std::path::Path>,
+) -> Result<(), String> {
+    for file in ["config", "profile.env"] {
+        let _ = fs::remove_file(state.join(file));
+    }
+    fs::write(state.join("config"), crate::doctor_core::DEFAULT_CONFIG)
+        .map_err(|error| error.to_string())?;
+    crate::doctor_profile::refresh_profile(repo, base)?;
+    Ok(())
+}
+
+/// A unique backup directory, like the legacy
+/// `mktemp -d "${state_dir}/config-backup.XXXXXX"` slot.
+fn backup_directory(state: &std::path::Path) -> Result<PathBuf, String> {
+    let suffix = urandom_suffix();
+    let candidate = state.join(format!("config-backup.{suffix}"));
+    if candidate.exists() {
+        return Err(format!(
+            "backup slot already exists: {}",
+            candidate.display()
+        ));
+    }
+    fs::create_dir(&candidate).map_err(|error| error.to_string())?;
+    Ok(candidate)
+}
+
+/// Six random lowercase alphanumerics, the legacy `mktemp` X-length.
+fn urandom_suffix() -> String {
+    use std::io::Read;
+    let mut bytes = [0u8; 6];
+    let filled = std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .is_ok();
+    if !filled {
+        bytes.copy_from_slice(&std::process::id().to_le_bytes());
+    }
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    bytes
+        .iter()
+        .map(|byte| ALPHABET[usize::from(*byte % ALPHABET.len() as u8)] as char)
+        .collect()
+}
+
+/// Copy the requested state files with their permissions into `backup`.
+fn copy_preserving_mode(state: &std::path::Path, backup: &std::path::Path) -> Result<(), String> {
+    for file in ["config", "profile.env"] {
+        let Ok(metadata) = fs::metadata(state.join(file)) else {
+            continue;
+        };
+        let target = backup.join(file);
+        fs::copy(state.join(file), &target).map_err(|error| error.to_string())?;
+        set_mode(&target, &metadata);
+    }
+    Ok(())
+}
+
+/// Keep the copied file's mode; unreadable metadata falls back to default.
+#[cfg(unix)]
+fn set_mode(target: &std::path::Path, metadata: &fs::Metadata) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(
+        target,
+        fs::Permissions::from_mode(metadata.permissions().mode()),
+    );
+}
+
+#[cfg(not(unix))]
+fn set_mode(_target: &std::path::Path, _metadata: &fs::Metadata) {}
 
 /// The standard doctor reporting: full or compact diagnosis collection,
 /// impact refresh, and the snapshot rendering, minus the progress bookkeeping.

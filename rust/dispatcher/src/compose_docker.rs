@@ -978,6 +978,18 @@ fn ensure_published(matches: &[PortRequest], wanted: &BTreeSet<u16>) -> Result<(
 }
 
 fn sorted_matches(mut matches: Vec<PortRequest>) -> Vec<PortRequest> {
+    // The legacy effective_ports collects request tuples into a set, so
+    // the same service binding presented by several stacks resolves once.
+    let mut seen = std::collections::BTreeSet::new();
+    matches.retain(|request| {
+        seen.insert(format!(
+            "{}\u{0}{}\u{0}{}\u{0}{}",
+            request.service,
+            request.port,
+            request.protocol,
+            request.host.as_deref().unwrap_or_default()
+        ))
+    });
     matches.sort_by_key(|request| {
         format!(
             "{}:{}:{}",
