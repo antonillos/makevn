@@ -43,6 +43,7 @@ pub(crate) struct DoctorDiagnosis {
     pub(crate) setup_blockers: String,
     pub(crate) local_containers_default: String,
     health_pending: bool,
+    health_detected: bool,
     suggested_health_url: String,
     boot_candidates: String,
     e2e_candidates: String,
@@ -804,6 +805,7 @@ impl DoctorDiagnosis {
             setup_blockers: String::from(if required { "answers_unresolved" } else { "" }),
             local_containers_default: String::from("unset"),
             health_pending: questions.health_pending,
+            health_detected: questions.health_detected,
             suggested_health_url: questions.suggested_health_url,
             boot_candidates: compose.boot_candidates,
             e2e_candidates: compose.e2e_candidates,
@@ -845,6 +847,7 @@ impl DoctorDiagnosis {
                 .collect(),
             local_containers: self.local_containers_pending,
             health: self.health_pending,
+            health_detected: self.health_detected,
             suggested_health_url: self.suggested_health_url.clone(),
             karate_profiles: self.profiles_pending,
             karate_candidates: self.karate_candidates.clone(),
@@ -1035,6 +1038,7 @@ impl DoctorDiagnosis {
 struct DiagnosisQuestions {
     app_health_url: String,
     health_pending: bool,
+    health_detected: bool,
     suggested_health_url: String,
     profiles_pending: bool,
     local_containers_pending: bool,
@@ -1053,6 +1057,7 @@ pub(crate) struct PendingQuestions {
     pub(crate) e2e_candidates: Vec<PathBuf>,
     pub(crate) local_containers: bool,
     pub(crate) health: bool,
+    pub(crate) health_detected: bool,
     pub(crate) suggested_health_url: String,
     pub(crate) karate_profiles: bool,
     pub(crate) karate_candidates: String,
@@ -1076,12 +1081,13 @@ impl DiagnosisQuestions {
             std::env::var("MAKEVN_APP_HEALTH_URL").ok().as_deref(),
         );
         let health_path = detected_health_path(base);
+        let health_detected = health_path.is_some();
         let suggestion = health_url(base, health_path.as_deref().unwrap_or("/health"));
         DiagnosisQuestions {
             health_pending: health_pending(
                 &configured_url,
                 base,
-                health_path.is_some(),
+                health_detected,
                 supported,
                 evidence.runnable,
                 &evidence.karate_tool_versions,
@@ -1091,6 +1097,7 @@ impl DiagnosisQuestions {
                 health_path.as_deref(),
                 &suggestion,
             ),
+            health_detected,
             suggested_health_url: suggestion,
             karate_candidates: evidence.candidates,
             karate_status: evidence.status,

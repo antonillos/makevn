@@ -97,6 +97,7 @@ pub(crate) struct PendingDecisions {
     pub(crate) e2e_candidates: Vec<PathBuf>,
     pub(crate) local_containers: bool,
     pub(crate) health: bool,
+    pub(crate) health_detected: bool,
     pub(crate) suggested_health_url: String,
     pub(crate) karate_profiles: bool,
     pub(crate) karate_candidates: String,
@@ -178,7 +179,11 @@ impl PromptFlow {
             "MAKEVN_E2E_COMPOSE_FILE",
         )?;
         self.local_containers_menu_if(pending.local_containers)?;
-        self.health_prompt_if(pending.health, &pending.suggested_health_url)?;
+        self.health_prompt_if(
+            pending.health,
+            pending.health_detected,
+            &pending.suggested_health_url,
+        )?;
         self.profiles_prompt_if(
             pending.karate_profiles,
             &pending.karate_candidates,
@@ -228,11 +233,16 @@ impl PromptFlow {
     }
 
     /// The health prompt, run only when the snapshot flags it pending.
-    fn health_prompt_if(&mut self, pending: bool, suggested: &str) -> Result<(), String> {
+    fn health_prompt_if(
+        &mut self,
+        pending: bool,
+        detected: bool,
+        suggested: &str,
+    ) -> Result<(), String> {
         if !pending {
             return Ok(());
         }
-        self.health_prompt(suggested)
+        self.health_prompt(detected, suggested)
     }
 
     /// The numbered Compose menu: candidates, 0 for none, p for an
@@ -332,8 +342,15 @@ impl PromptFlow {
 
     /// The editable health URL: Enter confirms the default, skip leaves
     /// config unchanged, invalid input repeats the legacy guidance.
-    pub(crate) fn health_prompt(&mut self, default_url: &str) -> Result<(), String> {
-        self.say(&self.health_prelude(default_url));
+    /// `detected` selects the legacy wording: an actually detected
+    /// endpoint reads "Detected app health URL", a synthesized port/path
+    /// suggestion reads "Suggested URL (not verified)".
+    pub(crate) fn health_prompt(
+        &mut self,
+        detected: bool,
+        default_url: &str,
+    ) -> Result<(), String> {
+        self.say(&self.health_prelude(detected, default_url));
         self.say(
             "Edit the URL or press Enter to confirm it; type skip to leave configuration unchanged.",
         );
@@ -360,11 +377,15 @@ impl PromptFlow {
         }
     }
 
-    fn health_prelude(&self, default_url: &str) -> String {
-        if default_url.is_empty() {
+    fn health_prelude(&self, detected: bool, default_url: &str) -> String {
+        if detected {
+            format!("Detected app health URL: {default_url}")
+        } else if default_url.is_empty() {
             String::from("No application health URL detected. Suggested URL (not verified):")
         } else {
-            format!("Detected app health URL: {default_url}")
+            format!(
+                "No application health URL detected. Suggested URL (not verified): {default_url}"
+            )
         }
     }
 
@@ -395,15 +416,17 @@ impl PromptFlow {
             )) else {
                 return Ok(());
             };
-            if answer == "skip" {
-                return Ok(());
-            }
-            // Empty input confirms the editable default.
+            // Empty input confirms the editable default; "skip" there or
+            // typed leaves configuration unchanged, like the legacy check
+            // that runs after the editable default is resolved.
             let value = if answer.is_empty() {
                 default_value
             } else {
                 &answer
             };
+            if value == "skip" {
+                return Ok(());
+            }
             if !valid_profiles(value) {
                 self.say("Invalid profiles: use a comma-separated list of literal profile names. Configuration unchanged.");
                 continue;
@@ -467,6 +490,7 @@ pub(crate) fn pending_decisions(diagnosis: &mut DoctorDiagnosis) -> PendingDecis
         e2e_candidates: questions.e2e_candidates,
         local_containers: questions.local_containers,
         health: questions.health,
+        health_detected: questions.health_detected,
         suggested_health_url: questions.suggested_health_url,
         karate_profiles: questions.karate_profiles,
         karate_candidates: questions.karate_candidates,

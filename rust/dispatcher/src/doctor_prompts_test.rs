@@ -77,6 +77,7 @@ fn pending_every_decision_answers_in_snapshot_order() {
         e2e_candidates: vec![PathBuf::from("e2e-a.yml"), PathBuf::from("e2e-b.yml")],
         local_containers: true,
         health: true,
+        health_detected: true,
         suggested_health_url: String::from("http://localhost:8080/health"),
         karate_profiles: true,
         karate_candidates: String::from("standalone"),
@@ -158,6 +159,7 @@ fn pending_no_questions_reports_no_prompt() {
         e2e_candidates: Vec::new(),
         local_containers: false,
         health: false,
+        health_detected: false,
         suggested_health_url: String::new(),
         karate_profiles: false,
         karate_candidates: String::new(),
@@ -180,6 +182,7 @@ fn pending_eof_leaves_every_setting_untouched() {
         e2e_candidates: vec![PathBuf::from("e2e-a.yml"), PathBuf::from("e2e-b.yml")],
         local_containers: true,
         health: true,
+        health_detected: false,
         suggested_health_url: String::from("http://localhost:8080/health"),
         karate_profiles: true,
         karate_candidates: String::from("standalone"),
@@ -335,7 +338,7 @@ fn health_prompt_confirms_edits_and_skips() {
     let repo = temp_repo("health-confirm");
     let mut confirm = flow(&repo, &[""]);
     confirm
-        .health_prompt("http://localhost:8080/health")
+        .health_prompt(true, "http://localhost:8080/health")
         .expect("empty confirms");
     assert!(confirm.prompted());
     assert!(
@@ -347,7 +350,7 @@ fn health_prompt_confirms_edits_and_skips() {
     let edited_repo = temp_repo("health-edit");
     let mut edited = flow(&edited_repo, &["http://localhost:9000/health"]);
     edited
-        .health_prompt("http://localhost:8080/health")
+        .health_prompt(true, "http://localhost:8080/health")
         .expect("edited");
     assert!(edited.prompted());
     assert!(
@@ -358,7 +361,7 @@ fn health_prompt_confirms_edits_and_skips() {
 
     let skip_repo = temp_repo("health-skip");
     let mut skip = flow(&skip_repo, &["skip"]);
-    skip.health_prompt("http://x").expect("skip");
+    skip.health_prompt(false, "http://x").expect("skip");
     assert!(!skip.prompted());
     assert!(written_config(&skip_repo).contains("OTHER=\"keep\""));
 }
@@ -372,7 +375,7 @@ fn health_prompt_repeats_invalid_input_without_writing() {
         &["file:///health", "http://a/b c", "http://ok/health"],
     );
     session
-        .health_prompt("http://localhost:8080/health")
+        .health_prompt(true, "http://localhost:8080/health")
         .expect("eventual valid");
     assert_eq!(
         flow_output(&session).matches("Invalid health URL").count(),
@@ -419,6 +422,73 @@ fn profiles_prompt_prefills_confirms_and_rejects_dynamic() {
     skip.profiles_prompt("candidates", "detected", "CI")
         .expect("skip");
     assert!(!skip.prompted());
+}
+
+#[test]
+fn profiles_prompt_typed_skip_leaves_configuration_unchanged() {
+    let repo = temp_repo("profiles-typed-skip");
+    let before = written_config(&repo);
+    let mut session = flow(&repo, &["skip"]);
+    session
+        .profiles_prompt("candidates", "detected", "CI")
+        .expect("typed skip");
+    assert!(!session.prompted());
+    assert_eq!(written_config(&repo), before);
+}
+
+#[test]
+fn profiles_prompt_empty_confirm_of_skip_default_leaves_configuration_unchanged() {
+    // Regression: with no detected value the editable default is "skip";
+    // confirming it with Enter must persist nothing, like the legacy
+    // !=skip guard after the editable default resolves.
+    let repo = temp_repo("profiles-default-skip");
+    let before = written_config(&repo);
+    let mut session = flow(&repo, &[""]);
+    session
+        .profiles_prompt("standalone", "", "CI")
+        .expect("empty confirms the skip default");
+    assert!(!session.prompted(), "skip default never persists");
+    assert_eq!(written_config(&repo), before);
+}
+
+#[test]
+fn health_prompt_shows_not_verified_wording_for_suggested_urls() {
+    let repo = temp_repo("health-not-detected");
+    let mut session = flow(&repo, &[""]);
+    session
+        .health_prompt(false, "http://localhost:8080/health")
+        .expect("suggested URL confirmed");
+    let transcript = flow_output(&session);
+    assert!(
+        transcript.contains(
+            "No application health URL detected. Suggested URL (not verified): http://localhost:8080/health"
+        ),
+        "{transcript}"
+    );
+    assert!(
+        !transcript.contains("Detected app health URL"),
+        "{transcript}"
+    );
+    assert!(
+        written_config(&repo).contains("MAKEVN_APP_HEALTH_URL=http://localhost:8080/health"),
+        "{}",
+        written_config(&repo)
+    );
+
+    let detected_repo = temp_repo("health-detected-wording");
+    let mut detected = flow(&detected_repo, &[""]);
+    detected
+        .health_prompt(true, "http://localhost:8080/health")
+        .expect("detected URL confirmed");
+    let detected_transcript = flow_output(&detected);
+    assert!(
+        detected_transcript.contains("Detected app health URL: http://localhost:8080/health"),
+        "{detected_transcript}"
+    );
+    assert!(
+        !detected_transcript.contains("not verified"),
+        "{detected_transcript}"
+    );
 }
 
 #[test]
@@ -495,7 +565,7 @@ fn accepted_answer_persists_and_leaves_other_settings_intact() {
     let repo = temp_repo("persist");
     let mut session = flow(&repo, &["http://localhost/health"]);
     session
-        .health_prompt("http://localhost:8080/health")
+        .health_prompt(true, "http://localhost:8080/health")
         .expect("accepted answer");
     let text = written_config(&repo);
     assert!(
