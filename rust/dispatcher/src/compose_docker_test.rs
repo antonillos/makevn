@@ -196,6 +196,29 @@ fn addresses_overlap_mirrors_the_legacy_rule() {
 }
 
 #[test]
+fn effective_ports_resolves_identical_cross_stack_bindings_once() {
+    let request = |service: &str| PortRequest {
+        service: String::from(service),
+        port: 65432,
+        protocol: String::from("tcp"),
+        host: None,
+    };
+    let mut stacks = std::collections::BTreeMap::new();
+    stacks.insert(String::from("boot"), vec![request("db")]);
+    stacks.insert(String::from("Karate"), vec![request("db")]);
+    let mut proposal = std::collections::BTreeMap::new();
+    proposal.insert(String::from("KAFKA_PORT"), 65432u16);
+    let matches = super::effective_ports(&stacks, &proposal).unwrap();
+    // The legacy set semantics collapse the same binding across stacks,
+    // so one container record reports one conflict, not two.
+    assert_eq!(matches.len(), 1, "{matches:?}");
+    // Different services stay distinct requests.
+    stacks.insert(String::from("Karate"), vec![request("kafka")]);
+    let matches = super::effective_ports(&stacks, &proposal).unwrap();
+    assert_eq!(matches.len(), 2, "{matches:?}");
+}
+
+#[test]
 fn effective_ports_rejects_off_model_and_duplicates() {
     let mut stacks = BTreeMap::new();
     stacks.insert(
