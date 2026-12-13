@@ -18,4 +18,4 @@ mkdir -p "${OUT_DIR}"
 "${ROOT_DIR}/tools/crap/shell-crap.sh"
 args=(--rust "${OUT_DIR}/rust-report.json" --shell "${OUT_DIR}/shell-report.json" --baseline "${BASELINE}" --output-dir "${OUT_DIR}" --threshold 8)
 [[ -z "${BASE_BASELINE}" ]] || args+=(--base-baseline "${BASE_BASELINE}")
-python3 "${ROOT_DIR}/tools/crap/report.py" "${args[@]}"
+cargo run --quiet --locked --manifest-path "${ROOT_DIR}/rust/dispatcher/Cargo.toml" --bin makevn-crap -- report "${args[@]}"
