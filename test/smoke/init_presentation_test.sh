@@ -20,6 +20,10 @@ if [[ -x "${ROOT}/target/release/makevn" ]]; then
   native_tmp="$(mktemp -d)"
   mkdir -p "${native_tmp}/bin" "${native_tmp}/libexec/makevn" "${native_tmp}/repo/.git"
   cp "${ROOT}/target/release/makevn" "${native_tmp}/bin/makevn"
+  # The dispatcher resolves the install root before routing the state
+  # command and only requires the runtime file to exist; native state
+  # commands never execute the Bash backend.
+  : > "${native_tmp}/libexec/makevn/backend.sh"
   printf '<project><modelVersion>4.0.0</modelVersion></project>' > "${native_tmp}/repo/pom.xml"
   MAKEVN_FRONTEND_STATE_METADATA_OUT="${native_tmp}/state" \
     MAKEVN_BACKEND_DETAIL_OUT="${native_tmp}/detail" \
