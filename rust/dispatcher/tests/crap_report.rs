@@ -166,6 +166,40 @@ fn large_failure_retains_both_languages_and_the_full_report() {
 }
 
 #[test]
+fn accepts_a_crap_score_without_a_coverage_percentage() {
+    let fixture = Fixture::new();
+    fixture.evidence(json!(9), json!(7), 1);
+    fixture.json(
+        "rust.json",
+        &json!({"entries": [{
+            "file": "rust/dispatcher/build.rs", "line": 3, "function": "main",
+            "cyclomatic": 2, "coverage": null, "crap": 6
+        }]}),
+    );
+    fixture.baseline("baseline.json", 0, 0, 8.0);
+    let output = fixture.report(&[]);
+    assert!(output.status.success(), "{output:?}");
+    let report = fixture.read_json("out/report.json");
+    let build_script = &report["entries"][1];
+    assert_eq!(build_script["file"], "rust/dispatcher/build.rs");
+    assert_eq!(build_script["coverage_percent"], Value::Null);
+    assert_eq!(build_script["crap"], 6.0);
+
+    fixture.baseline("baseline.json", 0, 1, 5.0);
+    let output = fixture.report(&["--threshold", "5"]);
+    assert!(failure(&output, 1).contains("build.rs:3 main CRAP=6.00 CC=2.00 coverage=unavailable"));
+    assert!(fs::read_to_string(fixture.0.join("out/report.md"))
+        .unwrap()
+        .contains("| unavailable |"));
+    assert!(
+        fixture.read_json("out/report.sarif")["runs"][0]["results"][1]["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("coverage=unavailable")
+    );
+}
+
+#[test]
 fn invalid_evidence_and_baseline_produce_exit_two() {
     let fixture = Fixture::new();
     fixture.baseline("baseline.json", 1, 0, 8.0);

@@ -39,16 +39,26 @@ struct Finding {
     end_line: usize,
     symbol: String,
     complexity: f64,
-    coverage: f64,
+    coverage: Option<f64>,
     crap: f64,
     status: String,
 }
 
 impl Finding {
+    fn coverage_label(&self) -> String {
+        self.coverage
+            .map_or_else(|| "unavailable".into(), |percent| format!("{percent:.2}%"))
+    }
+
     fn row(&self) -> String {
         format!(
-            "{}:{} {} CRAP={:.2} CC={:.2} coverage={:.2}%",
-            self.file, self.line, self.symbol, self.crap, self.complexity, self.coverage
+            "{}:{} {} CRAP={:.2} CC={:.2} coverage={}",
+            self.file,
+            self.line,
+            self.symbol,
+            self.crap,
+            self.complexity,
+            self.coverage_label()
         )
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -72,7 +82,7 @@ impl Finding {
     fn sarif(&self) -> Value {
         json!({
             "ruleId": "CRAP", "level": "warning",
-            "message": {"text": format!("{} CRAP={:.2}, CC={:.2}, coverage={:.2}%.", self.symbol, self.crap, self.complexity, self.coverage)},
+            "message": {"text": format!("{} CRAP={:.2}, CC={:.2}, coverage={}.", self.symbol, self.crap, self.complexity, self.coverage_label())},
             "locations": [{"physicalLocation": {
                 "artifactLocation": {"uri": self.file}, "region": {"startLine": self.line}
             }}]
@@ -167,7 +177,6 @@ fn read_evidence(path: &str, language: &'static str, root: &Path) -> Result<Vec<
                 )
             };
             let crap = entry.crap.ok_or_else(missing)?;
-            let coverage = entry.coverage.ok_or_else(missing)?;
             Ok(Finding {
                 language,
                 file,
@@ -178,7 +187,7 @@ fn read_evidence(path: &str, language: &'static str, root: &Path) -> Result<Vec<
                     .unwrap_or(entry.line),
                 symbol: entry.function,
                 complexity: entry.cyclomatic,
-                coverage,
+                coverage: entry.coverage,
                 crap,
                 status: entry.status.unwrap_or_else(|| "measured".into()),
             })
@@ -258,8 +267,13 @@ fn write_markdown(
     for entry in findings.iter().take(25) {
         writeln!(
             markdown,
-            "| \u{60}{}:{}\u{60} | {} | {:.2} | {:.2} | {:.2}% |",
-            entry.file, entry.line, entry.symbol, entry.crap, entry.complexity, entry.coverage
+            "| \u{60}{}:{}\u{60} | {} | {:.2} | {:.2} | {} |",
+            entry.file,
+            entry.line,
+            entry.symbol,
+            entry.crap,
+            entry.complexity,
+            entry.coverage_label()
         )?;
     }
     std::fs::write(out.join("report.md"), markdown)?;
