@@ -160,6 +160,9 @@ higher PR targeting the preceding branch in the same repository. Verify the
 complete base chain before submitting a stack. Using `main` as a base or trunk
 requires explicit authorization for that request.
 
+Run `cargo fmt` before committing Rust changes; CI enforces
+`cargo fmt --check` for `rust/dispatcher` in the verify workflow.
+
 For a coordinated series, prefer focused stack layers and merge the ready
 contiguous stack together when merging is authorized. Smart Merge on the highest
 included PR validates all included PRs before requesting the stack merge. Every
