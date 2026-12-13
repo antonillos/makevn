@@ -55,6 +55,10 @@ mod mcp_runtime;
 mod mcp_server;
 mod mcp_supervisor;
 mod pom_scan;
+mod state_commands;
+#[cfg(test)]
+#[path = "state_commands_test.rs"]
+mod state_commands_test;
 mod worktree_ports;
 
 fn main() {
@@ -88,6 +92,17 @@ fn main() {
     {
         let args = env::args_os().skip(2).collect::<Vec<_>>();
         let result = doctor_cli::run(&args);
+        match result {
+            Ok(()) => return,
+            Err(error) => exit_with_error(error),
+        }
+    }
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--makevn-native-state")
+    {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        let result = state_commands::run(&args);
         match result {
             Ok(()) => return,
             Err(error) => exit_with_error(error),
@@ -1244,6 +1259,12 @@ fn dispatch_backend_invocations(
         let native_doctor = fallback_title == "doctor"
             && env::var_os("MAKEVN_MCP_DOCTOR_METADATA_OUT").is_none()
             && env::var_os("MAKEVN_MCP_DOCTOR_ANSWERS").is_none();
+        // The state commands run natively once #332 lands their parity: the
+        // spawn keeps the state metadata and detail plumbing so the existing
+        // dashboard learns about completion.
+        let native_state = matches!(fallback_title.as_str(), "init" | "refresh" | "uninstall")
+            || (fallback_title == "profile"
+                && backend_invocation.args.iter().any(|arg| arg == "refresh"));
         // Keep the live block across commands, including metadata startup waits.
         if use_frontend_loader && renderer.is_none() {
             renderer = SpinnerRenderer::new_with_input(true).ok();
@@ -1293,6 +1314,10 @@ fn dispatch_backend_invocations(
         let mut command = if native_doctor {
             let mut command = process::Command::new(current_exe);
             command.arg("--makevn-native-doctor");
+            command
+        } else if native_state {
+            let mut command = process::Command::new(current_exe);
+            command.arg("--makevn-native-state");
             command
         } else {
             let mut command = process::Command::new("bash");
