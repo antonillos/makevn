@@ -23,15 +23,6 @@ fn doctor_flags_require_values_and_reject_unknown_options() {
 }
 
 #[test]
-fn only_reset_config_still_reaches_the_legacy_backend() {
-    assert!(defer_doctor_to_backend(&["--reset-config".into()]));
-    for flag in ["--compose-env-file", "--compose-ports"] {
-        assert!(!defer_doctor_to_backend(&[OsString::from(flag)]));
-    }
-    assert!(!defer_doctor_to_backend(&["--compact".into()]));
-}
-
-#[test]
 fn native_doctor_reports_the_diagnosis_phases_in_legacy_order() {
     let directory = BackendPhaseFiles::new().expect("temporary repository");
     let repo = &directory.0;

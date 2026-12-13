@@ -1237,11 +1237,13 @@ fn dispatch_backend_invocations(
             .unwrap_or_else(|| String::from("command"));
         let use_frontend_loader = loader_available;
         let state_command = !backend_invocation.frontend_loader;
-        // MCP sets these variables when it explicitly needs the legacy snapshot or setup.
+        // MCP sets these variables when it explicitly needs the legacy
+        // snapshot or setup. The doctor command is fully native; the MCP
+        // metadata and answers flows exercise the shared core through
+        // mcp_server and never reach the CLI dispatcher.
         let native_doctor = fallback_title == "doctor"
             && env::var_os("MAKEVN_MCP_DOCTOR_METADATA_OUT").is_none()
-            && env::var_os("MAKEVN_MCP_DOCTOR_ANSWERS").is_none()
-            && !defer_doctor_to_backend(&backend_invocation.args[3..]);
+            && env::var_os("MAKEVN_MCP_DOCTOR_ANSWERS").is_none();
         // Keep the live block across commands, including metadata startup waits.
         if use_frontend_loader && renderer.is_none() {
             renderer = SpinnerRenderer::new_with_input(true).ok();
@@ -1642,12 +1644,6 @@ fn summary_from_backend_metadata(
         exit_code,
         detail_lines: Vec::new(),
     }
-}
-
-fn defer_doctor_to_backend(arguments: &[OsString]) -> bool {
-    arguments
-        .iter()
-        .any(|argument| matches!(argument.to_str(), Some("--reset-config")))
 }
 
 fn docker_connection_failed(lower: &str) -> bool {

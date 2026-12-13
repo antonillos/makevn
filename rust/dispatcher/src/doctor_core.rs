@@ -1471,6 +1471,201 @@ pub(crate) fn native_doctor_configure(
     }
 }
 
+/// What a completed init wrote, in the legacy reporting order.
+#[derive(Debug)]
+pub(crate) struct InitOutcome {
+    /// The created paths, `.makevn/config` first as `commands/init.sh` reports them.
+    pub(crate) created: Vec<String>,
+    /// True when an existing manifest made this an already-initialized run.
+    pub(crate) already_initialized: bool,
+}
+
+/// The default configuration body legacy `makevn_write_config` emits; the
+/// setup core validates it, so a typo here fails the doctor run immediately.
+pub(crate) const DEFAULT_CONFIG: &str = concat!(
+    "# makevn local configuration\n",
+    "MAKEVN_JAVA_HOME=\"\"\n",
+    "MAKEVN_CODE_JAVA_HOME=\"\"\n",
+    "MAKEVN_KARATE_JAVA_HOME=\"\"\n",
+    "MAKEVN_CODE_TOOL_VERSIONS=\"\"\n",
+    "MAKEVN_KARATE_TOOL_VERSIONS=\"\"\n",
+    "MAKEVN_RUN_CMD=\"\"\n",
+    "MAKEVN_KARATE_APP_PROFILES=\"\"\n",
+    "MAKEVN_FORMAT_CHECK_GOAL=\"\"\n",
+    "MAKEVN_FORMAT_APPLY_GOAL=\"\"\n",
+    "MAKEVN_CHECKSTYLE_GOAL=\"\"\n",
+    "MAKEVN_COVERAGE_PROP_FLAGS=\"-Djacoco.skip=false\"\n",
+    "MAKEVN_MIN_COVERAGE_THRESHOLD=\"\"\n",
+    "MAKEVN_MIN_COVERAGE_CHANGES_THRESHOLD=\"\"\n",
+    "MAKEVN_CRAP4JAVA_JAR=\"\"\n",
+    "MAKEVN_CRAP_THRESHOLD=\"8\"\n",
+    "MAKEVN_CRAP_MAX_WARNINGS=\"\"\n",
+    "MAKEVN_COMPOSE_FILE=\"\"\n",
+    "MAKEVN_E2E_COMPOSE_FILE=\"\"\n",
+    "MAKEVN_COMPOSE_ENV_FILE=\"\"\n",
+    "MAKEVN_GENERATED_CONTRACT_CLEAN_DIRS=\"\"\n",
+);
+
+/// Native init: create the state files `commands/init.sh` writes, refreshed
+/// with the running diagnosis, without the Bash/Python backend.
+///
+/// A supported check mirrors `cmd_init`'s guard against missing Maven
+/// signals. Without `--force`, an existing manifest reports the
+/// "Already initialized." legacy early return; `--force` regenerates the
+/// missing-or-differently-versioned state files in place, preserving user
+/// configuration in `config` and `profile.env` (the legacy `init --force`
+/// refreshes state around the existing files and never rewrites a config
+/// that already exists).
+pub(crate) fn native_init(repo_root: &Path, force: bool) -> Result<InitOutcome, String> {
+    // `cmd_init` requires an unambiguous Maven project before any write:
+    // no Maven project is a rejected run, an ambiguous layout dies with the
+    // detection message, and a released detection result blocks mutation.
+    init_requires_maven(repo_root)?;
+    let state = repo_root.join(".makevn");
+    let had_manifest = state.join("manifest").is_file();
+    if init_already_done(&state, force) {
+        return Ok(InitOutcome {
+            created: Vec::new(),
+            already_initialized: true,
+        });
+    }
+    create_state_dir(&state)?;
+    let created = init_settings(&state)?;
+    refresh_versioned_state(&state, force)?;
+    let created = if had_manifest {
+        // Legacy `init --force` restores the current-version manifest
+        // without reporting new creations.
+        Vec::new()
+    } else {
+        created
+    };
+    Ok(InitOutcome {
+        created,
+        already_initialized: false,
+    })
+}
+
+/// The settings files this run creates, each reported when newly written.
+fn init_settings(state: &Path) -> Result<Vec<String>, String> {
+    let mut created = Vec::new();
+    if write_new_state_file(&state.join("config"), DEFAULT_CONFIG)? {
+        created.push(String::from(".makevn/config"));
+    }
+    if write_new_state_file(&state.join("profile.env"), "")? {
+        created.push(String::from(".makevn/profile.env"));
+    }
+    Ok(created)
+}
+
+/// The legacy "Already initialized." early return: an existing manifest
+/// without `--force` is a no-op that keeps every setting.
+fn init_already_done(state: &Path, force: bool) -> bool {
+    state.join("manifest").is_file() && !force
+}
+
+/// The `cmd_init` guard: a repository without Maven signals rejects the run.
+fn init_requires_maven(repo_root: &Path) -> Result<(), String> {
+    match detect_maven_base_path(repo_root) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(String::from(
+            "Cannot initialize makevn: no Maven project detected. \
+No local configuration was created or updated.",
+        )),
+        Err(message) => Err(message),
+    }
+}
+
+/// Create `.makevn` when missing, with IO errors already converted.
+fn create_state_dir(state: &Path) -> Result<(), String> {
+    fs::create_dir_all(state).map_err(|error| error.to_string())
+}
+
+/// Write `path` when it does not exist yet; true when this call created it.
+fn write_new_state_file(path: &Path, content: &str) -> Result<bool, String> {
+    if path.is_file() {
+        return Ok(false);
+    }
+    fs::write(path, content).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// The versioned files init refreshes on `--force` or when missing.
+fn refresh_versioned_state(state: &Path, force: bool) -> Result<(), String> {
+    if force || !state.join("state.json").is_file() {
+        write_default_state_json(state).map_err(|error| error.to_string())?;
+    }
+    if force || !state.join("manifest").is_file() {
+        write_default_manifest(state).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The state.json body legacy `makevn_write_state_json` emits, with the UTC
+/// stamp in the legacy `%Y-%m-%dT%H:%M:%SZ` shape.
+fn write_default_state_json(state_dir: &Path) -> std::io::Result<()> {
+    let content = format!(
+        "{{\n  \"version\": 1,\n  \"repo_root\": {},\n  \"generated_at\": {}\n}}\n",
+        json!(repo_root_display(state_dir)),
+        json!(now_utc()),
+    );
+    fs::write(state_dir.join("state.json"), content)
+}
+
+/// The manifest body legacy `makevn_write_manifest` emits.
+fn write_default_manifest(state_dir: &Path) -> std::io::Result<()> {
+    fs::write(
+        state_dir.join("manifest"),
+        format!(
+            "makevn_version={MAKEVN_VERSION}\ngenerated_at={}\n",
+            now_utc()
+        ),
+    )
+}
+
+/// The repo root recorded in state.json: the state directory's parent.
+fn repo_root_display(state_dir: &Path) -> String {
+    state_dir
+        .canonicalize()
+        .ok()
+        .and_then(|canonical| {
+            canonical
+                .parent()
+                .map(|root| root.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// The UTC wall clock in the legacy `date -u +%Y-%m-%dT%H:%M:%SZ` shape.
+fn now_utc() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or_default();
+    let days = seconds / 86_400;
+    let seconds_of_day = seconds % 86_400;
+    // Civil-from-days (Howard Hinnant's algorithm) splits the era date.
+    let (year, month, day) = {
+        let z = days + 719_468;
+        let era = z / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let year = yoe + 400 * era;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let month_position = (5 * doy + 2) / 153;
+        let day = doy - (153 * month_position + 2) / 5 + 1;
+        let month = if month_position < 10 {
+            month_position + 3
+        } else {
+            month_position - 9
+        };
+        (year + u64::from(month <= 2), month, day)
+    };
+    let hour = seconds_of_day / 3_600;
+    let minute = seconds_of_day % 3_600 / 60;
+    let second = seconds_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 #[cfg(test)]
 #[path = "doctor_core_test.rs"]
 mod tests;
