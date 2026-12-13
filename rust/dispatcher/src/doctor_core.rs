@@ -826,6 +826,48 @@ impl DoctorDiagnosis {
         self.mvnd.pin.clone()
     }
 
+    /// The pending decisions the interactive prompts read. Compose uses the
+    /// ambiguous candidate lists; the other flags mirror the legacy prompt
+    /// gates (`-t` checks happen later in `prompting_allowed`).
+    pub(crate) fn pending_questions(&mut self) -> PendingQuestions {
+        PendingQuestions {
+            boot_candidates: self
+                .boot_candidates
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+            e2e_candidates: self
+                .e2e_candidates
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+            local_containers: self.local_containers_pending,
+            health: self.health_pending,
+            suggested_health_url: self.suggested_health_url.clone(),
+            karate_profiles: self.profiles_pending,
+            karate_candidates: self.karate_candidates.clone(),
+            karate_profiles_value: self.karate_profiles_value.clone(),
+            karate_profiles_source: self.karate_profiles_source.clone(),
+            java_homes: self
+                .java
+                .java_homes
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            java_details: self
+                .java
+                .java_details
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            java_recommended: self.java.java_recommended.clone(),
+        }
+    }
+
     /// Build the pending setup questions and token against current config.
     pub(crate) fn interactive_setup(&mut self) -> (Value, bool) {
         let inputs = QuestionInputs {
@@ -1001,6 +1043,24 @@ struct DiagnosisQuestions {
     karate_value: String,
     karate_source: String,
     app_runnable: bool,
+}
+
+/// The pending-question inputs the interactive prompt flow reads, in legacy
+/// snapshot order; mirrors the private `DiagnosisQuestions` fields without
+/// re-parsing the serialized questions.
+pub(crate) struct PendingQuestions {
+    pub(crate) boot_candidates: Vec<PathBuf>,
+    pub(crate) e2e_candidates: Vec<PathBuf>,
+    pub(crate) local_containers: bool,
+    pub(crate) health: bool,
+    pub(crate) suggested_health_url: String,
+    pub(crate) karate_profiles: bool,
+    pub(crate) karate_candidates: String,
+    pub(crate) karate_profiles_value: String,
+    pub(crate) karate_profiles_source: String,
+    pub(crate) java_homes: Vec<String>,
+    pub(crate) java_details: Vec<String>,
+    pub(crate) java_recommended: String,
 }
 
 impl DiagnosisQuestions {
