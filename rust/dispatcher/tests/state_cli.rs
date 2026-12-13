@@ -262,6 +262,48 @@ fn profile_refresh_rewrites_the_profile_and_lists_legacy_items() {
 }
 
 #[test]
+fn dashboard_failure_records_the_error_in_the_detail_file() {
+    let installed = Installed::layout(Path::new(env!("CARGO_BIN_EXE_makevn")));
+    // A repository without Maven signals dies like the legacy: plain runs
+    // keep the stderr line and remove nothing, and dashboard runs add the
+    // detail line plus the quick log path the summary surfaces.
+    let repo = maven_repo("dashboard-failure");
+    // Remove the Maven signals so the init rejection applies.
+    fs::remove_file(repo.join("pom.xml")).unwrap();
+    let metadata = std::env::temp_dir().join(format!(
+        "makevn-state-cli-meta-{}-failure",
+        std::process::id()
+    ));
+    let detail = std::env::temp_dir().join(format!(
+        "makevn-state-cli-detail-{}-failure",
+        std::process::id()
+    ));
+    let output = installed
+        .makevn()
+        .arg("--repo")
+        .arg(&repo)
+        .arg("init")
+        .env("MAKEVN_FRONTEND", "rust")
+        .env("MAKEVN_FRONTEND_OWNS_LOADER", "1")
+        .env("MAKEVN_FRONTEND_STATE_METADATA_OUT", &metadata)
+        .env("MAKEVN_BACKEND_DETAIL_OUT", &detail)
+        .output()
+        .expect("run the failing dashboard init");
+    assert!(!output.status.success());
+    assert!(!repo.join(".makevn").exists());
+    let text = fs::read_to_string(&detail).unwrap_or_default();
+    assert!(
+        text.contains(
+            "Error: Cannot initialize makevn: no Maven project detected. No local configuration was created or updated."
+        ),
+        "{text:?}"
+    );
+    fs::remove_file(&metadata).ok();
+    fs::remove_file(&detail).ok();
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
 fn non_maven_repositories_reject_init_like_the_legacy() {
     let installed = Installed::layout(Path::new(env!("CARGO_BIN_EXE_makevn")));
     let repo = maven_repo("unsupported");

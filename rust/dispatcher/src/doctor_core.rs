@@ -1668,7 +1668,7 @@ fn repo_root_display(state_dir: &Path) -> String {
 }
 
 /// The UTC wall clock in the legacy `date -u +%Y-%m-%dT%H:%M:%SZ` shape.
-fn now_utc() -> String {
+pub(crate) fn now_utc() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_secs())

@@ -105,7 +105,14 @@ fn main() {
         let result = state_commands::run(&args);
         match result {
             Ok(()) => return,
-            Err(error) => exit_with_error(error),
+            Err(error) => {
+                // The legacy makevn_die routes state-command failures
+                // through the state metadata and detail plumbing.
+                match args.first().map(|arg| arg.to_string_lossy().into_owned()) {
+                    Some(command) => state_commands::die(&command, &error),
+                    None => exit_with_error(error),
+                }
+            }
         }
     }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("execution-logs")) {

@@ -11,6 +11,78 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// The legacy `makevn_die` for state commands: record the failure the
+/// way the Bash backend did, then exit 1. Under the interactive loader the
+/// reason goes to the dashboard detail file and a quick backend log; other
+/// runs keep the plain stderr line.
+pub(crate) fn die(command: &str, message: &str) -> ! {
+    // The legacy trio only appears when the Bash backend carries a metadata
+    // output; state commands never receive it, so this stays a no-op unless a
+    // future flow hands the native state command the same environment.
+    if let (Some(metadata), Some(repo_root)) = (
+        std::env::var_os("MAKEVN_BACKEND_METADATA_OUT"),
+        std::env::var_os("MAKEVN_BACKEND_REPO_ROOT"),
+    ) {
+        let _ = std::env::var_os("MAKEVN_BACKEND_COMMAND");
+        write_quick_backend_log(
+            repo_root.as_os_str(),
+            Path::new(&metadata),
+            command,
+            message,
+        );
+    }
+    if std::env::var_os("MAKEVN_FRONTEND").as_deref() == Some(std::ffi::OsStr::new("rust"))
+        && std::env::var_os("MAKEVN_FRONTEND_OWNS_LOADER").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    {
+        let detail = std::env::var_os("MAKEVN_BACKEND_DETAIL_OUT");
+        if let Some(detail) = detail.and_then(|path| {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+        }) {
+            let mut detail = detail;
+            let _ =
+                std::io::Write::write_all(&mut detail, format!("Error: {message}\n").as_bytes());
+        }
+    }
+    eprintln!("Error: {message}");
+    std::process::exit(1);
+}
+
+/// The legacy `makevn_write_quick_backend_log`: append the failure to the
+/// repository log file and hand the dashboard its path through the state
+/// metadata file.
+fn write_quick_backend_log(
+    repo_root: &std::ffi::OsStr,
+    metadata_path: &Path,
+    command: &str,
+    message: &str,
+) {
+    let repo = PathBuf::from(repo_root);
+    let logs_dir = repo.join(".makevn/logs");
+    if fs::create_dir_all(&logs_dir).is_err() {
+        return;
+    }
+    let logfile = logs_dir.join(format!("{command}.log"));
+    let stamp = crate::doctor_core::now_utc();
+    let body = format!(
+        "started: {stamp}\ntitle: makevn {command}\ncommand: makevn {command}\nError: {message}\nfinished: {stamp} | exit_code: 0 | duration_seconds: 0\n"
+    );
+    if fs::write(&logfile, body).is_err() {
+        return;
+    }
+    let cwd = logfile.to_string_lossy().into_owned();
+    let metadata = format!(
+        "command={command}\nrepo={}\ncwd={}\nlog_path={cwd}\nrelative_log_path=.makevn/logs/{command}.log\ncommand_display=makevn {command}\ntitle={command}\n",
+        repo.display(),
+        repo.display(),
+    );
+    let _ = fs::write(metadata_path, metadata);
+}
+
 pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     let [command, marker, repo, flags @ ..] = args else {
         return Err("Missing repository for native state command".into());
