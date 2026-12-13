@@ -262,6 +262,17 @@ fn reset_fixture_repo(name: &str) -> std::path::PathBuf {
     repo
 }
 
+/// An initialized fixture ready for the applied Compose modes: the setup
+/// flow needs a profile.env, a state file and a config to update, and the
+/// fixture POM keeps the initialization recommendation empty.
+fn applied_fixture_repo(name: &str) -> std::path::PathBuf {
+    let repo = reset_fixture_repo(name);
+    std::fs::write(repo.join(".makevn/profile.env"), "").expect("profile");
+    std::fs::write(repo.join(".makevn/state.json"), "{}").expect("state");
+    std::fs::write(repo.join(".makevn/config"), "").expect("config");
+    repo
+}
+
 #[test]
 fn reset_config_guards_reject_out_of_order_invocations_without_writes() {
     let repo = reset_fixture_repo("guards");
@@ -288,6 +299,48 @@ fn reset_config_guards_reject_out_of_order_invocations_without_writes() {
     std::fs::remove_dir_all(&repo).unwrap();
     std::fs::remove_dir_all(fresh).unwrap();
     std::fs::remove_dir_all(empty).unwrap();
+}
+
+#[test]
+fn applied_compose_mode_prints_exactly_one_doctor_block() {
+    let repo = applied_fixture_repo("single-block");
+    let env_file = repo.join("shared.env");
+    std::fs::write(&env_file, "KAFKA_PORT=61010\n").unwrap();
+
+    // The applied env-file mode must end the invocation with a single
+    // compact `:: makevn doctor` block, not a second full report (the
+    // duplicate-report regression fixed in 19ef7b4).
+    let mut out: Vec<u8> = Vec::new();
+    let disposition = super::handle_setup_mode(
+        &Ok(Some(crate::doctor_setup_cli::ComposeMode::EnvFile(
+            String::from("shared.env"),
+        ))),
+        &repo,
+    )
+    .expect("applied mode");
+    assert!(matches!(disposition, super::SetupDisposition::Consumed));
+    super::compact_report_into(&repo, &mut out).expect("compact refresh");
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches(":: makevn doctor").count(), 1, "{text}");
+    assert!(
+        text.contains("Compose environment file: shared.env"),
+        "{text}"
+    );
+
+    // A rejected mode exits 2 and leaves the settings untouched; the
+    // production failure path prints only stderr guidance, no doctor block.
+    let config = repo.join(".makevn/config");
+    let before = std::fs::read(&config).unwrap();
+    let disposition = super::handle_setup_mode(
+        &Ok(Some(crate::doctor_setup_cli::ComposeMode::EnvFile(
+            String::from("missing.env"),
+        ))),
+        &repo,
+    )
+    .expect("rejected mode");
+    assert!(matches!(disposition, super::SetupDisposition::Exit(2)));
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+    std::fs::remove_dir_all(&repo).ok();
 }
 
 #[test]
