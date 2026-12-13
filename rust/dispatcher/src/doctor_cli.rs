@@ -318,10 +318,16 @@ pub(crate) fn handle_setup_mode(
 /// The refreshed compact diagnosis after a successful Compose setup change:
 /// the compact "makevn doctor" block through the final suggestions.
 pub(crate) fn compact_report(repo: &std::path::Path) -> Result<(), String> {
-    let snapshot = crate::doctor_core::DoctorDiagnosis::collect(repo)?.to_snapshot_json();
     let mut stdout = io::stdout().lock();
+    compact_report_into(repo, &mut stdout)
+}
+
+/// The compact renderer over any sink so the applied-mode single-block
+/// contract stays testable in-process.
+fn compact_report_into(repo: &std::path::Path, out: &mut impl io::Write) -> Result<(), String> {
+    let snapshot = crate::doctor_core::DoctorDiagnosis::collect(repo)?.to_snapshot_json();
     for line in render(&snapshot, true, None) {
-        writeln!(stdout, "{line}").map_err(|error| error.to_string())?;
+        writeln!(out, "{line}").map_err(|error| error.to_string())?;
     }
     Ok(())
 }
