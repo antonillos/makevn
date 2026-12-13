@@ -83,8 +83,10 @@ pub(crate) fn reset_config_with_gate(
     let state = repo.join(".makevn");
     let backup = backup_directory(&state)?;
     copy_preserving_mode(&state, &backup)?;
+    // The legacy reset renders the backup as the doctor report item
+    // makevn_print_item "Configuration backup" — same casing here.
     println!(
-        "{} configuration backup: {}",
+        "{} Configuration backup: {}",
         crate::dim_text("│"),
         backup.display()
     );
