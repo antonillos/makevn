@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "threshold": 8,
+  "rust_workspace": "rust/dispatcher",
   "max_warnings": {
     "rust": 12,
     "shell": 48,
