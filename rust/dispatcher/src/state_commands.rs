@@ -76,11 +76,12 @@ fn uninstall_options(flags: &[OsString]) -> Result<(), String> {
 }
 
 fn profile_subcommand(repo: &Path, flags: &[OsString]) -> Result<(), String> {
-    if flags.first().is_some_and(|arg| arg == "refresh") {
-        profile_refresh(repo)
-    } else {
-        Err(String::from("Usage: makevn profile refresh"))
+    // The legacy dispatch rejects everything except the bare subcommand
+    // before touching state, so typos and unsupported flags cannot write.
+    if flags.len() != 1 || flags[0] != OsStr::new("refresh") {
+        return Err(String::from("Usage: makevn profile refresh"));
     }
+    profile_refresh(repo)
 }
 
 /// The legacy option parsers reject anything else before any write.

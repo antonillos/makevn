@@ -161,6 +161,12 @@ fn unknown_state_commands_and_flags_are_rejected() {
     assert!(run(&args("profile", &repo, &[]))
         .unwrap_err()
         .contains("Usage: makevn profile refresh"));
+    // Extra arguments after the subcommand die before any write, matching
+    // cmd_profile_refresh.
+    assert!(run(&args("profile", &repo, &["refresh", "--dry-run"]))
+        .unwrap_err()
+        .contains("Usage: makevn profile refresh"));
+    assert!(!repo.join(".makevn").exists());
     fs::remove_dir_all(&repo).ok();
 }
 
