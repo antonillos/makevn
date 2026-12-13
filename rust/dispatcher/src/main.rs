@@ -38,6 +38,10 @@ mod doctor_core;
 mod doctor_detection;
 mod doctor_impact;
 mod doctor_profile;
+mod doctor_prompts;
+#[cfg(test)]
+#[path = "doctor_prompts_test.rs"]
+mod doctor_prompts_test;
 mod doctor_setup;
 mod doctor_setup_cli;
 mod execution_logs;

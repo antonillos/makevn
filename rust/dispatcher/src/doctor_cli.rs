@@ -39,11 +39,26 @@ fn print_report(
     compact: bool,
     progress: &mut DoctorProgress,
 ) -> Result<(), String> {
-    let snapshot =
+    let mut diagnosis =
         crate::doctor_core::DoctorDiagnosis::collect_with_progress(repo, !compact, |title| {
             progress.start(title)
-        })?
-        .to_snapshot_json();
+        })?;
+    // Human full runs answer the pending setup questions before the
+    // report; the report then reflects the answers, like the legacy
+    // second snapshot collection after setup.
+    if crate::doctor_prompts::prompting_allowed(
+        compact,
+        io::stdin().is_terminal(),
+        io::stderr().is_terminal(),
+    ) {
+        answer_pending(
+            &mut diagnosis,
+            repo,
+            Box::new(crate::doctor_prompts::TerminalPromptIo::new()),
+            &mut |title| progress.start(title),
+        )?;
+    }
+    let snapshot = diagnosis.to_snapshot_json();
     let base = snapshot["repository_analysis"]["maven_base_path"]
         .as_str()
         .map(std::path::Path::new)
@@ -51,6 +66,24 @@ fn print_report(
     let impact = impact_line(repo, base);
     progress.start("Reporting repository analysis")?;
     print_lines(&io::stdout(), &snapshot, compact, impact, progress)
+}
+
+/// Answer the pending setup questions and re-collect the diagnosis when any
+/// change landed, mirroring the legacy second snapshot after setup. Gated by
+/// the caller; the injected I/O keeps unit tests off real ttys and the
+/// injected progress callback keeps reporting with the run's phases.
+pub(crate) fn answer_pending(
+    diagnosis: &mut crate::doctor_core::DoctorDiagnosis,
+    repo: &std::path::Path,
+    prompt_io: Box<dyn crate::doctor_prompts::PromptIo>,
+    refresh: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let prompted = crate::doctor_prompts::apply_pending(diagnosis, repo, prompt_io)?;
+    if prompted {
+        *diagnosis =
+            crate::doctor_core::DoctorDiagnosis::collect_with_progress(repo, false, refresh)?;
+    }
+    Ok(())
 }
 
 /// The rendered lines, skipping the already-emitted first phase line.

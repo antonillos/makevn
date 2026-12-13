@@ -43,6 +43,7 @@ pub(crate) struct DoctorDiagnosis {
     pub(crate) setup_blockers: String,
     pub(crate) local_containers_default: String,
     health_pending: bool,
+    health_detected: bool,
     suggested_health_url: String,
     boot_candidates: String,
     e2e_candidates: String,
@@ -804,6 +805,7 @@ impl DoctorDiagnosis {
             setup_blockers: String::from(if required { "answers_unresolved" } else { "" }),
             local_containers_default: String::from("unset"),
             health_pending: questions.health_pending,
+            health_detected: questions.health_detected,
             suggested_health_url: questions.suggested_health_url,
             boot_candidates: compose.boot_candidates,
             e2e_candidates: compose.e2e_candidates,
@@ -824,6 +826,49 @@ impl DoctorDiagnosis {
             return format!("Maven Wrapper (mvnw): {}", self.maven_pin_diagnostic);
         }
         self.mvnd.pin.clone()
+    }
+
+    /// The pending decisions the interactive prompts read. Compose uses the
+    /// ambiguous candidate lists; the other flags mirror the legacy prompt
+    /// gates (`-t` checks happen later in `prompting_allowed`).
+    pub(crate) fn pending_questions(&mut self) -> PendingQuestions {
+        PendingQuestions {
+            boot_candidates: self
+                .boot_candidates
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+            e2e_candidates: self
+                .e2e_candidates
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+            local_containers: self.local_containers_pending,
+            health: self.health_pending,
+            health_detected: self.health_detected,
+            suggested_health_url: self.suggested_health_url.clone(),
+            karate_profiles: self.profiles_pending,
+            karate_candidates: self.karate_candidates.clone(),
+            karate_profiles_value: self.karate_profiles_value.clone(),
+            karate_profiles_source: self.karate_profiles_source.clone(),
+            java_homes: self
+                .java
+                .java_homes
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            java_details: self
+                .java
+                .java_details
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            java_recommended: self.java.java_recommended.clone(),
+        }
     }
 
     /// Build the pending setup questions and token against current config.
@@ -993,6 +1038,7 @@ impl DoctorDiagnosis {
 struct DiagnosisQuestions {
     app_health_url: String,
     health_pending: bool,
+    health_detected: bool,
     suggested_health_url: String,
     profiles_pending: bool,
     local_containers_pending: bool,
@@ -1001,6 +1047,25 @@ struct DiagnosisQuestions {
     karate_value: String,
     karate_source: String,
     app_runnable: bool,
+}
+
+/// The pending-question inputs the interactive prompt flow reads, in legacy
+/// snapshot order; mirrors the private `DiagnosisQuestions` fields without
+/// re-parsing the serialized questions.
+pub(crate) struct PendingQuestions {
+    pub(crate) boot_candidates: Vec<PathBuf>,
+    pub(crate) e2e_candidates: Vec<PathBuf>,
+    pub(crate) local_containers: bool,
+    pub(crate) health: bool,
+    pub(crate) health_detected: bool,
+    pub(crate) suggested_health_url: String,
+    pub(crate) karate_profiles: bool,
+    pub(crate) karate_candidates: String,
+    pub(crate) karate_profiles_value: String,
+    pub(crate) karate_profiles_source: String,
+    pub(crate) java_homes: Vec<String>,
+    pub(crate) java_details: Vec<String>,
+    pub(crate) java_recommended: String,
 }
 
 impl DiagnosisQuestions {
@@ -1016,12 +1081,13 @@ impl DiagnosisQuestions {
             std::env::var("MAKEVN_APP_HEALTH_URL").ok().as_deref(),
         );
         let health_path = detected_health_path(base);
+        let health_detected = health_path.is_some();
         let suggestion = health_url(base, health_path.as_deref().unwrap_or("/health"));
         DiagnosisQuestions {
             health_pending: health_pending(
                 &configured_url,
                 base,
-                health_path.is_some(),
+                health_detected,
                 supported,
                 evidence.runnable,
                 &evidence.karate_tool_versions,
@@ -1031,6 +1097,7 @@ impl DiagnosisQuestions {
                 health_path.as_deref(),
                 &suggestion,
             ),
+            health_detected,
             suggested_health_url: suggestion,
             karate_candidates: evidence.candidates,
             karate_status: evidence.status,
