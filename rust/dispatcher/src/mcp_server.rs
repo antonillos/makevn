@@ -1203,7 +1203,7 @@ pub(crate) fn handle_tool_call(
         });
     }
 
-    if matches!(tool_name, "doctor" | "doctor_configure") && !doctor_needs_legacy_backend(&args) {
+    if matches!(tool_name, "doctor" | "doctor_configure" | "init") {
         return handle_native_doctor(tool_name, &args);
     }
 
@@ -1321,73 +1321,95 @@ fn handle_native_doctor(
         .ok_or_else(|| String::from("doctor requires a repository path"))?;
     let repo_root = resolve_doctor_repo_root(repo)?;
     let start = Instant::now();
-    let (snapshot, exit_code) = if tool_name == "doctor_configure" {
-        crate::mcp_doctor::validate_arguments(&Value::Object(args.clone()))?;
-        let token = args["setupToken"].as_str().unwrap_or_default();
-        let answers = args["answers"].as_object().cloned().unwrap_or_default();
-        crate::doctor_core::native_doctor_configure(&repo_root, token, &answers)?
-    } else {
-        (crate::doctor_core::native_doctor_snapshot(&repo_root)?, 0)
-    };
+    let (snapshot, exit_code) = native_doctor_result(tool_name, &repo_root, args)?;
     finish_native_doctor(snapshot, start.elapsed().as_millis(), exit_code)
 }
 
-// Keep diagnosis and configuration on the same backend so setup tokens
-// include the same questions when diagnosis still needs legacy capabilities.
-fn doctor_needs_legacy_backend(args: &Map<String, Value>) -> bool {
-    let Some(repo) = args.get("repo").and_then(Value::as_str) else {
-        return true;
-    };
-    let repo = Path::new(repo);
-    let Ok(Some(base)) = crate::doctor_core::detect_maven_base_path(repo) else {
-        return false;
-    };
-    // The toolchain-pin and JDK candidate hooks now resolve natively; the
-    // Compose trigger stays until the native snapshot reports the live
-    // Docker checks the legacy backend computes (layer C2/C3 parity).
-    has_toolchain_pin(&base) || needs_compose_backend(repo)
+/// Dispatch the native doctor tool family through the shared Rust core.
+fn native_doctor_result(
+    tool_name: &str,
+    repo_root: &Path,
+    args: &Map<String, Value>,
+) -> Result<(Value, i32), String> {
+    if tool_name == "doctor_configure" {
+        return native_doctor_configure_snapshot(repo_root, args);
+    }
+    if tool_name == "init" {
+        return Ok((native_init_snapshot(repo_root, args)?, 0));
+    }
+    Ok((crate::doctor_core::native_doctor_snapshot(repo_root)?, 0))
 }
 
-fn needs_compose_backend(repo: &Path) -> bool {
-    (crate::doctor_detection::executable_on_path("docker")
-        || crate::doctor_detection::executable_on_path("docker-compose"))
-        && has_compose_inputs(repo)
+/// The doctor_configure snapshot: validated arguments, saved answers.
+fn native_doctor_configure_snapshot(
+    repo_root: &Path,
+    args: &Map<String, Value>,
+) -> Result<(Value, i32), String> {
+    crate::mcp_doctor::validate_arguments(&Value::Object(args.clone()))?;
+    let token = args["setupToken"].as_str().unwrap_or_default();
+    let answers = args["answers"].as_object().cloned().unwrap_or_default();
+    crate::doctor_core::native_doctor_configure(repo_root, token, &answers)
 }
 
-fn has_compose_inputs(repo: &Path) -> bool {
-    use crate::doctor_detection::{find_compose_files, ComposeKind};
-
-    [ComposeKind::Boot, ComposeKind::E2e]
-        .into_iter()
-        .any(|kind| !find_compose_files(repo, kind).is_empty())
-        || has_configured_compose(repo)
+/// Run MCP init through the shared Rust core, then return the refreshed
+/// diagnosis the legacy metadata file carried: a successful non-dry-run
+/// reports the created paths and appends the doctor snapshot with pending
+/// setup questions; unsupported repositories fail like `cmd_init`.
+fn native_init_snapshot(repo_root: &Path, args: &Map<String, Value>) -> Result<Value, String> {
+    crate::mcp_server::validate_tool_arguments(&init_spec(), args)?;
+    let dry_run = args.get("dry-run").and_then(Value::as_bool) == Some(true);
+    let force = args.get("force").and_then(Value::as_bool) == Some(true);
+    let mut snapshot = crate::doctor_core::native_doctor_snapshot(repo_root)?;
+    if dry_run {
+        attach_dry_run_report(&mut snapshot, &repo_root.join(".makevn"));
+        return Ok(snapshot);
+    }
+    let outcome = crate::doctor_core::native_init(repo_root, force)?;
+    // The reported diagnosis must reflect the state init just wrote, so the
+    // pending setup questions and their fresh token come from a re-snapshot.
+    let mut snapshot = crate::doctor_core::native_doctor_snapshot(repo_root)?;
+    attach_init_outcome(&mut snapshot, &outcome);
+    Ok(snapshot)
 }
 
-fn has_configured_compose(repo: &Path) -> bool {
-    let path = repo.join(".makevn/config");
-    crate::doctor_config::read_assignments(&path, "config")
-        .ok()
-        .flatten()
-        .is_some_and(|settings| {
-            settings.iter().any(|entry| {
-                matches!(
-                    entry.key.as_str(),
-                    "MAKEVN_COMPOSE_FILE" | "MAKEVN_E2E_COMPOSE_FILE"
-                ) && !entry.value.is_empty()
-                    && entry.value != "none"
-            })
-        })
-}
-
-fn has_toolchain_pin(base: &Path) -> bool {
-    [".java-version", ".tool-versions", ".sdkmanrc"]
+/// The dry-run report: which state files would be created and whether the
+/// manifest already marks initialization.
+fn attach_dry_run_report(snapshot: &mut Value, state_dir: &Path) {
+    let initialized = state_dir.join("manifest").is_file();
+    let created = [".makevn/config", ".makevn/profile.env"]
         .iter()
-        .any(|file| base.join(file).is_file())
-        || std::fs::read_to_string(base.join("pom.xml")).is_ok_and(|pom| {
-            ["<requireJavaVersion", "<java.version", "<maven.compiler."]
-                .iter()
-                .any(|marker| pom.contains(marker))
+        .filter(|file| {
+            !state_dir
+                .join(file.strip_prefix(".makevn/").unwrap_or(file))
+                .is_file()
         })
+        .map(|file| json!(file))
+        .collect::<Vec<_>>();
+    snapshot["init"] = json!({
+        "dry_run": true,
+        "would_create": created,
+        "already_initialized": initialized,
+    });
+}
+
+/// The init report fields the legacy metadata file carried.
+fn attach_init_outcome(snapshot: &mut Value, outcome: &crate::doctor_core::InitOutcome) {
+    let created: Vec<Value> = outcome.created.iter().map(|path| json!(path)).collect();
+    snapshot["initialized"] = json!(!outcome.already_initialized);
+    snapshot["created"] = json!(created);
+    snapshot["message"] = if outcome.already_initialized {
+        json!("Already initialized.")
+    } else {
+        json!("Initialized makevn.")
+    };
+}
+
+fn init_spec() -> ToolSpec {
+    TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "init")
+        .copied()
+        .expect("init tool spec")
 }
 
 fn render_native_doctor(snapshot: &Value) -> String {
@@ -1401,10 +1423,22 @@ fn render_native_doctor(snapshot: &Value) -> String {
         .unwrap_or_default();
     let mut output =
         format!("Repository support status: {support}\nInit recommendation: {recommendation}");
+    let java_error = snapshot["repository_analysis"]["code_java_error"]
+        .as_str()
+        .unwrap_or_default();
+    if !java_error.is_empty() {
+        output.push_str(&format!("\nCode JDK error: {java_error}"));
+    }
     append_native_doctor_questions(&mut output, &snapshot["interactive_setup"]);
     if let Some(message) = snapshot["message"].as_str() {
         output.push('\n');
         output.push_str(message);
+    }
+    // The machine line attach_compose_port_result parses from the output,
+    // mirroring the legacy backend stdout for port proposals.
+    if let Some(line) = snapshot["compose_port_result_line"].as_str() {
+        output.push('\n');
+        output.push_str(line);
     }
     output
 }

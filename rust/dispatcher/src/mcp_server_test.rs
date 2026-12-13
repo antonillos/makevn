@@ -1912,6 +1912,43 @@ fn docker_interface_policy_covers_tools_and_workflow_results() {
 }
 
 #[test]
+fn native_doctor_configure_reports_the_compose_port_result_line() {
+    let snapshot = json!({
+        "repository_analysis": {"repository_support_status": "supported"},
+        "interactive_setup": {"required": false},
+        "suggested_next_step": {"next": ""},
+        "message": "The proposed ports are not published by the selected Compose stacks: kafka",
+        "compose_port_result_line": "Compose port result: {\"status\":\"rejected\",\"conflicts\":[]}",
+    });
+    let output = super::render_native_doctor(&snapshot);
+    assert!(output.contains("Compose port result: {"), "{output}");
+    // And the approved shape from a PortsSaved outcome carries the file:
+    let approved = json!({
+        "repository_analysis": {"repository_support_status": "supported"},
+        "interactive_setup": {"required": false},
+        "suggested_next_step": {"next": ""},
+        "compose_port_result_line": "Compose port result: {\"status\":\"approved\",\"file\":\".env\"}",
+    });
+    assert!(
+        super::render_native_doctor(&approved).contains("Compose port result: {"),
+        "approved render"
+    );
+}
+
+#[test]
+fn native_doctor_output_carries_the_legacy_code_jdk_error_line() {
+    let snapshot = json!({
+        "repository_analysis": {"repository_support_status": "supported", "code_java_error": "No usable JDK"},
+        "interactive_setup": {"required": false},
+        "suggested_next_step": {"next": ""}
+    });
+    assert!(
+        super::render_native_doctor(&snapshot).contains("Code JDK error: No usable JDK"),
+        "legacy untrustedData.output parity"
+    );
+}
+
+#[test]
 fn missing_required_jdk_is_diagnostic_success_with_blocking_guidance() {
     let snapshot = json!({
         "repository_analysis": {"repository_support_status": "supported", "code_java_error": "No usable JDK"},
@@ -2340,18 +2377,32 @@ fn initialized_doctor_repo(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn doctor_compose_routing_detects_discovered_and_configured_files() {
+fn doctor_compose_routing_reports_the_native_stack_files() {
+    // The routing gates are retired: a configured or discovered Compose
+    // fixture stays on the native doctor path and reports its stack files
+    // in the snapshot, like the backend-free acceptance case requires.
     let repo = initialized_doctor_repo("compose-routing");
     let config = repo.join(".makevn/config");
     fs::write(&config, "MAKEVN_COMPOSE_FILE=none\n").unwrap();
-    assert!(!super::has_compose_inputs(&repo));
+    let none = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    assert_eq!(
+        none.doctor_snapshot.unwrap()["repository_analysis"]["docker_compose_file"],
+        "none"
+    );
 
     fs::write(&config, "MAKEVN_E2E_COMPOSE_FILE=custom.yml\n").unwrap();
-    assert!(super::has_compose_inputs(&repo));
+    let configured = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    let snapshot = configured.doctor_snapshot.unwrap();
+    assert_eq!(
+        snapshot["repository_analysis"]["docker_e2e_compose_file"],
+        "custom.yml"
+    );
+    assert!(snapshot["docker_e2e_compose"].is_object());
 
     fs::write(&config, "").unwrap();
     fs::write(repo.join("docker-compose.yml"), "services: {}\n").unwrap();
-    assert!(super::has_compose_inputs(&repo));
+    let discovered = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    assert!(discovered.doctor_snapshot.unwrap()["docker_bind_mounts"].is_object());
     fs::remove_dir_all(&repo).unwrap();
 }
 
@@ -2426,6 +2477,94 @@ fn native_doctor_pending_diagnosis_offers_questions_and_token() {
         .as_deref()
         .is_some_and(|s| s.contains("pending configuration questions")));
     fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn native_doctor_init_returns_compatible_diagnosis_and_token_handoff() {
+    let _guard = env_sensitive_lock().lock().unwrap();
+    let repo = native_doctor_repo("init-handoff");
+    // A pre-init doctor exposes questions but its token predates init.
+    let pre_init = call_native_doctor("doctor", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    // A pending diagnosis carries a token; it predates init and must be
+    // rejected afterward without any write.
+    let old_token = pre_init.doctor_snapshot.as_ref().unwrap()["interactive_setup"]["setupToken"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!old_token.is_empty(), "a pending diagnosis exposes a token");
+    // MCP init writes the state files natively and reports them.
+    let init = call_native_doctor("init", json!({"repo": repo.to_str().unwrap()})).unwrap();
+    assert_eq!(init.exit_code, 0);
+    let snapshot = init.doctor_snapshot.as_ref().unwrap();
+    assert_eq!(
+        snapshot["created"],
+        json!([".makevn/config", ".makevn/profile.env"])
+    );
+    assert!(snapshot["message"]
+        .as_str()
+        .unwrap()
+        .contains("Initialized"));
+    assert!(repo.join(".makevn/manifest").is_file());
+    assert!(repo.join(".makevn/state.json").is_file());
+    // The diagnosis in the init result is doctor-compatible and carries a token.
+    let setup = &snapshot["interactive_setup"];
+    assert_eq!(setup["status"], "pending");
+    let fresh_token = setup["setupToken"].as_str().unwrap().to_owned();
+    assert!(!fresh_token.is_empty() && fresh_token != old_token);
+
+    // The old, pre-init token is rejected without any write.
+    let config = repo.join(".makevn/config");
+    let before = fs::read(&config).unwrap();
+    let rejected = call_native_doctor(
+        "doctor_configure",
+        json!({
+            "repo": repo.to_str().unwrap(), "setupToken": old_token,
+            "answers": {"app_health_url": "http://localhost:8080/health"}
+        }),
+    )
+    .unwrap();
+    assert_eq!(rejected.exit_code, 2);
+    assert!(
+        fs::read(&config).unwrap() == before,
+        "rejected init-token wrote"
+    );
+
+    // An old token answered against another worktree also fails cleanly.
+    let other = native_doctor_repo("init-handoff-other");
+    let rejected_cross = call_native_doctor(
+        "doctor_configure",
+        json!({
+            "repo": other.to_str().unwrap(), "setupToken": fresh_token,
+            "answers": {"app_health_url": "http://localhost:8080/health"}
+        }),
+    )
+    .unwrap();
+    assert_eq!(rejected_cross.exit_code, 2);
+    assert!(!other.join(".makevn/config").exists());
+
+    // The fresh token completes setup for the same worktree. The fixture
+    // pom detects testcontainers, so the containers question is pending too.
+    let completed = call_native_doctor(
+        "doctor_configure",
+        json!({
+            "repo": repo.to_str().unwrap(), "setupToken": fresh_token,
+            "answers": {
+                "app_health_url": "http://localhost:8080/health",
+                "local_containers": false
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(completed.exit_code, 0);
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(
+        text.contains("MAKEVN_APP_HEALTH_URL=http://localhost:8080/health"),
+        "{text}"
+    );
+    let updated = completed.doctor_snapshot.unwrap();
+    assert_eq!(updated["interactive_setup"]["status"], "ready");
+    fs::remove_dir_all(&repo).unwrap();
+    fs::remove_dir_all(&other).unwrap();
 }
 
 #[test]

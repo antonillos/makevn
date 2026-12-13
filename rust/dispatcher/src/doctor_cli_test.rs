@@ -244,3 +244,84 @@ fn impact_line_picks_deferred_or_inspection_by_env() {
     assert!(line.contains("inspection only"), "{line}");
     std::env::remove_var("MAKEVN_MCP_INSPECTION");
 }
+
+fn reset_fixture_repo(name: &str) -> std::path::PathBuf {
+    let repo = std::env::temp_dir().join(format!("makevn-reset-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(repo.join(".git")).expect("git root");
+    std::fs::write(
+        repo.join("pom.xml"),
+        "<project><modelVersion>4.0.0</modelVersion></project>",
+    )
+    .expect("pom");
+    std::fs::create_dir_all(repo.join(".makevn")).expect("state");
+    std::fs::write(
+        repo.join(".makevn/manifest"),
+        format!("makevn_version={}\n", crate::doctor_core::MAKEVN_VERSION),
+    )
+    .expect("manifest");
+    repo
+}
+
+#[test]
+fn reset_config_guards_reject_out_of_order_invocations_without_writes() {
+    let repo = reset_fixture_repo("guards");
+    // A non-interactive run never resets.
+    let error = super::reset_config(&repo, true).unwrap_err();
+    assert!(
+        error.contains("requires an interactive terminal"),
+        "{error}"
+    );
+    // An uninitialized checkout refuses before touching files.
+    let fresh = std::env::temp_dir().join(format!("makevn-reset-fresh-{}", std::process::id()));
+    std::fs::create_dir_all(fresh.join(".git")).unwrap();
+    std::fs::write(fresh.join("pom.xml"), "<project/>").unwrap();
+    let error = super::reset_config_with_gate(&fresh, false, true).unwrap_err();
+    assert!(
+        error.contains("Initialize the repository with makevn init"),
+        "{error}"
+    );
+    // An unsupported repository refuses with the legacy wording.
+    let empty = std::env::temp_dir().join(format!("makevn-reset-empty-{}", std::process::id()));
+    std::fs::create_dir_all(empty.join(".git")).unwrap();
+    let error = super::reset_config_with_gate(&empty, false, true).unwrap_err();
+    assert!(error.contains("No Maven project detected"), "{error}");
+    std::fs::remove_dir_all(&repo).unwrap();
+    std::fs::remove_dir_all(fresh).unwrap();
+    std::fs::remove_dir_all(empty).unwrap();
+}
+
+#[test]
+fn reset_config_backs_up_settings_then_restores_the_default_config() {
+    let repo = reset_fixture_repo("backup");
+    let config = repo.join(".makevn/config");
+    std::fs::write(
+        &config,
+        "MAKEVN_RUN_CMD='custom'\nMAKEVN_APP_HEALTH_URL='http://localhost:9999/health'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(".makevn/profile.env"),
+        "MAKEVN_PROFILE_CODE_JAVA_VERSION=21\n",
+    )
+    .unwrap();
+    super::reset_config_with_gate(&repo, false, true).unwrap();
+    let backups: Vec<_> = std::fs::read_dir(repo.join(".makevn"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().contains("config-backup."))
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let backed_up = std::fs::read_to_string(backups[0].join("config")).unwrap();
+    assert!(backed_up.contains("MAKEVN_RUN_CMD='custom'"), "{backed_up}");
+    let backed_profile = std::fs::read_to_string(backups[0].join("profile.env")).unwrap();
+    assert!(backed_profile.contains("MAKEVN_PROFILE_CODE_JAVA_VERSION=21"));
+    // The reset rewrote the default configuration and kept the manifest.
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        crate::doctor_core::DEFAULT_CONFIG
+    );
+    assert!(repo.join(".makevn/manifest").is_file());
+    assert!(repo.join(".makevn/profile.env").is_file());
+    std::fs::remove_dir_all(repo).unwrap();
+}

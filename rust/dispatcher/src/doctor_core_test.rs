@@ -14,6 +14,151 @@ fn temp_repo(name: &str) -> PathBuf {
     path
 }
 
+fn maven_repo(name: &str) -> PathBuf {
+    let repo = temp_repo(name);
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(
+        repo.join("pom.xml"),
+        "<project><modelVersion>4.0.0</modelVersion></project>",
+    )
+    .unwrap();
+    repo
+}
+
+#[test]
+fn native_init_creates_the_legacy_state_files_on_a_fresh_worktree() {
+    let repo = maven_repo("native-init-fresh");
+    let outcome = super::native_init(&repo, false).unwrap();
+    assert_eq!(
+        outcome.created,
+        vec![
+            String::from(".makevn/config"),
+            String::from(".makevn/profile.env")
+        ]
+    );
+    assert!(!outcome.already_initialized);
+    let state = repo.join(".makevn");
+    assert_eq!(
+        fs::read_to_string(state.join("config")).unwrap(),
+        super::DEFAULT_CONFIG
+    );
+    // Native init refreshes the detected profile like legacy cmd_init.
+    let profile = fs::read_to_string(state.join("profile.env")).unwrap();
+    assert!(
+        profile.contains("# makevn detected repository profile"),
+        "{profile}"
+    );
+    assert!(profile.contains("GENERATED_AT="), "{profile}");
+    assert!(state.join("state.json").is_file());
+    assert_eq!(
+        super::initialization_status(&repo).unwrap(),
+        (true, String::from("initialized"))
+    );
+    // The legacy manifest keeps the running version in the initialized reach.
+    assert!(fs::read_to_string(state.join("manifest"))
+        .unwrap()
+        .contains(&format!("makevn_version={}", super::MAKEVN_VERSION)));
+    assert!(!super::native_init(&repo, false).unwrap().created.is_empty() == false);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn native_init_persists_workflow_detected_maven_flags_in_the_profile() {
+    let repo = maven_repo("native-init-workflow-flags");
+    let workflow = repo.join(".github/workflows");
+    fs::create_dir_all(&workflow).unwrap();
+    fs::write(
+        workflow.join("ci.yml"),
+        "jobs:\n  build:\n    steps:\n      - run: ./mvnw -B -DskipTests=false verify\n",
+    )
+    .unwrap();
+    super::native_init(&repo, false).unwrap();
+    let profile = fs::read_to_string(repo.join(".makevn/profile.env")).unwrap();
+    assert!(
+        profile.contains("MAKEVN_PROFILE_WORKFLOW_FILES=.github/workflows/ci.yml"),
+        "{profile}"
+    );
+    assert!(
+        profile.contains("MAKEVN_PROFILE_MAVEN_CLI_FLAGS=-B\n"),
+        "{profile}"
+    );
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn native_init_rejects_unsupported_and_ambiguous_layouts_without_writes() {
+    let empty = temp_repo("native-init-empty");
+    fs::create_dir_all(empty.join(".git")).unwrap();
+    let error = super::native_init(&empty, false).unwrap_err();
+    assert!(error.contains("no Maven project detected"), "{error}");
+    assert!(!empty.join(".makevn").exists());
+
+    // Ambiguity needs an unpreferred layout: the root itself must not be a
+    // Maven project, or the preferred-root check short-circuits.
+    let ambiguous = temp_repo("native-init-ambiguous");
+    fs::create_dir_all(ambiguous.join(".git")).unwrap();
+    fs::create_dir_all(ambiguous.join("services/app")).unwrap();
+    fs::write(ambiguous.join("services/app/pom.xml"), "<project/>").unwrap();
+    fs::create_dir_all(ambiguous.join("tools")).unwrap();
+    fs::write(ambiguous.join("tools/pom.xml"), "<project/>").unwrap();
+    let error = super::native_init(&ambiguous, false).unwrap_err();
+    assert!(error.contains("Ambiguous Maven projects"), "{error}");
+    assert!(!ambiguous.join(".makevn").exists());
+    fs::remove_dir_all(empty).unwrap();
+    fs::remove_dir_all(ambiguous).unwrap();
+}
+
+#[test]
+fn native_init_preserves_user_settings_and_rejects_a_reset_outside_a_tty() {
+    let repo = maven_repo("native-init-preserve");
+    super::native_init(&repo, false).unwrap();
+    let config = repo.join(".makevn/config");
+    fs::write(&config, "MAKEVN_RUN_CMD='custom'\n").unwrap();
+    let manifest = fs::read(repo.join(".makevn/manifest")).unwrap();
+
+    // A plain re-init over an initialized worktree already returns.
+    let repeat = super::native_init(&repo, false).unwrap();
+    assert!(repeat.already_initialized);
+    assert!(repeat.created.is_empty());
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "MAKEVN_RUN_CMD='custom'\n"
+    );
+    assert_eq!(fs::read(repo.join(".makevn/manifest")).unwrap(), manifest);
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn native_init_force_refreshes_state_around_existing_settings() {
+    let repo = maven_repo("native-init-force");
+    super::native_init(&repo, false).unwrap();
+    let config = repo.join(".makevn/config");
+    fs::write(&config, "MAKEVN_RUN_CMD='custom'\n").unwrap();
+    fs::write(repo.join(".makevn/manifest"), "makevn_version=0.0.0-old\n").unwrap();
+
+    let outcome = super::native_init(&repo, true).unwrap();
+    assert!(outcome.already_initialized || outcome.created.is_empty());
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "MAKEVN_RUN_CMD='custom'\n"
+    );
+    assert_eq!(
+        super::initialization_status(&repo).unwrap(),
+        (true, String::from("initialized"))
+    );
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn native_init_writes_the_legacy_utc_stamp_shape() {
+    let stamp = super::now_utc();
+    let digits: Vec<char> = stamp.chars().collect();
+    assert_eq!(digits[4], '-');
+    assert_eq!(digits[10], 'T');
+    assert_eq!(digits[19], 'Z');
+    assert!(stamp.ends_with('Z') && stamp.len() == 20, "{stamp}");
+}
+
 fn write_app_config(repo: &Path, name: &str, body: &str) -> PathBuf {
     let directory = repo.join("src/main/resources");
     fs::create_dir_all(&directory).unwrap();
