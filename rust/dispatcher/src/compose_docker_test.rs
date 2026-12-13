@@ -263,7 +263,7 @@ fn host_conflicts_detect_an_occupied_port() {
         protocol: String::from("tcp"),
         host: Some(String::from("127.0.0.1")),
     };
-    let conflicts = host_conflicts(&request);
+    let conflicts = host_conflicts(Path::new("/"), &request);
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
     assert!(conflicts[0].reason.contains("unavailable"), "{conflicts:?}");
     drop(listener);
@@ -274,7 +274,7 @@ fn host_conflicts_detect_an_occupied_port() {
         protocol: String::from("tcp"),
         host: Some(String::from("127.0.0.1")),
     };
-    assert!(host_conflicts(&free).is_empty());
+    assert!(host_conflicts(Path::new("/"), &free).is_empty());
 }
 
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -367,5 +367,104 @@ fn fail_reports_a_docker_conflict_before_the_sentinel() {
             .contains("published by Docker container"),
         "{conflicts:?}"
     );
+    std::fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+fn doctor_diagnostics_walks_bind_volumes_and_published_ports() {
+    let repo = scratch("doctor-diagnostics");
+    let compose = write_compose(
+        &repo,
+        "services:\n  db:\n    image: postgres:16-alpine\n    ports:\n      - \"${BOOT_PORT:-36514}:5432\"\n    volumes:\n      - ./data:/var/lib/postgresql/data\n",
+    );
+    let compose_name = compose.display().to_string();
+    let model = json!({"services": {"db": {"ports": [
+        {"target": 5432, "published": "${BOOT_PORT}", "protocol": "tcp"}
+    ], "volumes": [
+        {"type": "bind", "source": "PLACEHOLDER", "target": "/var/lib/postgresql/data"}
+    ]}}});
+    let _fake = Scoped::install(fake_chain(&model, &[]));
+    // Missing host source warns; the fixture model publishes nothing
+    // because BOOT_PORT is empty in the composed model.
+    let diagnostics = doctor_stack_diagnostics(&repo, &compose_name);
+    assert_eq!(diagnostics["status"], "checked", "{diagnostics}");
+    let ports = diagnostics["compose"]["publishedPorts"].as_array().unwrap();
+    assert_eq!(ports.len(), 0, "{ports:?}");
+    let checks = diagnostics["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0]["status"], "warning", "{checks:?}");
+
+    // An empty host source directory is an empty_source check.
+    std::fs::create_dir_all(compose.parent().unwrap().join("data")).unwrap();
+    let mut empty_model = model.clone();
+    empty_model["services"]["db"]["volumes"][0]["source"] = json!(compose
+        .parent()
+        .unwrap()
+        .join("data")
+        .display()
+        .to_string());
+    let _empty_fake = Scoped::install(fake_chain(&empty_model, &[]));
+    let empty = doctor_stack_diagnostics(&repo, &compose_name);
+    assert_eq!(
+        empty["checks"][0]["status"],
+        json!("empty_source"),
+        "{empty}"
+    );
+
+    // An existing nonempty source keeps the check unverified.
+    std::fs::write(compose.parent().unwrap().join("data/init.sql"), b"1\n").unwrap();
+    let present = doctor_stack_diagnostics(&repo, &compose_name);
+    assert_eq!(present["checks"][0]["status"], json!("unverified"));
+
+    // Unavailable selections report unavailable without checks.
+    for compose_value in ["", "none", "not found", "/nonexistent/compose.yml"] {
+        let unavailable = doctor_stack_diagnostics(&repo, compose_value);
+        assert_eq!(unavailable["status"], json!("unavailable"), "{unavailable}");
+        assert_eq!(unavailable["checks"], json!([]), "{unavailable}");
+    }
+    std::fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+fn doctor_diagnostics_reports_the_compose_model_ports() {
+    let repo = scratch("doctor-ports");
+    let compose = write_compose(
+        &repo,
+        "services:\n  db:\n    image: postgres:16-alpine\n    ports:\n      - \"36521:5432\"\n",
+    );
+    let compose_name = compose.display().to_string();
+    let model = json!({"services": {"db": {"ports": [
+        {"target": 5432, "published": "36521", "protocol": "tcp"}
+    ]}}});
+    let _fake = Scoped::install(fake_chain(&model, &[]));
+    let diagnostics = doctor_stack_diagnostics(&repo, &compose_name);
+    let ports = diagnostics["compose"]["publishedPorts"].as_array().unwrap();
+    assert_eq!(ports.len(), 1, "{ports:?}");
+    assert_eq!(ports[0]["service"], json!("db"));
+    assert_eq!(ports[0]["port"], json!(36521));
+    assert_eq!(ports[0]["protocol"], json!("tcp"));
+    std::fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+fn source_samples_bounded_and_missing() {
+    let repo = scratch("samples");
+    // Missing path -> None.
+    assert!(source_samples(&repo.join("absent").display().to_string()).is_none());
+    // A file samples as a single empty entry.
+    let file = repo.join("file.txt");
+    std::fs::write(&file, b"x").unwrap();
+    assert_eq!(
+        source_samples(&file.display().to_string()),
+        Some(vec![String::new()])
+    );
+    // A directory sample is bounded to eight entries.
+    let directory = repo.join("sampled");
+    std::fs::create_dir_all(&directory).unwrap();
+    for index in 0..12 {
+        std::fs::write(directory.join(format!("{index}")), b"x").unwrap();
+    }
+    let samples = source_samples(&directory.display().to_string()).unwrap();
+    assert_eq!(samples.len(), 8, "{samples:?}");
     std::fs::remove_dir_all(&repo).ok();
 }

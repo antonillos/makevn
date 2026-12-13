@@ -24,9 +24,15 @@ fn published_port_is_reusable_only_by_its_own_worktree_service() {
     });
     let records = [record];
     let requests = [request];
-    assert!(available(34567, &requests, &records, "makevn", compose));
-    assert!(!available(34567, &requests, &records, "other", compose));
+    let repo = Path::new("/worktree");
+    assert!(available(
+        repo, 34567, &requests, &records, "makevn", compose
+    ));
     assert!(!available(
+        repo, 34567, &requests, &records, "other", compose
+    ));
+    assert!(!available(
+        repo,
         34567,
         &requests,
         &records,
@@ -52,6 +58,7 @@ fn saved_port_is_reassigned_when_compose_publishes_it_as_a_fixed_port() {
     )]);
     let previous = Settings::from([("DB_PORT".into(), saved.to_string())]);
     let assigned = allocate_ports(
+        Path::new("/worktree"),
         &published,
         BTreeSet::from([saved]),
         &previous,

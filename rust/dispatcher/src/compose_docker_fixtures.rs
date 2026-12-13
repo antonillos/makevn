@@ -32,6 +32,13 @@ pub(crate) fn fake_chain(
             ["docker-compose", "version", "--short"] | ["docker", "compose", "version"] => {
                 "v2.39.2\n"
             }
+            ["docker-compose", "-f", compose, "config", "--format", "json"]
+            | ["docker", "compose", "-f", compose, "config", "--format", "json"] => {
+                // The doctor diagnostics resolve with Compose default
+                // discovery when no environment file is configured.
+                assert!(Path::new(compose).is_file(), "{compose}");
+                return answered(&directory, argv, model.to_string().as_bytes());
+            }
             ["docker-compose", "--env-file", env, "-f", compose, "config", "--format", "json"]
             | ["docker", "compose", "--env-file", env, "-f", compose, "config", "--format", "json"] =>
             {

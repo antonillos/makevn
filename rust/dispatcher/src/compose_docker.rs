@@ -16,10 +16,32 @@ pub(crate) struct PortRequest {
     pub(crate) host: Option<String>,
 }
 
+impl PortRequest {
+    /// The legacy guard: only tcp and udp host checks are verifiable.
+    fn verify_protocol(&self) -> bool {
+        self.protocol == "tcp" || self.protocol == "udp"
+    }
+}
+
 /// A conflict verdict the legacy report renders.
 #[derive(Debug)]
 pub(crate) struct Conflict {
     pub(crate) reason: String,
+    /// The machine report fields the legacy PortConflict carries; the
+    /// rejected-proposal JSON keeps the same attribution.
+    pub(crate) report: serde_json::Value,
+}
+
+impl Conflict {
+    fn host(reason: String, port: u16, protocol: &str, address: &str) -> Conflict {
+        Conflict {
+            report: serde_json::json!({
+                "source": "host", "port": port, "protocol": protocol, "host": address,
+                "reason": reason,
+            }),
+            reason,
+        }
+    }
 }
 
 /// The command the chain uses, mirroring compose_command: the standalone
@@ -226,6 +248,177 @@ fn digest_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The legacy doctor diagnostics for one stack (bind_mounts.py doctor
+/// mode): resolved model, bind-mount samples, and the published ports the
+/// summary prints. Read-only; no container or volume provisioning.
+pub(crate) fn doctor_stack_diagnostics(repo: &Path, compose: &str) -> serde_json::Value {
+    let unavailable = serde_json::json!({"status": "unavailable", "checks": []});
+    if compose.is_empty()
+        || compose == "none"
+        || compose == "not found"
+        || !Path::new(compose).is_file()
+    {
+        return unavailable;
+    }
+    let Some(command) = compose_command(repo) else {
+        return serde_json::json!({
+            "status": "unavailable", "checks": [],
+            "note": "No usable Docker Compose command found.",
+        });
+    };
+    let Some(model) = resolved_doctor_model(repo, &command, compose, doctor_env_file(repo)) else {
+        return unavailable;
+    };
+    let checks = volume_checks(&model);
+    let status = if checks.iter().any(|check| check["status"].as_str() == Some("error")) {
+        "error"
+    } else {
+        "checked"
+    };
+    serde_json::json!({
+        "status": status,
+        "checks": checks,
+        "compose": {"publishedPorts": published_ports_json(&model)},
+    })
+}
+
+/// One resolved Compose model, None when the resolution or the parse fails.
+fn resolved_doctor_model(
+    repo: &Path,
+    command: &[String],
+    compose: &str,
+    env_file: Option<std::path::PathBuf>,
+) -> Option<serde_json::Value> {
+    let compose_path = Path::new(compose);
+    let override_path = compose_path.with_file_name("docker-compose.override.yml");
+    let mut argv = command.to_vec();
+    argv.extend(compose_args(
+        repo,
+        compose_path,
+        Some(&override_path),
+        env_file.as_deref(),
+    ));
+    argv.extend([
+        String::from("config"),
+        String::from("--format"),
+        String::from("json"),
+    ]);
+    let output = query(repo, &argv.iter().map(String::as_str).collect::<Vec<_>>())?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()
+}
+
+/// The legacy bind-mount checks for a resolved model (doctor mode): one
+/// record per bind volume with bounded host-side samples.
+fn volume_checks(model: &serde_json::Value) -> Vec<Value> {
+    model["services"]
+        .as_object()
+        .map(|services| services.iter())
+        .into_iter()
+        .flatten()
+        .flat_map(|(service, definition)| {
+            definition["volumes"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|volume| volume_check(service, volume))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// One bind-volume check, None for non-bind or incomplete entries.
+fn volume_check(service: &str, volume: &Value) -> Option<Value> {
+    if volume["type"].as_str() != Some("bind") {
+        return None;
+    }
+    let (Some(source), Some(target)) =
+        (volume["source"].as_str(), volume["target"].as_str())
+    else {
+        return None;
+    };
+    if source.is_empty() || target.is_empty() {
+        return None;
+    }
+    let mut check = serde_json::json!({
+        "service": service, "source": source, "target": target,
+        "status": "unverified",
+    });
+    match source_samples(source) {
+        None => {
+            check["status"] = serde_json::json!("warning");
+            check["reason"] = serde_json::json!("Host source is missing or unreadable from this client; daemon visibility is unverified, not a confirmed mount failure. Remote daemon paths may differ.");
+        }
+        Some(samples) if samples.is_empty() => {
+            check["status"] = serde_json::json!("empty_source");
+            check["reason"] = serde_json::json!("Host source directory is empty; no entries are available for visibility comparison. This does not establish missing initialization data or a mount failure.");
+        }
+        Some(_) => {}
+    }
+    Some(check)
+}
+
+/// The published ports in the legacy diagnostics shape.
+fn published_ports_json(model: &serde_json::Value) -> Vec<Value> {
+    fixed_port_requests(model)
+        .into_iter()
+        .map(|request| {
+            serde_json::json!({
+                "service": request.service,
+                "port": request.port,
+                "protocol": request.protocol,
+                "host": request.host,
+            })
+        })
+        .collect()
+}
+
+/// The configured environment file the doctor diagnostics resolve with.
+fn doctor_env_file(repo: &Path) -> Option<std::path::PathBuf> {
+    let configured = crate::doctor_config::read_assignments(&repo.join(".makevn/config"), "config")
+        .ok()
+        .flatten()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.key == "MAKEVN_COMPOSE_ENV_FILE")
+                .next_back()
+                .map(|entry| entry.value.clone())
+        })
+        .unwrap_or_default();
+    if configured.is_empty() {
+        return None;
+    }
+    let path = repo.join(configured);
+    path.is_file().then_some(path)
+}
+
+/// The bounded host-source samples bind_mounts.py checks.
+fn source_samples(source: &str) -> Option<Vec<String>> {
+    let path = Path::new(source);
+    if !path.exists() {
+        return None;
+    }
+    if path.is_file() {
+        return Some(vec![String::new()]);
+    }
+    let mut samples = Vec::new();
+    let mut entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(_) => return None,
+    };
+    for _ in 0..8 {
+        let Some(entry) = entries.next() else { break };
+        if let Ok(entry) = entry {
+            samples.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Some(samples)
+}
+
 /// The fixed port requests of a resolved Compose model.
 pub(crate) fn fixed_port_requests(model: &serde_json::Value) -> Vec<PortRequest> {
     model
@@ -322,7 +515,10 @@ pub(crate) fn addresses_overlap(requested: Option<&str>, bound: &str) -> bool {
         requested.parse::<std::net::IpAddr>(),
         bound.parse::<std::net::IpAddr>(),
     ) {
-        return requested == bound || requested.is_unspecified() || bound.is_unspecified();
+        // Legacy addresses_overlap: only same-family wildcards overlap.
+        let same_family = requested.is_ipv4() == bound.is_ipv4();
+        return same_family
+            && (requested == bound || requested.is_unspecified() || bound.is_unspecified());
     }
     requested == bound
 }
@@ -349,6 +545,7 @@ fn collect_record_conflicts(
         .as_str()
         .unwrap_or_default()
         .trim_start_matches('/');
+    let labels = record["Config"]["Labels"].as_object();
     let bindings = match record["NetworkSettings"]["Ports"].as_object() {
         Some(bindings) => bindings,
         None => return,
@@ -357,7 +554,7 @@ fn collect_record_conflicts(
         let protocol = container_port.split('/').nth(1).unwrap_or("tcp");
         let endpoints = endpoints.as_array().map(Vec::as_slice).unwrap_or_default();
         for endpoint in endpoints {
-            collect_endpoint_conflicts(container, protocol, endpoint, requests, conflicts);
+            collect_endpoint_conflicts(container, protocol, labels, endpoint, requests, conflicts);
         }
     }
 }
@@ -366,6 +563,7 @@ fn collect_record_conflicts(
 fn collect_endpoint_conflicts(
     container: &str,
     protocol: &str,
+    labels: Option<&serde_json::Map<String, serde_json::Value>>,
     endpoint: &serde_json::Value,
     requests: &[PortRequest],
     conflicts: &mut Vec<Conflict>,
@@ -373,29 +571,115 @@ fn collect_endpoint_conflicts(
     let host_port = endpoint["HostPort"].as_str();
     let host_ip = endpoint["HostIp"].as_str().unwrap_or_default();
     for request in requests {
-        if protocol == request.protocol
-            && host_port == Some(&request.port.to_string())
-            && addresses_overlap(request.host.as_deref(), host_ip)
+        if protocol != request.protocol
+            || host_port != Some(&request.port.to_string())
+            || !addresses_overlap(request.host.as_deref(), host_ip)
         {
-            conflicts.push(Conflict {
-                reason: format!(
-                    "{} port {} is published by Docker container {} at {}:{}.",
-                    protocol.to_uppercase(),
-                    request.port,
-                    container,
-                    host_ip,
-                    host_port.unwrap_or_default(),
-                ),
-            });
+            continue;
         }
+        conflicts.push(docker_conflict(
+            request, container, protocol, labels, endpoint,
+        ));
+    }
+}
+
+/// One container binding's conflict verdict with the legacy human reason
+/// and the machine report attribution.
+fn docker_conflict(
+    request: &PortRequest,
+    container: &str,
+    protocol: &str,
+    labels: Option<&serde_json::Map<String, serde_json::Value>>,
+    endpoint: &serde_json::Value,
+) -> Conflict {
+    let label = |key: &str| {
+        labels
+            .and_then(|labels| labels.get(key))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let owner = label("com.docker.compose.service");
+    let project = label("com.docker.compose.project");
+    let working_dir = label("com.docker.compose.project.working_dir");
+    let worktree = owning_worktree(&working_dir);
+    let owner_context: Vec<&str> = [
+        owner.as_str(),
+        project.as_str(),
+        worktree.as_deref().unwrap_or(working_dir.as_str()),
+    ]
+    .into_iter()
+    .filter(|item| !item.is_empty())
+    .collect();
+    let suffix = if owner_context.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", owner_context.join(", "))
+    };
+    let host_port = endpoint["HostPort"].as_str().unwrap_or_default();
+    let host_ip = endpoint["HostIp"].as_str().unwrap_or_default();
+    let reason = format!(
+        "{} port {} is published by Docker container {}{}. at {}:{}.",
+        protocol.to_uppercase(),
+        request.port,
+        container,
+        suffix,
+        host_ip,
+        host_port,
+    );
+    let report = serde_json::json!({
+        "service": request.service,
+        "port": request.port,
+        "protocol": protocol,
+        "requestedHost": request.host,
+        "boundHost": host_ip,
+        "container": container,
+        "project": project,
+        "workingDir": working_dir,
+        "source": "docker",
+        "ownerService": owner,
+        "worktree": worktree,
+        "reason": reason,
+    });
+    Conflict { reason, report }
+}
+
+/// The legacy owning_worktree: the first ancestor with a .git entry.
+fn owning_worktree(directory: &str) -> Option<String> {
+    if !directory.starts_with('/') {
+        return None;
+    }
+    let mut current = std::path::PathBuf::from(directory);
+    loop {
+        if current.join(".git").exists() {
+            return Some(current.to_string_lossy().into_owned());
+        }
+        current = current.parent()?.to_path_buf();
     }
 }
 
 /// Conflicts for one proposed binding measured through host probes.
-pub(crate) fn host_conflicts(request: &PortRequest) -> Vec<Conflict> {
+/// The legacy protocol guard: an unverifiable proposal fails the whole
+/// validation with the Python ValueError wording, before any probing.
+pub(crate) fn verify_host_protocol(request: &PortRequest) -> Result<(), String> {
+    if request.verify_protocol() {
+        return Ok(());
+    }
+    Err(format!(
+        "Cannot verify {} host port {}.",
+        request.protocol.to_uppercase(),
+        request.port,
+    ))
+}
+
+pub(crate) fn host_conflicts(repo: &std::path::Path, request: &PortRequest) -> Vec<Conflict> {
     propose_binds(request.host.as_deref())
         .iter()
         .filter_map(|bind| probe(bind, request))
+        .map(|mut conflict| {
+            conflict.attach_owner_processes(repo);
+            conflict
+        })
         .collect()
 }
 
@@ -409,7 +693,7 @@ fn propose_binds(host: Option<&str>) -> Vec<String> {
 fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
     let address = bind.parse().ok()?;
     let endpoint = std::net::SocketAddr::new(address, request.port);
-    let bind_error = bind_port(endpoint, &request.protocol)?;
+    let bind_error = bind_without_reuse(endpoint, &request.protocol)?;
     if ignore_implicit_ipv6_error(bind, request.host.as_deref(), bind_error.raw_os_error()) {
         return None;
     }
@@ -418,22 +702,183 @@ fn probe(bind: &str, request: &PortRequest) -> Option<Conflict> {
         std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
         other => format!("system error {other:?}"),
     };
-    Some(Conflict {
-        reason: format!(
+    Some(Conflict::host(
+        format!(
             "{} port {} is unavailable on {}: {}.",
             request.protocol.to_uppercase(),
             request.port,
             bind,
             detail,
         ),
-    })
+        request.port,
+        &request.protocol,
+        bind,
+    ))
 }
 
-fn bind_port(endpoint: std::net::SocketAddr, protocol: &str) -> Option<std::io::Error> {
+impl Conflict {
+    /// The legacy diagnostic suffix: which processes hold the port, from
+    /// lsof; failures keep the plain reason, matching the Python helper.
+    fn attach_owner_processes(&mut self, repo: &std::path::Path) {
+        let Some(report) = self.report.as_object_mut() else {
+            return;
+        };
+        let port = report.get("port").and_then(Value::as_u64).unwrap_or(0);
+        let protocol = report
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let owners = owner_processes(repo, port, &protocol);
+        report.insert(String::from("processes"), serde_json::json!(owners));
+        if owners.is_empty() {
+            return;
+        }
+        let suffix = owners
+            .iter()
+            .map(|owner| format!("{} (PID {})", owner["command"], owner["pid"]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.reason
+            .push_str(&format!(" Host processes on that port: {suffix}."));
+    }
+}
+
+/// The legacy listening_processes: lsof p/c record pairs by port.
+fn owner_processes(repo: &std::path::Path, port: u64, protocol: &str) -> Vec<serde_json::Value> {
+    let mut owned: Vec<String> = vec![
+        String::from("lsof"),
+        String::from("-nP"),
+        format!("-i{}:{port}", protocol.to_uppercase()),
+        String::from("-Fpc"),
+    ];
     if protocol == "tcp" {
-        std::net::TcpListener::bind(endpoint).err()
+        owned.push(String::from("-sTCP:LISTEN"));
+    }
+    let argv: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let Some(result) = query(repo, &argv) else {
+        return Vec::new();
+    };
+    if !result.status.success() {
+        return Vec::new();
+    }
+    let mut owners = Vec::new();
+    let mut pid: Option<u64> = None;
+    for line in String::from_utf8_lossy(&result.stdout).lines() {
+        if let Some(number) = line
+            .strip_prefix('p')
+            .filter(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
+        {
+            pid = number.parse().ok();
+        } else if let Some(command) = line.strip_prefix('c') {
+            if let Some(pid) = pid.take() {
+                owners.push(serde_json::json!({"pid": pid, "command": command}));
+            }
+        }
+    }
+    owners
+}
+
+/// Bind a probe socket without SO_REUSEADDR, mirroring the legacy Python
+/// `socket.bind`: std's listener enables SO_REUSEADDR, which silently
+/// accepts wildcard binds over listeners that hold a specific address and
+/// would conflict for Compose.
+fn bind_without_reuse(endpoint: std::net::SocketAddr, protocol: &str) -> Option<std::io::Error> {
+    let domain = match endpoint {
+        std::net::SocketAddr::V4(_) => libc::AF_INET,
+        std::net::SocketAddr::V6(_) => libc::AF_INET6,
+    };
+    let kind = if protocol == "tcp" {
+        libc::SOCK_STREAM
     } else {
-        std::net::UdpSocket::bind(endpoint).err()
+        libc::SOCK_DGRAM
+    };
+    unsafe {
+        let fd = libc::socket(domain, kind, 0);
+        if fd < 0 {
+            return Some(std::io::Error::last_os_error());
+        }
+        let address = socket_address(endpoint);
+        let bound = libc::bind(
+            fd,
+            (&raw const address).cast::<libc::sockaddr>(),
+            socket_length(endpoint),
+        );
+        let error = if bound < 0 {
+            Some(std::io::Error::last_os_error())
+        } else {
+            None
+        };
+        libc::close(fd);
+        error
+    }
+}
+
+/// The sockaddr storage `libc::bind` consumes for one endpoint.
+fn socket_address(endpoint: std::net::SocketAddr) -> libc::sockaddr_storage {
+    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    match endpoint {
+        std::net::SocketAddr::V4(address) => {
+            let sin = libc::sockaddr_in {
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd",
+                    target_os = "dragonfly"
+                ))]
+                sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+                sin_family: libc::AF_INET as libc::sa_family_t,
+                sin_port: address.port().to_be(),
+                sin_addr: libc::in_addr {
+                    s_addr: u32::from_ne_bytes(address.ip().octets()),
+                },
+                sin_zero: [0; 8],
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    &sin,
+                    (&raw mut storage).cast::<libc::sockaddr_in>(),
+                    1,
+                );
+            }
+        }
+        std::net::SocketAddr::V6(address) => {
+            let sin6 = libc::sockaddr_in6 {
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "freebsd",
+                    target_os = "openbsd",
+                    target_os = "netbsd",
+                    target_os = "dragonfly"
+                ))]
+                sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
+                sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                sin6_port: address.port().to_be(),
+                sin6_flowinfo: address.flowinfo(),
+                sin6_addr: libc::in6_addr {
+                    s6_addr: address.ip().octets(),
+                },
+                sin6_scope_id: address.scope_id(),
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    &sin6,
+                    (&raw mut storage).cast::<libc::sockaddr_in6>(),
+                    1,
+                );
+            }
+        }
+    }
+    storage
+}
+
+fn socket_length(endpoint: std::net::SocketAddr) -> libc::socklen_t {
+    match endpoint {
+        std::net::SocketAddr::V4(_) => std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        std::net::SocketAddr::V6(_) => std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
     }
 }
 
@@ -675,7 +1120,7 @@ pub(crate) fn verify_chain(
     let resolved = resolve_stacks(repo, &command, stacks, candidate_env)?;
     let published = effective_ports(&resolved, proposal)?;
     let records = running_records(repo)?;
-    let conflicts = conflict_report(&published, &records)?;
+    let conflicts = conflict_report(repo, &published, &records)?;
     finalize_chain(
         repo,
         &command,
@@ -724,6 +1169,7 @@ fn finalize_chain(
 
 /// The running-container and host-listener conflicts the legacy reports.
 fn conflict_report(
+    repo: &Path,
     published: &[PortRequest],
     records: &[serde_json::Value],
 ) -> Result<Vec<Conflict>, String> {
@@ -735,7 +1181,8 @@ fn conflict_report(
         if records.iter().any(|record| covers_binding(record, request)) {
             continue;
         }
-        conflicts.extend(host_conflicts(request));
+        verify_host_protocol(request)?;
+        conflicts.extend(host_conflicts(repo, request));
     }
     Ok(conflicts)
 }

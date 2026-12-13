@@ -858,3 +858,53 @@ fn compose_env_publish_rejects_racing_changes_and_keeps_the_mode() {
     assert_eq!(text.matches("BOOT_PORT=").count(), 1, "{text}");
     fs::remove_dir_all(&repo).ok();
 }
+
+#[test]
+fn restore_env_bytes_removes_only_the_written_first_time_file() {
+    let repo = temp_repo("restore-absent");
+    write_config(&repo, "");
+    let env = repo.join(".env");
+    let candidate = super::VerifiedCandidate {
+        path: env.clone(),
+        content: String::from("A=1\n"),
+        original: Vec::new(),
+        originally_absent: true,
+        verified: Ok(Vec::new()),
+    };
+    // A first-time file is removed only while it still holds the write.
+    fs::write(&env, b"A=1\n").unwrap();
+    super::restore_env_bytes(&candidate).expect("remove");
+    assert!(!env.exists());
+    // A concurrent replacement stays.
+    fs::write(&env, b"OTHER=2\n").unwrap();
+    super::restore_env_bytes(&candidate).expect("keep foreign");
+    assert_eq!(fs::read(&env).unwrap(), b"OTHER=2\n");
+    // An existing file restores the original bytes with the CAS guard.
+    let existing = super::VerifiedCandidate {
+        path: env.clone(),
+        content: String::from("A=1\n"),
+        original: b"BEFORE=0\n".to_vec(),
+        originally_absent: false,
+        verified: Ok(Vec::new()),
+    };
+    fs::write(&env, b"A=1\n").unwrap();
+    super::restore_env_bytes(&existing).expect("restore");
+    assert_eq!(fs::read(&env).unwrap(), b"BEFORE=0\n");
+    // A file already moved past the write is left alone.
+    fs::write(&env, b"LATER=3\n").unwrap();
+    super::restore_env_bytes(&existing).expect("skip moved");
+    assert_eq!(fs::read(&env).unwrap(), b"LATER=3\n");
+    fs::remove_dir_all(&repo).ok();
+}
+
+#[test]
+fn port_report_returns_only_rejected_proposals() {
+    let invalid = super::SetupError::Invalid(String::from("reason"));
+    assert!(invalid.port_report().is_none());
+    let stale = super::SetupError::Stale(String::from("s"));
+    assert!(stale.port_report().is_none());
+    let rejected = super::rejected_proposal_error(&[]);
+    let report = rejected.port_report().expect("report");
+    assert_eq!(report["status"], json!("rejected"));
+    assert_eq!(report["conflicts"], json!([]));
+}

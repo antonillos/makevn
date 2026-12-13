@@ -39,6 +39,7 @@ mod doctor_detection;
 mod doctor_impact;
 mod doctor_profile;
 mod doctor_setup;
+mod doctor_setup_cli;
 mod execution_logs;
 mod execution_retention;
 mod jdk_engine;
@@ -1637,12 +1638,9 @@ fn summary_from_backend_metadata(
 }
 
 fn defer_doctor_to_backend(arguments: &[OsString]) -> bool {
-    arguments.iter().any(|argument| {
-        matches!(
-            argument.to_str(),
-            Some("--reset-config" | "--compose-env-file" | "--compose-ports")
-        )
-    })
+    arguments
+        .iter()
+        .any(|argument| matches!(argument.to_str(), Some("--reset-config")))
 }
 
 fn docker_connection_failed(lower: &str) -> bool {

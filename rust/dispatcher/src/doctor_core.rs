@@ -872,6 +872,12 @@ impl DoctorDiagnosis {
         } else {
             Value::Null
         };
+        let boot_diagnostics =
+            crate::compose_docker::doctor_stack_diagnostics(&self.repo_root, &self.compose_file);
+        let karate_diagnostics = crate::compose_docker::doctor_stack_diagnostics(
+            &self.repo_root,
+            &self.e2e_compose_file,
+        );
         json!({
             "mvnd": json!({
                 "available": self.mvnd.available,
@@ -881,8 +887,8 @@ impl DoctorDiagnosis {
                 "warning": self.mvnd.warning,
             }),
             "version": 1,
-            "docker_bind_mounts": {"checks": [], "status": "unavailable"},
-            "docker_e2e_compose": {"checks": [], "status": "unavailable"},
+            "docker_bind_mounts": boot_diagnostics,
+            "docker_e2e_compose": karate_diagnostics,
             "compose_project_scope": self.compose_project_scope,
             "compose_worktree_ports": compose_worktree_ports,
             "compose_env_file": self.compose_env_file,
