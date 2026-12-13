@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT_DIR="${ROOT_DIR}/target/crap"
+trap 'status=$?; if [[ ${status} -ne 0 ]]; then
+  printf ">>> CRAP failure\nShell evidence collection failed (exit %s).\nSee preceding CI output and the crap-reports artifact (target/crap).\n<<<\n" "${status}" >&2
+fi' EXIT
 SHELLMETRICS="${SHELLMETRICS:-shellmetrics}"
 BASH_BIN="${MAKEVN_CRAP_BASH:-$(command -v bash)}"
 BASHCOV="${BASHCOV:-$(command -v bashcov 2>/dev/null || true)}"
@@ -13,7 +16,7 @@ fi
 
 [[ -x "${BASHCOV}" ]] || { printf 'Error: bashcov is required.\n' >&2; exit 2; }
 command -v "${SHELLMETRICS}" >/dev/null 2>&1 || { printf 'Error: shellmetrics is required.\n' >&2; exit 2; }
-command -v python3 >/dev/null 2>&1 || { printf 'Error: python3 is required.\n' >&2; exit 2; }
+command -v cargo >/dev/null 2>&1 || { printf 'Error: cargo is required.\n' >&2; exit 2; }
 "${BASH_BIN}" -c '(( BASH_VERSINFO[0] >= 4 ))' 2>/dev/null || {
   printf 'Error: bashcov requires Bash 4 or newer. Set MAKEVN_CRAP_BASH (for example, to Homebrew bash).\n' >&2
   exit 2
@@ -43,7 +46,8 @@ mapfile -t sources < <(
   "${SHELLMETRICS}" --no-color --csv "${sources[@]}"
 ) >"${OUT_DIR}/shell-complexity.csv"
 
-python3 "${ROOT_DIR}/tools/crap/shell_report.py" \
+trap - EXIT
+cargo run --quiet --locked --manifest-path "${ROOT_DIR}/rust/dispatcher/Cargo.toml" --bin makevn-crap -- shell \
   --root "${ROOT_DIR}" \
   --complexity "${OUT_DIR}/shell-complexity.csv" \
   --coverage "${OUT_DIR}/shell-coverage/.resultset.json" \

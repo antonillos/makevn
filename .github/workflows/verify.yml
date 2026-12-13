@@ -112,8 +112,9 @@ jobs:
       - name: Run CRAP workflow tests
         shell: bash
         run: node --test .github/scripts/crap-workflow.test.js
-      - name: Run CRAP reporter tests
-        shell: bash
+      - name: Run internal CRAP reporter tests
+        run: cargo test --locked --manifest-path rust/dispatcher/Cargo.toml --test crap_report
+      - name: Run Java CRAP reporter tests
         run: python3 -m unittest tools.crap.test_report
       - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
         with:

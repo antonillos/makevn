@@ -29,6 +29,9 @@ tools/crap/run.sh
 ```
 
 The combined command writes JSON, Markdown, SARIF, summary, per-language reports,
-and `badge.json` under `target/crap/`. Missing coverage, empty reports, and path
-mismatches are infrastructure errors. A baseline can decrease in a pull request,
-but CI rejects changes that increase either language limit relative to its base.
+and `badge.json` under `target/crap/`. The `makevn-crap` Rust binary builds the
+shell evidence and the combined report. On failure it prints a bounded diagnostic
+block for ghbrief. CI uploads the full `crap-reports` artifact for further
+inspection. Missing coverage, empty reports, and path mismatches are
+infrastructure errors. A baseline can decrease in a pull request, but CI rejects
+changes that increase either language limit relative to its base.

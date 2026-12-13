@@ -22,3 +22,4 @@ toml_edit = "0.25"
 
 regex = "1"
 roxmltree = "0.20"
+csv = "1.4.0"
