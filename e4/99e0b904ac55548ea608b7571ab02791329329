@@ -1,0 +1,16 @@
+rust/dispatcher/src/doctor_cli.rs
+  h_b22ae856ec9caf 322-328,330
+rust/dispatcher/src/doctor_cli_test.rs
+  h_b22ae856ec9caf 265-275,304-345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e499e0b904ac55548ea608b7571ab02791329329",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
