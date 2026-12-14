@@ -98,6 +98,47 @@ codex mcp add makevn -- makevn-mcp
 Use `/mcp` in the Codex TUI to confirm that the server is active. Restart or
 reload Codex after installing or upgrading makevn.
 
+### Proposed admission adapter for heavy jobs
+
+When an operator configures a trusted admission adapter, MakeVN will require
+admission before starting MCP `test`, `verify`, or a verification variant
+that runs Maven. The external scheduler owns
+ticket issuance, atomic consumption and slot accounting. The adapter obtains the
+ticket from the deployment and keeps it outside the MCP request and execution
+records.
+
+Set `MAKEVN_MCP_CLAIM_ADAPTER` on the MCP server to the absolute path of a
+trusted executable. MakeVN calls it with `OPERATION REPOSITORY -- EXECUTABLE
+ARGS...`. The adapter must preserve the inherited configuration and lock
+descriptors, stdin, and stdout when launching the supervisor. The adapter
+and its waiting helpers must stay in the process group assigned by MakeVN
+until the supervisor announces readiness. Claimed tests use foreground
+Maven and reject an explicit `mvnd` request.
+
+The configured adapter obtains admission and runs MakeVN's typed execution
+supervisor in the foreground for the lifetime of the claim. MakeVN supplies
+the executable and arguments as a fixed argument vector derived from the
+validated MCP request. The adapter must preserve the supervisor's control and
+result streams and keep scheduler diagnostics separate. Admission failure must
+prevent the supervisor from starting.
+
+The scheduler accounts for the slot through the lifetime of the claimed
+process. On cancellation, the supervisor must stop and reap the processes it
+owns before returning. An MCP timeout or disconnected client alone cannot
+establish that those processes have stopped.
+
+The OpenChamber helper described for the target deployment uses
+`heavy wait LABEL` followed by `heavy claim TICKET -- EXECUTABLE ARGS...`.
+The deployment adapter handles that translation. Its ticket appears in the
+helper's process arguments, so process visibility on the target host must be
+checked before accepting this transport for ticket credentials.
+
+While admission is enabled, the initial implementation rejects workflows before
+their first step if a step can invoke either covered operation, including
+equivalent execution paths. Claims for individual workflow steps are follow-up
+work. Validate the protocol locally with a simulated scheduler and validate
+ticket acquisition and crash recovery in the target deployment.
+
 ## Execution visibility and cancellation
 
 Long-running calls retain their normal final response, with additive

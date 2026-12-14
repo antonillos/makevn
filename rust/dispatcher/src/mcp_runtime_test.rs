@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn claim_policy_covers_verification_variants_in_direct_calls_and_workflows() {
+    let path = "/trusted/adapter";
+    for tool in [
+        "test",
+        "verify",
+        "verify_ut",
+        "verify_ut_coverage",
+        "verify_it",
+        "verify_it_coverage",
+        "verify_changes",
+    ] {
+        let mut direct = json!({"name": tool, "arguments": {}});
+        assert_eq!(
+            super::claim_adapter(&mut direct, Some(path.into())).unwrap(),
+            Some(PathBuf::from(path))
+        );
+        for workflow in ["composite_run", "parallel_run"] {
+            let mut call = json!({"name": workflow, "arguments": {"steps": [{"tool": tool}]}});
+            assert!(super::claim_adapter(&mut call, Some(path.into())).is_err());
+            assert!(super::claim_adapter(&mut call, None).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
 fn replacing_the_executable_warns_existing_sessions_and_preserves_guidance() {
     let dir = std::env::temp_dir().join(crate::mcp_execution::new_id().unwrap());
     std::fs::create_dir(&dir).unwrap();

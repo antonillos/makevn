@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -115,6 +115,7 @@ pub fn spawn(
     params: Value,
     locks: Vec<File>,
     daemon_groups: HashMap<String, i32>,
+    adapter: Option<&std::path::Path>,
 ) -> Result<(Child, ChildStdin), String> {
     let lock_fds: Vec<_> = locks.iter().map(AsRawFd::as_raw_fd).collect();
     let config = SupervisorConfig {
@@ -125,19 +126,46 @@ pub fn spawn(
         lock_fds: lock_fds.clone(),
         daemon_groups,
     };
-    let mut command = Command::new(executable);
+    let path = root.join(&record.execution_id).join("supervisor-config");
+    let mut configuration = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    fs::remove_file(path).map_err(|error| error.to_string())?;
+    serde_json::to_writer(&mut configuration, &config).map_err(|error| error.to_string())?;
+    configuration.rewind().map_err(|error| error.to_string())?;
+    let configuration_fd = configuration.as_raw_fd();
+    let mut command = match adapter {
+        Some(adapter) => {
+            let mut command = Command::new(adapter);
+            command
+                .arg(config.params["name"].as_str().unwrap_or_default())
+                .arg(&record.repo)
+                .arg("--")
+                .arg(executable);
+            command
+        }
+        None => Command::new(executable),
+    };
+    let stderr = if adapter.is_some() {
+        Stdio::null()
+    } else {
+        capture_file(&root.join(&record.execution_id).join("supervisor.log"))?.into()
+    };
     command
         .arg("--makevn-mcp-supervisor")
+        .arg(configuration_fd.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(capture_file(
-            &root.join(&record.execution_id).join("supervisor.log"),
-        )?)
+        .stderr(stderr)
         .process_group(0);
     unsafe {
         command.pre_exec(move || {
-            for fd in &lock_fds {
-                if libc::fcntl(*fd, libc::F_SETFD, 0) == -1 {
+            for fd in lock_fds.iter().copied().chain([configuration_fd]) {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -145,29 +173,24 @@ pub fn spawn(
         });
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let mut ownership = child
+    let ownership = child
         .stdin
         .take()
         .ok_or("missing supervisor ownership pipe")?;
-    let configuration = serde_json::to_string(&config).map_err(|error| error.to_string())?;
-    if let Err(error) = writeln!(ownership, "{configuration}") {
-        drop(ownership);
-        let _ = child.wait();
-        return Err(error.to_string());
-    }
     // The supervisor inherited the same locked open file descriptions.
     drop(locks);
     Ok((child, ownership))
 }
 
 pub fn run() -> Result<i32, String> {
-    let mut input = io::BufReader::new(io::stdin());
-    let mut line = String::new();
-    input
-        .read_line(&mut line)
+    let fd = std::env::args()
+        .nth(2)
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|fd| *fd >= 3)
+        .ok_or("missing supervisor configuration descriptor")?;
+    let config: SupervisorConfig = serde_json::from_reader(unsafe { File::from_raw_fd(fd) })
         .map_err(|error| error.to_string())?;
-    let config: SupervisorConfig =
-        serde_json::from_str(&line).map_err(|error| error.to_string())?;
+    let input = io::stdin();
     let locks: Vec<File> = config
         .lock_fds
         .iter()
@@ -199,6 +222,11 @@ pub fn run() -> Result<i32, String> {
     WORKER
         .set(worker.clone())
         .map_err(|_| "supervisor already initialized")?;
+    io::stdout()
+        .write_all(b"R")
+        .map_err(|error| error.to_string())?;
+    io::stdout().flush().map_err(|error| error.to_string())?;
+    let mut input = io::BufReader::new(input);
     let result = if admit(&mut input, &worker)? {
         watch_owner(input, worker.clone());
         handle_tool_call(&config.backend, &config.params).unwrap_or_else(ToolCallResult::failure)
