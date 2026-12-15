@@ -508,20 +508,7 @@ impl McpSession {
         result: ToolCallResult,
     ) -> Result<(), String> {
         let active = self.active.remove(execution_id);
-        let mut record = self.store.get(execution_id)?;
-        if !record.terminal() {
-            if active
-                .as_ref()
-                .is_some_and(|active| active.cancellation_requested)
-            {
-                record.state = "cancelled".into();
-                record.exit_code = Some(130);
-            } else {
-                record.state = "failed".into();
-                record.exit_code = Some(result.exit_code);
-            }
-            save_record(&self.store.root, &record)?;
-        }
+        let record = finish_execution_record(&self.store, execution_id, active.as_ref(), &result)?;
         if self.stopping || active.is_some_and(|active| active.suppress_response) {
             return Ok(());
         }
@@ -632,6 +619,27 @@ impl McpSession {
             request_cancel(active);
         }
     }
+}
+
+fn finish_execution_record(
+    store: &ExecutionStore,
+    execution_id: &str,
+    active: Option<&ActiveExecution>,
+    result: &ToolCallResult,
+) -> Result<ExecutionRecord, String> {
+    let mut record = store.get(execution_id)?;
+    if record.terminal() {
+        return Ok(record);
+    }
+    if active.is_some_and(|active| active.cancellation_requested) {
+        record.state = "cancelled".into();
+        record.exit_code = Some(130);
+    } else {
+        record.state = "failed".into();
+        record.exit_code = Some(result.exit_code);
+    }
+    save_record(&store.root, &record)?;
+    Ok(record)
 }
 
 fn request_cancel(active: &mut ActiveExecution) {

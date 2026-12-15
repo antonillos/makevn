@@ -107,6 +107,38 @@ pub fn run_daemon_owner() {
     signal_group(group, libc::SIGKILL);
 }
 
+fn supervisor_command(
+    adapter: Option<&std::path::Path>,
+    executable: &std::path::Path,
+    record: &ExecutionRecord,
+    params: &Value,
+) -> Command {
+    match adapter {
+        Some(adapter) => {
+            let mut command = Command::new(adapter);
+            command
+                .arg(params["name"].as_str().unwrap_or_default())
+                .arg(&record.repo)
+                .arg("--")
+                .arg(executable);
+            command
+        }
+        None => Command::new(executable),
+    }
+}
+
+fn supervisor_stderr(
+    adapter: Option<&std::path::Path>,
+    root: &std::path::Path,
+    execution_id: &str,
+) -> Result<Stdio, String> {
+    if adapter.is_some() {
+        Ok(Stdio::null())
+    } else {
+        Ok(capture_file(&root.join(execution_id).join("supervisor.log"))?.into())
+    }
+}
+
 pub fn spawn(
     executable: &std::path::Path,
     backend: &std::path::Path,
@@ -138,23 +170,8 @@ pub fn spawn(
     serde_json::to_writer(&mut configuration, &config).map_err(|error| error.to_string())?;
     configuration.rewind().map_err(|error| error.to_string())?;
     let configuration_fd = configuration.as_raw_fd();
-    let mut command = match adapter {
-        Some(adapter) => {
-            let mut command = Command::new(adapter);
-            command
-                .arg(config.params["name"].as_str().unwrap_or_default())
-                .arg(&record.repo)
-                .arg("--")
-                .arg(executable);
-            command
-        }
-        None => Command::new(executable),
-    };
-    let stderr = if adapter.is_some() {
-        Stdio::null()
-    } else {
-        capture_file(&root.join(&record.execution_id).join("supervisor.log"))?.into()
-    };
+    let mut command = supervisor_command(adapter, executable, &record, &config.params);
+    let stderr = supervisor_stderr(adapter, &root, &record.execution_id)?;
     command
         .arg("--makevn-mcp-supervisor")
         .arg(configuration_fd.to_string())
@@ -182,6 +199,31 @@ pub fn spawn(
     Ok((child, ownership))
 }
 
+fn execution_worker(config: &SupervisorConfig) -> Arc<ExecutionWorker> {
+    Arc::new(ExecutionWorker {
+        root: config.root.clone(),
+        record: Mutex::new(config.record.clone()),
+        cancelled: AtomicBool::new(false),
+        cancellation_started: OnceLock::new(),
+        command_index: AtomicUsize::new(0),
+        daemon_groups: Mutex::new(
+            config
+                .daemon_groups
+                .iter()
+                .map(|(repo, group)| {
+                    (
+                        repo.clone(),
+                        DaemonLease {
+                            group: Some(*group),
+                            replacement: None,
+                        },
+                    )
+                })
+                .collect(),
+        ),
+    })
+}
+
 pub fn run() -> Result<i32, String> {
     let fd = std::env::args()
         .nth(2)
@@ -197,28 +239,7 @@ pub fn run() -> Result<i32, String> {
         .map(|fd| unsafe { File::from_raw_fd(*fd) })
         .collect();
     mark_close_on_exec(&locks)?;
-    let worker = Arc::new(ExecutionWorker {
-        root: config.root,
-        record: Mutex::new(config.record),
-        cancelled: AtomicBool::new(false),
-        cancellation_started: OnceLock::new(),
-        command_index: AtomicUsize::new(0),
-        daemon_groups: Mutex::new(
-            config
-                .daemon_groups
-                .into_iter()
-                .map(|(repo, group)| {
-                    (
-                        repo,
-                        DaemonLease {
-                            group: Some(group),
-                            replacement: None,
-                        },
-                    )
-                })
-                .collect(),
-        ),
-    });
+    let worker = execution_worker(&config);
     WORKER
         .set(worker.clone())
         .map_err(|_| "supervisor already initialized")?;
