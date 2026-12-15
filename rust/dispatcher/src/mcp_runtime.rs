@@ -621,6 +621,17 @@ impl McpSession {
     }
 }
 
+fn completion_record_state(
+    active: Option<&ActiveExecution>,
+    result: &ToolCallResult,
+) -> (&'static str, i32) {
+    if active.is_some_and(|active| active.cancellation_requested) {
+        ("cancelled", 130)
+    } else {
+        ("failed", result.exit_code)
+    }
+}
+
 fn finish_execution_record(
     store: &ExecutionStore,
     execution_id: &str,
@@ -631,13 +642,9 @@ fn finish_execution_record(
     if record.terminal() {
         return Ok(record);
     }
-    if active.is_some_and(|active| active.cancellation_requested) {
-        record.state = "cancelled".into();
-        record.exit_code = Some(130);
-    } else {
-        record.state = "failed".into();
-        record.exit_code = Some(result.exit_code);
-    }
+    let (state, exit_code) = completion_record_state(active, result);
+    record.state = state.into();
+    record.exit_code = Some(exit_code);
     save_record(&store.root, &record)?;
     Ok(record)
 }

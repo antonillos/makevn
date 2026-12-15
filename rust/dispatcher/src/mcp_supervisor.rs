@@ -107,6 +107,15 @@ pub fn run_daemon_owner() {
     signal_group(group, libc::SIGKILL);
 }
 
+fn inherit_supervisor_fds(lock_fds: &[i32], configuration_fd: i32) -> io::Result<()> {
+    for fd in lock_fds.iter().copied().chain([configuration_fd]) {
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 fn supervisor_command(
     adapter: Option<&std::path::Path>,
     executable: &std::path::Path,
@@ -180,14 +189,7 @@ pub fn spawn(
         .stderr(stderr)
         .process_group(0);
     unsafe {
-        command.pre_exec(move || {
-            for fd in lock_fds.iter().copied().chain([configuration_fd]) {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
+        command.pre_exec(move || inherit_supervisor_fds(&lock_fds, configuration_fd));
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let ownership = child
@@ -224,7 +226,7 @@ fn execution_worker(config: &SupervisorConfig) -> Arc<ExecutionWorker> {
     })
 }
 
-pub fn run() -> Result<i32, String> {
+fn read_supervisor_setup() -> Result<(SupervisorConfig, Vec<File>), String> {
     let fd = std::env::args()
         .nth(2)
         .and_then(|value| value.parse::<i32>().ok())
@@ -232,28 +234,43 @@ pub fn run() -> Result<i32, String> {
         .ok_or("missing supervisor configuration descriptor")?;
     let config: SupervisorConfig = serde_json::from_reader(unsafe { File::from_raw_fd(fd) })
         .map_err(|error| error.to_string())?;
-    let input = io::stdin();
     let locks: Vec<File> = config
         .lock_fds
         .iter()
         .map(|fd| unsafe { File::from_raw_fd(*fd) })
         .collect();
     mark_close_on_exec(&locks)?;
+    Ok((config, locks))
+}
+
+fn announce_supervisor_ready() -> Result<(), String> {
+    io::stdout()
+        .write_all(b"R")
+        .map_err(|error| error.to_string())?;
+    io::stdout().flush().map_err(|error| error.to_string())
+}
+
+fn execute_admitted(
+    mut input: io::BufReader<io::Stdin>,
+    worker: Arc<ExecutionWorker>,
+    config: &SupervisorConfig,
+) -> ToolCallResult {
+    if !admit(&mut input, &worker).unwrap_or(false) {
+        return ToolCallResult::failure("Execution cancelled before starting".into());
+    }
+    watch_owner(input, worker.clone());
+    handle_tool_call(&config.backend, &config.params).unwrap_or_else(ToolCallResult::failure)
+}
+
+pub fn run() -> Result<i32, String> {
+    let (config, locks) = read_supervisor_setup()?;
     let worker = execution_worker(&config);
     WORKER
         .set(worker.clone())
         .map_err(|_| "supervisor already initialized")?;
-    io::stdout()
-        .write_all(b"R")
-        .map_err(|error| error.to_string())?;
-    io::stdout().flush().map_err(|error| error.to_string())?;
-    let mut input = io::BufReader::new(input);
-    let result = if admit(&mut input, &worker)? {
-        watch_owner(input, worker.clone());
-        handle_tool_call(&config.backend, &config.params).unwrap_or_else(ToolCallResult::failure)
-    } else {
-        ToolCallResult::failure("Execution cancelled before starting".into())
-    };
+    announce_supervisor_ready()?;
+    let input = io::BufReader::new(io::stdin());
+    let result = execute_admitted(input, worker.clone(), &config);
     finish(&worker, result, locks)
 }
 
