@@ -148,6 +148,52 @@ fn supervisor_stderr(
     }
 }
 
+fn write_supervisor_config(
+    root: &std::path::Path,
+    record: &ExecutionRecord,
+    config: &SupervisorConfig,
+) -> Result<File, String> {
+    let path = root.join(&record.execution_id).join("supervisor-config");
+    let mut configuration = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    fs::remove_file(path).map_err(|error| error.to_string())?;
+    serde_json::to_writer(&mut configuration, config).map_err(|error| error.to_string())?;
+    configuration.rewind().map_err(|error| error.to_string())?;
+    Ok(configuration)
+}
+
+fn prepare_supervisor_command(
+    adapter: Option<&std::path::Path>,
+    executable: &std::path::Path,
+    record: &ExecutionRecord,
+    config: &SupervisorConfig,
+    root: &std::path::Path,
+    configuration_fd: i32,
+) -> Result<Command, String> {
+    let mut command = supervisor_command(adapter, executable, record, &config.params);
+    let stderr = supervisor_stderr(adapter, root, &record.execution_id)?;
+    command
+        .arg("--makevn-mcp-supervisor")
+        .arg(configuration_fd.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .process_group(0);
+    Ok(command)
+}
+
+fn take_supervisor_ownership(child: &mut Child) -> Result<ChildStdin, String> {
+    child
+        .stdin
+        .take()
+        .ok_or("missing supervisor ownership pipe".into())
+}
+
 pub fn spawn(
     executable: &std::path::Path,
     backend: &std::path::Path,
@@ -167,35 +213,21 @@ pub fn spawn(
         lock_fds: lock_fds.clone(),
         daemon_groups,
     };
-    let path = root.join(&record.execution_id).join("supervisor-config");
-    let mut configuration = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|error| error.to_string())?;
-    fs::remove_file(path).map_err(|error| error.to_string())?;
-    serde_json::to_writer(&mut configuration, &config).map_err(|error| error.to_string())?;
-    configuration.rewind().map_err(|error| error.to_string())?;
+    let configuration = write_supervisor_config(&root, &record, &config)?;
     let configuration_fd = configuration.as_raw_fd();
-    let mut command = supervisor_command(adapter, executable, &record, &config.params);
-    let stderr = supervisor_stderr(adapter, &root, &record.execution_id)?;
-    command
-        .arg("--makevn-mcp-supervisor")
-        .arg(configuration_fd.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(stderr)
-        .process_group(0);
+    let mut command = prepare_supervisor_command(
+        adapter,
+        executable,
+        &record,
+        &config,
+        &root,
+        configuration_fd,
+    )?;
     unsafe {
         command.pre_exec(move || inherit_supervisor_fds(&lock_fds, configuration_fd));
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let ownership = child
-        .stdin
-        .take()
-        .ok_or("missing supervisor ownership pipe")?;
+    let ownership = take_supervisor_ownership(&mut child)?;
     // The supervisor inherited the same locked open file descriptions.
     drop(locks);
     Ok((child, ownership))
