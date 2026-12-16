@@ -1,0 +1,14 @@
+rust/dispatcher/src/mcp_supervisor.rs
+  h_b22ae856ec9caf 151-196,216,218-225,230
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "02e1b3ad5a64a4b62108bacdbe630ccbe689daaa",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
