@@ -1,6 +1,11 @@
 use super::*;
 
 #[test]
+fn inherited_descriptor_setup_accepts_the_configuration_fd() {
+    assert!(inherit_supervisor_fds(&[], 0).is_ok());
+}
+
+#[test]
 fn zombie_group_members_do_not_hold_execution_locks() {
     assert!(live_group_member("123 S", 123));
     assert!(live_group_member("123 R+", 123));

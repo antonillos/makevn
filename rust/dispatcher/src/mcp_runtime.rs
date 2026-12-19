@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -32,6 +32,7 @@ enum Event {
 struct ActiveExecution {
     request_id: Value,
     ownership: ChildStdin,
+    queued_adapter: Option<Arc<Mutex<Option<i32>>>>,
     suppress_response: bool,
     cancellation_requested: bool,
 }
@@ -99,6 +100,52 @@ fn add_stale_session_warning(
         env!("CARGO_PKG_VERSION")
     ));
     mirror_content(&mut message["result"]);
+}
+
+fn claim_adapter(
+    params: &mut Value,
+    configured: Option<std::ffi::OsString>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(path) = configured.map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let covered = |tool: &Value| {
+        matches!(
+            tool.as_str(),
+            Some(
+                "test"
+                    | "verify"
+                    | "verify_ut"
+                    | "verify_ut_coverage"
+                    | "verify_it"
+                    | "verify_it_coverage"
+                    | "verify_changes"
+            )
+        )
+    };
+    if matches!(
+        params["name"].as_str(),
+        Some("composite_run" | "parallel_run")
+    ) && params
+        .pointer("/arguments/steps")
+        .and_then(Value::as_array)
+        .is_some_and(|steps| steps.iter().any(|step| covered(&step["tool"])))
+    {
+        return Err("The admission gate requires separate test and verify calls".into());
+    }
+    if !covered(&params["name"]) {
+        return Ok(None);
+    }
+    if !path.is_absolute() {
+        return Err("MAKEVN_MCP_CLAIM_ADAPTER must be an absolute executable path".into());
+    }
+    if params["name"] == "test" {
+        if params["arguments"]["mvnd"] == true {
+            return Err("Claimed tests require a foreground Maven process; disable mvnd".into());
+        }
+        params["arguments"]["mvnd"] = json!(false);
+    }
+    Ok(Some(path))
 }
 
 fn supports_daemon(tool: &Value) -> bool {
@@ -356,36 +403,50 @@ impl McpSession {
     }
 
     fn launch(&mut self, id: Value, mut params: Value) -> Result<(), String> {
+        let adapter = claim_adapter(&mut params, std::env::var_os("MAKEVN_MCP_CLAIM_ADAPTER"))?;
         crate::execution_retention::automatic(&self.store);
         let (mut record, locks) = self.store.prepare(&params)?;
         let execution_id = record.execution_id.clone();
-        let (mut child, ownership) = match self.spawn_execution(&record, &mut params, locks) {
-            Ok(process) => process,
-            Err(error) => {
-                record.state = "failed".into();
-                record.exit_code = Some(-1);
-                save_record(&self.store.root, &record)?;
-                return Err(error);
-            }
-        };
+        let (mut child, ownership) =
+            match self.spawn_execution(&record, &mut params, locks, adapter.as_deref()) {
+                Ok(process) => process,
+                Err(error) => {
+                    record.state = "failed".into();
+                    record.exit_code = Some(-1);
+                    save_record(&self.store.root, &record)?;
+                    return Err(error);
+                }
+            };
+        let queued_adapter = adapter.map(|_| Arc::new(Mutex::new(Some(child.id() as i32))));
         self.active.insert(
             execution_id.clone(),
             ActiveExecution {
                 request_id: id.clone(),
                 ownership,
+                queued_adapter: queued_adapter.clone(),
                 suppress_response: false,
                 cancellation_requested: false,
             },
         );
-        self.sender
-            .send(Event::Start(execution_id.clone()))
-            .map_err(|error| error.to_string())?;
         let sender = self.sender.clone();
         thread::spawn(move || {
+            let mut stdout = child.stdout.take().unwrap();
+            let mut ready = [0];
+            let admitted = stdout.read_exact(&mut ready).is_ok() && ready == *b"R";
+            if admitted {
+                let _ = sender.send(Event::Start(execution_id.clone()));
+            }
             let mut output = Vec::new();
-            let read = child.stdout.take().unwrap().read_to_end(&mut output);
+            let read = stdout.read_to_end(&mut output);
+            if let Some(adapter) = queued_adapter {
+                adapter.lock().unwrap().take();
+            }
             let status = child.wait();
-            let result = supervisor_result(read, status, &output);
+            let result = if admitted {
+                supervisor_result(read, status, &output)
+            } else {
+                ToolCallResult::failure("Execution did not receive supervisor admission".into())
+            };
             let _ = sender.send(Event::Completed {
                 id,
                 params,
@@ -401,6 +462,7 @@ impl McpSession {
         record: &ExecutionRecord,
         params: &mut Value,
         locks: Vec<std::fs::File>,
+        adapter: Option<&Path>,
     ) -> Result<(std::process::Child, ChildStdin), String> {
         let mut groups = HashMap::new();
         for repo in daemon_worktrees(params, &record.repo, &self.backend)? {
@@ -419,6 +481,7 @@ impl McpSession {
             params.clone(),
             locks,
             groups,
+            adapter,
         )
     }
 
@@ -426,11 +489,13 @@ impl McpSession {
         let Some(active) = self.active.get_mut(execution_id) else {
             return Ok(());
         };
+        active.queued_adapter.take();
         if !self.stopping && !active.cancellation_requested {
-            active
-                .ownership
-                .write_all(b"S")
-                .map_err(|error| error.to_string())?;
+            if let Err(error) = active.ownership.write_all(b"S") {
+                if error.kind() != io::ErrorKind::BrokenPipe {
+                    return Err(error.to_string());
+                }
+            }
         }
         Ok(())
     }
@@ -443,12 +508,7 @@ impl McpSession {
         result: ToolCallResult,
     ) -> Result<(), String> {
         let active = self.active.remove(execution_id);
-        let mut record = self.store.get(execution_id)?;
-        if !record.terminal() {
-            record.state = "failed".into();
-            record.exit_code = Some(result.exit_code);
-            save_record(&self.store.root, &record)?;
-        }
+        let record = finish_execution_record(&self.store, execution_id, active.as_ref(), &result)?;
         if self.stopping || active.is_some_and(|active| active.suppress_response) {
             return Ok(());
         }
@@ -561,9 +621,43 @@ impl McpSession {
     }
 }
 
+fn completion_record_state(
+    active: Option<&ActiveExecution>,
+    result: &ToolCallResult,
+) -> (&'static str, i32) {
+    if active.is_some_and(|active| active.cancellation_requested) {
+        ("cancelled", 130)
+    } else {
+        ("failed", result.exit_code)
+    }
+}
+
+fn finish_execution_record(
+    store: &ExecutionStore,
+    execution_id: &str,
+    active: Option<&ActiveExecution>,
+    result: &ToolCallResult,
+) -> Result<ExecutionRecord, String> {
+    let mut record = store.get(execution_id)?;
+    if record.terminal() {
+        return Ok(record);
+    }
+    let (state, exit_code) = completion_record_state(active, result);
+    record.state = state.into();
+    record.exit_code = Some(exit_code);
+    save_record(&store.root, &record)?;
+    Ok(record)
+}
+
 fn request_cancel(active: &mut ActiveExecution) {
     if !active.cancellation_requested {
         active.cancellation_requested = true;
+        if let Some(adapter) = active.queued_adapter.take() {
+            if let Some(group) = adapter.lock().unwrap().take() {
+                // Start has not sent permission to execute Maven.
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
+        }
         let _ = active.ownership.write_all(b"C");
     }
 }
