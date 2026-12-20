@@ -1,0 +1,30 @@
+docs/mcp-heavy-job-claim-proposal.md
+  h_b22ae856ec9caf 1-173
+rust/dispatcher/src/mcp_execution.rs
+  h_b22ae856ec9caf 466-477
+rust/dispatcher/src/mcp_execution_test.rs
+  h_b22ae856ec9caf 214-272
+rust/dispatcher/src/mcp_runtime.rs
+  h_b22ae856ec9caf 14-15,36-39,415-422,439,644-645,657-664,666-672,678-682
+rust/dispatcher/src/mcp_runtime_test.rs
+  h_b22ae856ec9caf 217-436
+rust/dispatcher/src/mcp_supervisor.rs
+  h_b22ae856ec9caf 28,40,217,246,370-374
+rust/dispatcher/src/mcp_supervisor_test.rs
+  h_b22ae856ec9caf 45,83
+rust/dispatcher/tests/fixtures/claim_process.rs
+  h_b22ae856ec9caf 43-64,78-80
+rust/dispatcher/tests/mcp_claim.rs
+  h_b22ae856ec9caf 1,97-320
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "74352320a7e877fa9f19238031666a8f5113e972",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
