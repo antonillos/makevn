@@ -432,6 +432,56 @@ fn probe_home_enforces_stability_major_and_enforcer_ranges() {
     assert!(probe_home(&home, Some(17), &ranges).is_none());
 }
 
+#[test]
+fn empty_jdk_question_falls_back_to_unpinned_error_check() {
+    const CHILD_MARKER: &str = "MAKEVN_JDK_QUESTION_TEST_CHILD";
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "jdk_engine::tests::empty_jdk_question_falls_back_to_unpinned_error_check",
+                "--nocapture",
+            ])
+            .env_remove("MAKEVN_JAVA_HOME")
+            .env(CHILD_MARKER, "1")
+            .output()
+            .expect("run isolated test child");
+        assert!(
+            output.status.success(),
+            "isolated test failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "isolated child did not report the test as executed: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let base = tempfile();
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::new(),
+        compatible_csv: String::from("none"),
+        code_java_error: String::new(),
+        java_homes: String::new(),
+        java_recommended: String::new(),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: false,
+        code_java_version: "4294967295",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question(&base);
+
+    assert!(resolved.java_homes.is_empty());
+    assert!(resolved
+        .code_java_error
+        .contains("No usable JDK satisfies the repository Java requirement (4294967295)."));
+}
+
 fn tree_of(xml: &str) -> X {
     let document = roxmltree::Document::parse(xml).expect("xml");
     X::from_document(&document)
