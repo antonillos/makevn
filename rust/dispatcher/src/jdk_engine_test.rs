@@ -160,6 +160,19 @@ fn enforcer_rules_resolve_property_references() {
 }
 
 #[test]
+fn enforcer_rules_follow_parent_directory() {
+    let root = tempfile();
+    write_pom(&root, &properties_pom("21", "[21,22)"));
+    let child = root.join("child");
+    write_pom(
+        &child,
+        "<project><parent><groupId>x</groupId><artifactId>r</artifactId><version>1</version>\
+         <relativePath>..</relativePath></parent><artifactId>child</artifactId></project>",
+    );
+    assert_eq!(enforcer_ranges_text(&child), "[21,22)");
+}
+
+#[test]
 fn enforcer_rules_fail_closed_on_unresolvable_parent() {
     let temp = tempfile();
     let _pom = write_pom(
@@ -174,6 +187,10 @@ fn enforcer_rules_fail_closed_on_unresolvable_parent() {
     );
     let ranges = enforcer_ranges_text(&temp);
     assert!(ranges.starts_with('!'), "got: {ranges}");
+    let result = resolve(&temp, &temp, "", "21", "21", ".tool-versions", "");
+    assert!(result
+        .code_java_error
+        .starts_with("Cannot inspect Maven Enforcer requirements:"));
 }
 
 #[test]

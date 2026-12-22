@@ -711,9 +711,14 @@ fn resolve_parent_path(
     reference: &(String, String, String),
     relative: &str,
 ) -> Result<PathBuf, String> {
-    let local = pom.parent().unwrap_or(Path::new("/")).join(relative);
-    if !relative.is_empty() && local.is_file() {
-        return Ok(local);
+    if !relative.is_empty() {
+        let mut local = pom.parent().unwrap_or(Path::new("/")).join(relative);
+        if local.is_dir() {
+            local.push("pom.xml");
+        }
+        if local.is_file() {
+            return Ok(local);
+        }
     }
     artifact_path(&reference.0, &reference.1, &reference.2).ok_or_else(|| {
         format!(
@@ -1255,6 +1260,10 @@ impl Resolved<'_> {
 
     /// The legacy multi-JDK question or the pinned-home error path.
     fn apply_question(&mut self, base: &Path) {
+        if self.inspection_failed && self.code_java_home.is_none() {
+            self.code_java_error.clone_from(&self.recommendation);
+            return;
+        }
         let config_java_home =
             std::env::var_os("MAKEVN_JAVA_HOME").is_some_and(|value| !value.is_empty());
         let tool_versions_declared =
@@ -1264,9 +1273,7 @@ impl Resolved<'_> {
             self.pin_error(tool_versions_declared, &enforcer_ranges_text(base));
             return;
         }
-        if !self.inspection_failed {
-            self.multi_jdk_question(tool_versions_declared);
-        }
+        self.multi_jdk_question(tool_versions_declared);
         if self.java_homes.is_empty() {
             self.pin_error(false, &enforcer_ranges_text(base));
         }
