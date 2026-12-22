@@ -1,0 +1,21 @@
+rust/dispatcher/src/jdk_engine.rs
+  s_42aa32a0db3b60::t_36b991050d81e2 714-721,1263-1266,1276
+rust/dispatcher/src/jdk_engine_test.rs
+  s_42aa32a0db3b60::t_43f43717265ab1 162-174,190-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "e0550352078d9f88f56b66e73e97260125b00118",
+  "prompts": {},
+  "sessions": {
+    "s_42aa32a0db3b60": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29de6-3844-7111-be41-ba14f644c38a",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
