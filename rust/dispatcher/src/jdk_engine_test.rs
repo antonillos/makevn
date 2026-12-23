@@ -160,6 +160,19 @@ fn enforcer_rules_resolve_property_references() {
 }
 
 #[test]
+fn enforcer_rules_follow_parent_directory() {
+    let root = tempfile();
+    write_pom(&root, &properties_pom("21", "[21,22)"));
+    let child = root.join("child");
+    write_pom(
+        &child,
+        "<project><parent><groupId>x</groupId><artifactId>r</artifactId><version>1</version>\
+         <relativePath>..</relativePath></parent><artifactId>child</artifactId></project>",
+    );
+    assert_eq!(enforcer_ranges_text(&child), "[21,22)");
+}
+
+#[test]
 fn enforcer_rules_fail_closed_on_unresolvable_parent() {
     let temp = tempfile();
     let _pom = write_pom(
@@ -174,6 +187,10 @@ fn enforcer_rules_fail_closed_on_unresolvable_parent() {
     );
     let ranges = enforcer_ranges_text(&temp);
     assert!(ranges.starts_with('!'), "got: {ranges}");
+    let result = resolve(&temp, &temp, "", "21", "21", ".tool-versions", "");
+    assert!(result
+        .code_java_error
+        .starts_with("Cannot inspect Maven Enforcer requirements:"));
 }
 
 #[test]
@@ -413,6 +430,96 @@ fn probe_home_enforces_stability_major_and_enforcer_ranges() {
     assert!(probe_home(&home, Some(17), &rejected).is_none());
     set_version("21-ea");
     assert!(probe_home(&home, Some(17), &ranges).is_none());
+}
+
+#[test]
+fn failed_jdk_inspection_preserves_its_recommendation() {
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::from("Cannot inspect Maven Enforcer requirements: malformed POM."),
+        compatible_csv: String::from("none"),
+        code_java_error: String::new(),
+        java_homes: String::new(),
+        java_recommended: String::new(),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: true,
+        code_java_version: "",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question_with_config(Path::new("/missing"), false);
+
+    assert_eq!(resolved.code_java_error, resolved.recommendation);
+    assert!(resolved.java_homes.is_empty());
+}
+
+#[test]
+fn pinned_config_without_declared_requirement_does_not_report_jdk_error() {
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::new(),
+        compatible_csv: String::from("none"),
+        code_java_error: String::new(),
+        java_homes: String::new(),
+        java_recommended: String::new(),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: false,
+        code_java_version: "",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question_with_config(Path::new("/missing"), true);
+
+    assert!(resolved.code_java_error.is_empty());
+    assert!(resolved.java_homes.is_empty());
+}
+
+#[test]
+fn existing_jdk_question_skips_unpinned_error_check() {
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::new(),
+        compatible_csv: String::from("/jdk/21"),
+        code_java_error: String::new(),
+        java_homes: String::from("/jdk/21\n"),
+        java_recommended: String::from("/jdk/21"),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: false,
+        code_java_version: "",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question_with_config(Path::new("/missing"), false);
+
+    assert!(resolved.code_java_error.is_empty());
+}
+
+#[test]
+fn empty_jdk_question_falls_back_to_unpinned_error_check() {
+    let base = tempfile();
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::new(),
+        compatible_csv: String::from("none"),
+        code_java_error: String::new(),
+        java_homes: String::new(),
+        java_recommended: String::new(),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: false,
+        code_java_version: "4294967295",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question_with_config(&base, false);
+
+    assert!(resolved.java_homes.is_empty());
+    assert!(resolved
+        .code_java_error
+        .contains("No usable JDK satisfies the repository Java requirement (4294967295)."));
 }
 
 fn tree_of(xml: &str) -> X {
