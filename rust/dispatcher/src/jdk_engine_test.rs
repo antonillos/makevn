@@ -435,7 +435,9 @@ fn probe_home_enforces_stability_major_and_enforcer_ranges() {
 #[test]
 fn empty_jdk_question_falls_back_to_unpinned_error_check() {
     const CHILD_MARKER: &str = "MAKEVN_JDK_QUESTION_TEST_CHILD";
-    if std::env::var_os(CHILD_MARKER).is_none() {
+    if std::env::var_os(CHILD_MARKER).is_none()
+        && std::env::var_os("MAKEVN_JAVA_HOME").is_some_and(|value| !value.is_empty())
+    {
         let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
             .args([
                 "--exact",
