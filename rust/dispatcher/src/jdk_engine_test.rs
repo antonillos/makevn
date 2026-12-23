@@ -433,6 +433,50 @@ fn probe_home_enforces_stability_major_and_enforcer_ranges() {
 }
 
 #[test]
+fn failed_jdk_inspection_preserves_its_recommendation() {
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::from("Cannot inspect Maven Enforcer requirements: malformed POM."),
+        compatible_csv: String::from("none"),
+        code_java_error: String::new(),
+        java_homes: String::new(),
+        java_recommended: String::new(),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: true,
+        code_java_version: "",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question_with_config(Path::new("/missing"), false);
+
+    assert_eq!(resolved.code_java_error, resolved.recommendation);
+    assert!(resolved.java_homes.is_empty());
+}
+
+#[test]
+fn pinned_config_without_declared_requirement_does_not_report_jdk_error() {
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::new(),
+        compatible_csv: String::from("none"),
+        code_java_error: String::new(),
+        java_homes: String::new(),
+        java_recommended: String::new(),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: false,
+        code_java_version: "",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question_with_config(Path::new("/missing"), true);
+
+    assert!(resolved.code_java_error.is_empty());
+    assert!(resolved.java_homes.is_empty());
+}
+
+#[test]
 fn empty_jdk_question_falls_back_to_unpinned_error_check() {
     let base = tempfile();
     let mut resolved = Resolved {
