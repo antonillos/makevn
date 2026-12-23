@@ -434,33 +434,6 @@ fn probe_home_enforces_stability_major_and_enforcer_ranges() {
 
 #[test]
 fn empty_jdk_question_falls_back_to_unpinned_error_check() {
-    const CHILD_MARKER: &str = "MAKEVN_JDK_QUESTION_TEST_CHILD";
-    if std::env::var_os(CHILD_MARKER).is_none()
-        && std::env::var_os("MAKEVN_JAVA_HOME").is_some_and(|value| !value.is_empty())
-    {
-        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args([
-                "--exact",
-                "jdk_engine::tests::empty_jdk_question_falls_back_to_unpinned_error_check",
-                "--nocapture",
-            ])
-            .env_remove("MAKEVN_JAVA_HOME")
-            .env(CHILD_MARKER, "1")
-            .output()
-            .expect("run isolated test child");
-        assert!(
-            output.status.success(),
-            "isolated test failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "isolated child did not report the test as executed: {}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        return;
-    }
-
     let base = tempfile();
     let mut resolved = Resolved {
         code_java_home: None,
@@ -476,7 +449,7 @@ fn empty_jdk_question_falls_back_to_unpinned_error_check() {
         tool_versions_path: "",
     };
 
-    resolved.apply_question(&base);
+    resolved.apply_question_with_config(&base, false);
 
     assert!(resolved.java_homes.is_empty());
     assert!(resolved
