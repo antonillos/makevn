@@ -477,6 +477,27 @@ fn pinned_config_without_declared_requirement_does_not_report_jdk_error() {
 }
 
 #[test]
+fn existing_jdk_question_skips_unpinned_error_check() {
+    let mut resolved = Resolved {
+        code_java_home: None,
+        recommendation: String::new(),
+        compatible_csv: String::from("/jdk/21"),
+        code_java_error: String::new(),
+        java_homes: String::from("/jdk/21\n"),
+        java_recommended: String::from("/jdk/21"),
+        java_details: String::new(),
+        ranges: Vec::new(),
+        inspection_failed: false,
+        code_java_version: "",
+        tool_versions_path: "",
+    };
+
+    resolved.apply_question_with_config(Path::new("/missing"), false);
+
+    assert!(resolved.code_java_error.is_empty());
+}
+
+#[test]
 fn empty_jdk_question_falls_back_to_unpinned_error_check() {
     let base = tempfile();
     let mut resolved = Resolved {
