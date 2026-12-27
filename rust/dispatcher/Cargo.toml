@@ -21,5 +21,5 @@ sha2 = "0.11"
 toml_edit = "0.25"
 
 regex = "1"
-roxmltree = "0.20"
+roxmltree = "0.21"
 csv = "1.4.0"
