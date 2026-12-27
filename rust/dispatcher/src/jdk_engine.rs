@@ -33,7 +33,10 @@ fn major_from_version_line(version_line: &str) -> Option<String> {
         }
     }
     let modern = between(version_line, "version \"", "\"")?;
-    let major = modern.split('.').next().unwrap_or_default();
+    let major = modern
+        .split(['.', '-', '+', '_'])
+        .next()
+        .unwrap_or_default();
     is_digits(major).then(|| major.to_owned())
 }
 
@@ -1260,6 +1263,10 @@ impl Resolved<'_> {
 
     /// The legacy multi-JDK question or the pinned-home error path.
     fn apply_question(&mut self, base: &Path) {
+        if self.inspection_failed && self.code_java_home.is_none() {
+            self.code_java_error.clone_from(&self.recommendation);
+            return;
+        }
         let config_java_home =
             std::env::var_os("MAKEVN_JAVA_HOME").is_some_and(|value| !value.is_empty());
         self.apply_question_with_config(base, config_java_home);
@@ -1383,6 +1390,42 @@ fn csv_of(jdks: &[Jdk]) -> String {
         .join(", ")
 }
 
+fn declared_asdf_home(tool_path: &str, expected_major: u32) -> Option<PathBuf> {
+    let contents = std::fs::read_to_string(tool_path).ok()?;
+    let asdf_data = std::env::var_os("ASDF_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".asdf"));
+    contents.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let tool = fields.next()?;
+        let version = fields.next().unwrap_or_default();
+        if !matches!(tool, "java" | "ivm-java")
+            || version.contains('/')
+            || matches!(version, "." | "..")
+        {
+            return None;
+        }
+        let home = asdf_data.join("installs").join(tool).join(version);
+        if !has_java(&home) {
+            return None;
+        }
+        // .tool-versions passes the extracted major, matching the shell's JDK_VERSION gate.
+        let actual_major = major_from_version_line(&java_version_line(&home)?)?
+            .parse::<u32>()
+            .ok()?;
+        (actual_major == expected_major).then(|| home_to_normalize(&home))
+    })
+}
+
+fn tool_versions_pin_home(tool_version: &str, tool_path: &str) -> Option<PathBuf> {
+    if tool_path.is_empty() || tool_path == "unresolved" {
+        return None;
+    }
+    let expected_major = tool_version.parse::<u32>().ok()?;
+    declared_asdf_home(tool_path, expected_major)
+}
+
 /// Resolve explicit pins and the unambiguous compatible JDK.
 fn resolve_code_home(
     pin: &str,
@@ -1400,15 +1443,17 @@ fn resolve_code_home(
     if !tool_declared && !global.is_empty() {
         return Some(PathBuf::from(global));
     }
-    if inspection_failed {
-        return None;
-    }
-    let required = required_java_major(tool_declared, tool_version, version, ranges)?;
-    let homes = compatible_homes(Some(required), ranges);
-    let java_home = std::env::var_os("JAVA_HOME")
-        .map(PathBuf::from)
-        .map(|path| home_to_normalize(&path));
-    select_code_home(&homes, required, tool_declared, java_home.as_deref())
+    tool_versions_pin_home(tool_version, tool_path).or_else(|| {
+        if inspection_failed {
+            return None;
+        }
+        let required = required_java_major(tool_declared, tool_version, version, ranges)?;
+        let homes = compatible_homes(Some(required), ranges);
+        let java_home = std::env::var_os("JAVA_HOME")
+            .map(PathBuf::from)
+            .map(|path| home_to_normalize(&path));
+        select_code_home(&homes, required, tool_declared, java_home.as_deref())
+    })
 }
 
 fn required_java_major(
@@ -1457,6 +1502,7 @@ fn select_code_home(
 /// The legacy karate `effective_java_home` order without a tool-versions
 /// pin: the configured karate home, then `MAKEVN_JAVA_HOME`. Plain
 /// `JAVA_HOME` stays out of the snapshot, like the legacy report.
+/// TODO: Resolve exact asdf tool-versions pins for karate as the shell does.
 fn resolve_karate_home() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("MAKEVN_KARATE_JAVA_HOME") {
         if !home.is_empty() {
