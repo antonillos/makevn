@@ -33,7 +33,10 @@ fn major_from_version_line(version_line: &str) -> Option<String> {
         }
     }
     let modern = between(version_line, "version \"", "\"")?;
-    let major = modern.split('.').next().unwrap_or_default();
+    let major = modern
+        .split(['.', '-', '+', '_'])
+        .next()
+        .unwrap_or_default();
     is_digits(major).then(|| major.to_owned())
 }
 
@@ -1379,6 +1382,34 @@ fn csv_of(jdks: &[Jdk]) -> String {
         .join(", ")
 }
 
+fn declared_asdf_home(tool_path: &str, expected_major: u32) -> Option<PathBuf> {
+    let contents = std::fs::read_to_string(tool_path).ok()?;
+    let asdf_data = std::env::var_os("ASDF_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".asdf"));
+    contents.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let tool = fields.next()?;
+        let version = fields.next().unwrap_or_default();
+        if !matches!(tool, "java" | "ivm-java")
+            || version.contains('/')
+            || matches!(version, "." | "..")
+        {
+            return None;
+        }
+        let home = asdf_data.join("installs").join(tool).join(version);
+        if !has_java(&home) {
+            return None;
+        }
+        // .tool-versions passes the extracted major, matching the shell's JDK_VERSION gate.
+        let actual_major = major_from_version_line(&java_version_line(&home)?)?
+            .parse::<u32>()
+            .ok()?;
+        (actual_major == expected_major).then(|| home_to_normalize(&home))
+    })
+}
+
 /// Resolve explicit pins and the unambiguous compatible JDK.
 fn resolve_code_home(
     pin: &str,
@@ -1395,6 +1426,13 @@ fn resolve_code_home(
     let tool_declared = !tool_path.is_empty() && tool_path != "unresolved";
     if !tool_declared && !global.is_empty() {
         return Some(PathBuf::from(global));
+    }
+    if tool_declared {
+        if let Ok(expected_major) = tool_version.parse::<u32>() {
+            if let Some(home) = declared_asdf_home(tool_path, expected_major) {
+                return Some(home);
+            }
+        }
     }
     if inspection_failed {
         return None;
@@ -1453,6 +1491,7 @@ fn select_code_home(
 /// The legacy karate `effective_java_home` order without a tool-versions
 /// pin: the configured karate home, then `MAKEVN_JAVA_HOME`. Plain
 /// `JAVA_HOME` stays out of the snapshot, like the legacy report.
+/// TODO: Resolve exact asdf tool-versions pins for karate as the shell does.
 fn resolve_karate_home() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("MAKEVN_KARATE_JAVA_HOME") {
         if !home.is_empty() {
