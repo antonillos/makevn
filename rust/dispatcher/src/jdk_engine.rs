@@ -1410,6 +1410,14 @@ fn declared_asdf_home(tool_path: &str, expected_major: u32) -> Option<PathBuf> {
     })
 }
 
+fn tool_versions_pin_home(tool_version: &str, tool_path: &str) -> Option<PathBuf> {
+    if tool_path.is_empty() || tool_path == "unresolved" {
+        return None;
+    }
+    let expected_major = tool_version.parse::<u32>().ok()?;
+    declared_asdf_home(tool_path, expected_major)
+}
+
 /// Resolve explicit pins and the unambiguous compatible JDK.
 fn resolve_code_home(
     pin: &str,
@@ -1427,22 +1435,17 @@ fn resolve_code_home(
     if !tool_declared && !global.is_empty() {
         return Some(PathBuf::from(global));
     }
-    if tool_declared {
-        if let Ok(expected_major) = tool_version.parse::<u32>() {
-            if let Some(home) = declared_asdf_home(tool_path, expected_major) {
-                return Some(home);
-            }
+    tool_versions_pin_home(tool_version, tool_path).or_else(|| {
+        if inspection_failed {
+            return None;
         }
-    }
-    if inspection_failed {
-        return None;
-    }
-    let required = required_java_major(tool_declared, tool_version, version, ranges)?;
-    let homes = compatible_homes(Some(required), ranges);
-    let java_home = std::env::var_os("JAVA_HOME")
-        .map(PathBuf::from)
-        .map(|path| home_to_normalize(&path));
-    select_code_home(&homes, required, tool_declared, java_home.as_deref())
+        let required = required_java_major(tool_declared, tool_version, version, ranges)?;
+        let homes = compatible_homes(Some(required), ranges);
+        let java_home = std::env::var_os("JAVA_HOME")
+            .map(PathBuf::from)
+            .map(|path| home_to_normalize(&path));
+        select_code_home(&homes, required, tool_declared, java_home.as_deref())
+    })
 }
 
 fn required_java_major(
