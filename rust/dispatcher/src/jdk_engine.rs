@@ -1269,6 +1269,14 @@ impl Resolved<'_> {
         }
         let config_java_home =
             std::env::var_os("MAKEVN_JAVA_HOME").is_some_and(|value| !value.is_empty());
+        self.apply_question_with_config(base, config_java_home);
+    }
+
+    fn apply_question_with_config(&mut self, base: &Path, config_java_home: bool) {
+        if self.inspection_failed && self.code_java_home.is_none() {
+            self.code_java_error.clone_from(&self.recommendation);
+            return;
+        }
         let tool_versions_declared =
             !self.tool_versions_path.is_empty() && self.tool_versions_path != "unresolved";
         let pinned = self.code_java_home.is_some() || config_java_home || tool_versions_declared;
