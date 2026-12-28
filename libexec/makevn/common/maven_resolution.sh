@@ -29,25 +29,12 @@ makevn_maven_declaration() {
 }
 
 makevn_mvnd_status() {
-  local repo_root="$1" base_path="$2" declaration
-  makevn_load_config "${repo_root}"
-  MAKEVN_MVND_PREFERENCE="${MAKEVN_USE_MVND:-automatic}"
-  MAKEVN_MVND_STATUS=missing
+  MAKEVN_MVND_PREFERENCE=automatic
   MAKEVN_MVND_PIN=""
-  type -P mvnd >/dev/null 2>&1 || return 0
-  MAKEVN_MVND_STATUS=maven
-  case "${MAKEVN_MVND_PREFERENCE}" in
-    TRUE) MAKEVN_MVND_STATUS=mvnd; return 0 ;;
-    FALSE) return 0 ;;
-  esac
-  declaration="$(makevn_maven_declaration "${repo_root}" code "${base_path}")"
-  if [[ -n "${declaration}" ]]; then
-    MAKEVN_MVND_PIN="${declaration//$'\t'/ }"
-  elif [[ -x "${repo_root}/mvnw" || ( -n "${base_path}" && -x "${base_path}/mvnw" ) ]]; then
-    MAKEVN_MVND_PIN="Maven Wrapper (mvnw)"
+  MAKEVN_MVND_STATUS=missing
+  if type -P mvnd >/dev/null 2>&1; then
+    MAKEVN_MVND_STATUS=mvnd
   fi
-  MAKEVN_MVND_STATUS=mvnd
-  [[ -z "${MAKEVN_MVND_PIN}" ]] || MAKEVN_MVND_STATUS=confirmation
 }
 
 MAKEVN_MVND_INSTALL_HINT="Install with sdk install mvnd or see https://github.com/apache/maven-mvnd#how-to-install-mvnd. Run mvnd --version and ensure mvnd is on the MakeVN process PATH."

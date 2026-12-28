@@ -353,7 +353,7 @@ Rules:
   as the outer class. Quote `--name 'FooTest$Nested#method'` to select an exact
   nested class. A method requires fresh non-skipped matching Maven XML. If
   more than one class ran that method, MakeVN reports ambiguity and fails.
-- `--name FooTest,BarTest` selects multiple tests sequentially
+- `--name FooTest,BarTest` batches adjacent classes by module and engine, with separate invocations for methods and nested selectors
 - repeated `--name` flags are allowed, including mixed class and method selectors
 - Each invocation summarizes fresh conventional Surefire/Failsafe XML as executed,
   failed and skipped counts or reports that evidence is unavailable. For named
@@ -701,11 +701,10 @@ validate JSON health status, application semantics, or Kafka availability.
 
 ### Maven Daemon diagnostics
 
-Doctor reports the saved `MAKEVN_USE_MVND` preference, availability and
-effective executor for MCP formatting and test calls with named classes. If the daemon is missing,
-Doctor displays installation guidance and automatic selection uses the
-project Maven. For direct CLI use, select the daemon with `test --mvnd` or
-`format --mvnd`. Format accepts `--mvnd` for both checking and `--apply`.
+Formatting and named tests use installed mvnd automatically, otherwise the
+configured Maven executable. Legacy preferences cannot disable the daemon.
+Admission-controlled tests and shared parallel builds require foreground Maven.
+Use `format --module :api,:core` or MCP `module` to restrict the reactor.
 
 ### Doctor health configuration prompts
 

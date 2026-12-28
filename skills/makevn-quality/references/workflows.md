@@ -12,7 +12,7 @@ module or `--verbose` to enable console diagnostics.
 
 ## Formatting during development
 
-Before running tests, use the files you edited for the current task to pick
+When formatting is needed, use the files you edited for the current task to pick
 the formatter scope. With Spotless, combine the owning module with the file
 selector. For other formatters, select the owning Maven modules.
 
@@ -22,8 +22,7 @@ makevn --compact format --apply -- -pl :module-api
 ```
 
 Use comma-separated selectors for multiple files or modules. Spotless file
-patterns match absolute paths. Omit `--apply` for a check, or add `--mvnd`
-before `--` when Maven Daemon is available and compatible. Inspect the diff
+patterns match absolute paths. Omit `--apply` for a check. Inspect the diff
 before running focused tests. Use the full-project command when the task
 requires full-project formatting.
 
@@ -59,13 +58,17 @@ makevn --compact format --apply -- -pl :module-api '-DspotlessFiles=.*/src/main/
 makevn --compact format --apply -- -pl :module-api,:module-core
 ```
 
-Omit `--apply` to check formatting. If the MCP format tool does not expose
-Maven arguments, use the MakeVN CLI for scoped recovery.
+Omit `--apply` to check formatting. For AMIGA Java Format 3.8.0, apply and validate are
+non-aggregating goals. Select modules with MCP module or CLI --module.
+The plugin supports includes in POM configuration but exposes no direct
+single-file user property. Git diff goals have a different scope. Avoid
+modifying unrelated work. If the POM already binds validation to the lifecycle,
+do not precede each test with another validation call.
 
-MCP example for full-project recovery (use the tool names exposed by the client):
+MCP example for scoped recovery (use the tool names exposed by the client):
 
 ```json
-{"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "apply": true}}
+{"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "module": ":module-api", "apply": true}}
 {"name": "makevn_test", "arguments": {"repo": "/absolute/repo", "name": "ExampleTest"}}
 ```
 

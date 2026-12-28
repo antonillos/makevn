@@ -25,6 +25,8 @@ def report_groups(root, directory):
 
 def summarize(root, directory, started, selector):
     test_class, _, method = selector.partition("#")
+    selections = set(test_class.split(","))
+    matched = set()
     executed_classes = set()
     reports = executed = failed = skipped = 0
     complete = True
@@ -38,9 +40,8 @@ def summarize(root, directory, started, selector):
                 reports += 1
                 for case in suite.iter("testcase"):
                     class_name = case.get("classname", "")
-                    if test_class and class_name != test_class and (
-                        "$" in test_class or not class_name.startswith(test_class + "$")
-                    ):
+                    owner = class_name.split("$", 1)[0]
+                    if test_class and class_name not in selections and owner not in selections:
                         continue
                     if method and re.split(r"[\[(]", case.get("name", ""), maxsplit=1)[0] != method:
                         continue
@@ -48,6 +49,7 @@ def summarize(root, directory, started, selector):
                         skipped += 1
                     else:
                         executed += 1
+                        matched.update((class_name, owner))
                         executed_classes.add(class_name)
                         failed += case.find("failure") is not None or case.find("error") is not None
         except (OSError, ET.ParseError):
@@ -56,6 +58,10 @@ def summarize(root, directory, started, selector):
         print(f"Test evidence: {executed} executed, {failed} failed, {skipped} skipped (fresh Maven XML)")
     else:
         print("Test evidence: unavailable (no complete set of fresh conventional Maven XML reports)")
+    if len(selections) > 1 and (not complete or selections - matched):
+        missing = ", ".join(sorted(selections - matched)) or "incomplete reports"
+        print(f"Missing batch evidence: {missing}", file=sys.stderr)
+        return False, executed_classes
     return (not method or (complete and executed > 0)), executed_classes
 
 

@@ -172,12 +172,41 @@ makevn_run_all_tests() {
 }
 
 # Uses the owning command's local option/argument state (Bash dynamic scope).
+makevn_group_test_classes() {
+  local maven_base_path module_path module_base_path package_name test_mode test_name
+  local key previous="" last=-1
+  maven_base_path="$(makevn_detect_maven_base_path "$1" || true)"
+  for test_name in "${test_names[@]}"; do
+    key=""
+    if [[ -n "${maven_base_path}" && "${test_name}" =~ ^[[:alpha:]_][[:alnum:]_]*$ ]] &&
+       makevn_resolve_test_class 2>/dev/null; then
+      key="${module_path}:${test_mode}"
+    fi
+    if [[ -n "${key}" && "${key}" == "${previous}" ]]; then
+      groups[last]+=",${test_name}"
+      filters[last]+=",${package_name}.${test_name}"
+    else
+      last=$((last + 1))
+      groups[last]="${test_name}"
+      filters[last]="${package_name:-}.${test_name}"
+    fi
+    previous="${key}"
+  done
+}
+
 makevn_run_test_sequence() {
   local repo_root="$1"
   local passed=0 failed=0
-  total=${#test_names[@]}
-  printf '%s\n' "$(makevn_accent "Running ${total} tests sequentially.")"
-  for test_name in "${test_names[@]-}"; do
+  local -a groups=() filters=()
+  local batch_filter=""
+  makevn_group_test_classes "${repo_root}"
+  total=${#groups[@]}
+  printf '%s\n' "$(makevn_accent "Running ${#test_names[@]} tests in ${total} Maven groups.")"
+  for test_name in "${groups[@]}"; do
+    batch_filter=""
+    if [[ "${test_name}" == *,* ]]; then
+      batch_filter="${filters[index]}"
+    fi
     index=$((index + 1))
     printf '%s\n' "$(makevn_dim "[${index}/${total}] ${test_name}")"
     if makevn_run_selected_test_phase "${repo_root}" "${test_name}" "${fast_mode}" ${extra_args[@]+"${extra_args[@]}"}; then
@@ -197,10 +226,21 @@ makevn_run_test_sequence() {
   printf '%s\n' "$(makevn_accent "ok selected tests completed")"
 }
 
+# MCP owns daemon process groups. Direct CLI calls follow availability.
+makevn_select_daemon() {
+  if [[ -n "${MAKEVN_MCP_PHASE_OUT:-}" ]]; then
+    printf '%s\n' "$1"
+  elif type -P mvnd >/dev/null; then
+    printf 'true\n'
+  else
+    printf 'false\n'
+  fi
+}
+
 cmd_test() {
   local repo_root="$1"
   local fast_mode=false
-  local use_mvnd=false
+  local use_mvnd=false batch_filter=""
   local name_arg=""
   local test_name=""
   local failed_names=""
@@ -232,6 +272,7 @@ cmd_test() {
     return $?
   fi
 
+  use_mvnd="$(makevn_select_daemon "$use_mvnd")"
   if [[ ${#test_names[@]} -eq 1 ]]; then
     if [[ ${#extra_args[@]} -gt 0 ]]; then
       makevn_run_selected_test "${repo_root}" "${test_names[0]}" "${fast_mode}" "${extra_args[@]}"
@@ -424,7 +465,7 @@ cmd_pr_verify() {
 cmd_format() {
   local repo_root="$1"
   local apply=false
-  local use_daemon=false
+  local use_daemon=false module=""
   local maven_base_path=""
   local goal=""
   local -a extra_args
@@ -436,6 +477,12 @@ cmd_format() {
       --apply)
         apply=true
         shift
+        ;;
+      --module)
+        module="${2:-}"
+        [[ "${module}" =~ ^[[:alnum:]_.:/][[:alnum:]_.:/-]*(,[[:alnum:]_.:/][[:alnum:]_.:/-]*)*$ ]] ||
+          makevn_die "format --module requires comma-separated Maven modules"
+        shift 2
         ;;
       --mvnd)
         use_daemon=true
@@ -456,6 +503,10 @@ cmd_format() {
   [[ -n "${maven_base_path}" ]] || makevn_die "No Maven project detected in ${repo_root}"
   goal="$(makevn_format_goal_for_project "${repo_root}" "${maven_base_path}" "${apply}")"
 
+  use_daemon="$(makevn_select_daemon "$use_daemon")"
+  if [[ -n "${module}" ]]; then
+    extra_args+=(-pl "${module}")
+  fi
   makevn_run_maven_goal_with_daemon "${use_daemon}" "${repo_root}" "${goal}" format format \
     ${extra_args[@]+"${extra_args[@]}"}
 }
@@ -750,6 +801,9 @@ makevn_archive_selected_test() {
 makevn_test_sequence_summary() {
   local repo_root="$1" total="$2" passed="$3" failed="$4"
   local summary="Test selections: ${total} attempted, ${passed} succeeded, ${failed} failed"
+  if [[ ${#test_names[@]} -gt ${total} ]]; then
+    summary="Test groups: ${total} attempted, ${passed} succeeded, ${failed} failed"
+  fi
   printf '%s\n' "${summary}"
   [[ -n "${MAKEVN_BACKEND_PHASE_DIR:-}" ]] || return 0
   local rc=0

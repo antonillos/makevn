@@ -8,6 +8,22 @@ use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
+fn format_never_widens_an_empty_module_to_the_whole_reactor() {
+    let spec = TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "format")
+        .unwrap();
+    let args = json!({"module": ":api,:core"});
+    let mut flags = Vec::new();
+    push_tool_flags(&mut flags, spec, args.as_object().unwrap()).unwrap();
+    assert_eq!(flags, ["--module", ":api,:core"]);
+    for value in [json!(" "), json!(null), json!(false)] {
+        let args = json!({"module": value, "apply": true});
+        assert!(push_tool_flags(&mut Vec::new(), spec, args.as_object().unwrap()).is_err());
+    }
+}
+
+#[test]
 fn successful_release_results_advertise_and_attach_preview_evidence() {
     let name = "release_prepare_dry_run";
     let schema = super::result_schema(name);

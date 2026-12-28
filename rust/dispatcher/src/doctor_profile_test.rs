@@ -263,7 +263,7 @@ fn maven_pin_prefers_tool_versions_then_the_wrapper() {
 }
 
 #[test]
-fn mvnd_status_runs_only_with_a_pin_or_explicit_preference() {
+fn mvnd_status_prefers_installed_daemon_even_with_wrapper() {
     let dir = std::env::temp_dir().join("makevn-profile-mvnd-test");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -278,7 +278,7 @@ fn mvnd_status_runs_only_with_a_pin_or_explicit_preference() {
     assert_eq!(status.status, "mvnd");
     fs::write(dir.join("mvnw"), "wrapper").unwrap();
     let status = mvnd_status(&dir, &dir, &[], true);
-    assert_eq!(status.status, "confirmation");
+    assert_eq!(status.status, "mvnd");
     assert_eq!(status.pin, "Maven Wrapper (mvnw)");
     fs::remove_dir_all(&dir).ok();
 }

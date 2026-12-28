@@ -203,20 +203,15 @@ completes; use its documented lifecycle controls.
 
 ### Maven Daemon for formatting and named tests
 
-For a configured Maven worktree with `mvnd` on the server's `PATH`, opt in on
-the `test` tool or a `test` step with one or more comma-separated class names:
+Named tests and formatting automatically use mvnd on the server's PATH,
+including repositories with wrappers or pins. Legacy flags and saved
+preferences do not disable it. When absent, MakeVN uses the configured
+project Maven. Pass reactor selectors in the format tool's module field.
 
 ```json
-{"repo": "/path/to/worktree", "name": "ExampleTest,OtherTest", "mvnd": true}
+{"repo": "/path/to/worktree", "name": "ExampleTest,OtherTest"}
 ```
 
-The `format` tool and format steps also accept `mvnd` for both check and apply.
-MCP format and named tests default to `mvnd` when it is on the server's `PATH`.
-If the project declares Maven or uses a wrapper, Doctor asks for confirmation
-before applying that default. Doctor saves the `use_mvnd` answer per worktree
-and reports the saved preference and effective selection. Send `mvnd: false`
-to use project Maven for one call. If the daemon is missing, Doctor shows
-installation instructions and automatic selection uses project Maven.
 Daemon steps use the Maven bundled with `mvnd` and honor project Enforcer rules.
 
 `composite_run` can reuse a daemon across sequential format and named test steps.
@@ -478,7 +473,8 @@ before retrying. For example, omit `compact` from `docker_ps_required`; MCP
 already configures compact output for the command.
 
 For `test`, pass a class or `Class#method` as `name`; comma-separated
-selectors run sequentially. An unqualified method matches the outer class and
+classes sharing a module and engine are batched when adjacent. Each class
+in a batch needs fresh non-skipped XML evidence. Methods run separately. An unqualified method matches the outer class and
 its nested classes. Use `Class$Nested#method` to target one nested class. If
 multiple declaring classes executed the method, the call fails with their
 selectors. The output reports fresh Surefire/Failsafe testcase
@@ -584,7 +580,7 @@ that the client provides a prefilled editor when it does not.
 Submit user-provided or previously user-authorized answers with `doctor_configure`
 in the same repository. Pass `setupToken` and an `answers` object keyed by question
 id: `boot_compose`, `e2e_compose`, `local_containers` (boolean), `app_health_url`,
-`karate_app_profiles`, `code_java_home`, and `use_mvnd` (boolean). JDK answers select an exact offered
+`karate_app_profiles` and `code_java_home`. JDK answers select an exact offered
 installation path and persist `MAKEVN_CODE_JAVA_HOME`; multiple compatible
 automatic candidates remain pending until the user chooses. A required but missing
 compatible JDK is reported as a diagnostic error while doctor itself succeeds;

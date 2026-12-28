@@ -522,7 +522,7 @@ fn walk_directories(base: &Path) -> Vec<PathBuf> {
 /// Whether Testcontainers appears in the project POMs, mirroring
 /// makevn_detect_testcontainers_from_repo.
 fn testcontainers_signal(base: &Path) -> bool {
-    has_http_server(base, true) && false || pom_mentions_testcontainers(base)
+    pom_mentions_testcontainers(base)
 }
 
 fn pom_mentions_testcontainers(base: &Path) -> bool {

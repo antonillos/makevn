@@ -370,7 +370,8 @@ assert Path(analysis["repo_root"]).resolve() == Path(sys.argv[2]).resolve()
 assert analysis["current_makevn_status"] == "initialized"
 setup = snapshot["interactive_setup"]
 assert setup["required"] and setup["setupToken"]
-assert {"app_health_url", "use_mvnd"} <= {question["id"] for question in setup["questions"]}
+ids = {question["id"] for question in setup["questions"]}
+assert "app_health_url" in ids and "use_mvnd" not in ids
 reference = json.loads(Path(sys.argv[3]).read_text())["interactive_setup"]
 assert setup["questions"] == reference["questions"]
 assert setup["setupToken"] == reference["setupToken"]

@@ -25,18 +25,12 @@ without Compose the tests own container startup, so no `docker_up` is needed.
 | Whole project | `makevn verify` | `verify` | Full requested verification results |
 | Changed code | preview then `makevn verify-changes` | `verify_changes_preview`, `verify_changes` | Reviewed scope and fresh Surefire/Failsafe evidence |
 
-An MCP test call with named classes defaults to `mvnd` when it is on the server's PATH.
-For worktrees with a Maven declaration or wrapper, resolve Doctor's
-`use_mvnd` question before relying on the default. Doctor supplies installation
-instructions when the daemon is missing and automatic selection uses project
-Maven. Pass `mvnd: false` to use project Maven for one call. Daemon tests use
-their bundled Maven and honor project Enforcer rules.
-Pass comma-separated names to run several classes sequentially in a single
-`test` call with the same daemon. In `parallel_run`, arrange daemon tests and any other
-build-writing steps in distinct worktrees. An explicit daemon step conflicts
-with another build on the same worktree. When the flag is omitted in a shared
-worktree, the parallel workflow uses the project Maven. On the CLI, pass
-`--mvnd` explicitly.
+Submit all requested selectors in a single comma-separated name. Adjacent
+classes in the same module and test engine share one Maven invocation.
+Methods and nested selectors run separately. Check fresh evidence per class.
+Formatting and named tests automatically use installed mvnd, otherwise project
+Maven. Omit mvnd and redundant cache flags. Keep build steps in the same
+worktree sequential. Admission-controlled tests require foreground Maven.
 
 MCP `test` accepts explicit Maven user properties through `properties`, for example
 `{"name":"ExampleTest","properties":{"skipEnforceSnapshots":"false"}}`.
@@ -47,7 +41,7 @@ Maven preflight inspect them. An unresolved property still blocks execution.
 
 Read the `Test evidence` summary in CLI output or MCP `untrustedData.output`
 (for composite runs, inspect each step output). It counts fresh XML testcases
-for each selection, with skipped cases counted separately. If evidence is
+for each Maven invocation, with skipped cases counted separately. If evidence is
 unavailable, report that limitation and consult `execution_logs` for diagnosis.
 An exit code of zero alone does not establish that tests ran. For a particular
 JUnit nested class use `ExampleTest$Nested#method` (single-quote it on the CLI).

@@ -169,15 +169,9 @@ that the client provides a prefilled editor when it does not.
 Submit user-provided or previously user-authorized answers with `doctor_configure`
 in the same repository. Pass `setupToken` and an `answers` object keyed by question
 id: `boot_compose`, `e2e_compose`, `local_containers` (boolean), `app_health_url`,
-`karate_app_profiles`, `code_java_home`, and `use_mvnd` (boolean). The JDK answer must be an exact offered
+`karate_app_profiles` and `code_java_home`. The JDK answer must be an exact offered
 installation path. Compose answers use an offered path, an absolute path to an existing file, or `none`; Spring
-profiles use literal comma-separated names. Doctor offers `use_mvnd` when
-the daemon is on the server's PATH, the project has a Maven declaration or
-wrapper, and no answer is saved. An available daemon is otherwise preferred
-for MCP test calls with named classes unless disabled. Doctor displays the choice and
-provides installation instructions when the daemon is missing.
-The saved choice applies to MCP test calls with named classes and eligible workflow steps.
-See the makevn-test skill for parallel worktree isolation and per-call overrides.
+profiles use literal comma-separated names. Daemon selection is automatic for formatting and named tests.
 The tool validates the whole batch
 before atomically updating `.makevn/config`, preserves unrelated settings and
 returns a fresh diagnosis on success. Partial answers are accepted; omitted
