@@ -19,7 +19,11 @@ impl Installed {
         ));
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::create_dir_all(root.join("libexec/makevn")).unwrap();
-        fs::copy(bin, root.join("bin/makevn")).unwrap();
+        // Avoid opening the executable for writing while parallel tests spawn.
+        let executable = root.join("bin/makevn");
+        if fs::hard_link(bin, &executable).is_err() {
+            fs::copy(bin, &executable).unwrap();
+        }
         // The dispatcher only requires backend.sh to exist when it falls back
         // to the Bash backend; state commands never read it.
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

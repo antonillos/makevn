@@ -298,6 +298,9 @@ makevn_test_log_token() {
   local token=""
 
   token="$(printf '%s' "$1" | tr '/ :,=#$' '_______' | tr -cd '[:alnum:]._-')"
+  if [[ ${#token} -gt 180 ]]; then
+    token="${token:0:160}-$(printf '%s' "$1" | cksum | cut -d " " -f 1)"
+  fi
   if [[ -n "${token}" ]]; then
     printf '%s\n' "${token}"
     return 0
@@ -359,7 +362,7 @@ makevn_maven_daemon() {
     return 1
   fi
   daemon="$(type -P mvnd)" || {
-    makevn_die "${command_name} --mvnd requires mvnd on PATH. ${MAKEVN_MVND_INSTALL_HINT} Omit --mvnd on the CLI or set mvnd: false for this MCP call."
+    makevn_die "${command_name} --mvnd requires mvnd on PATH. ${MAKEVN_MVND_INSTALL_HINT}"
     return 1
   }
   printf '%s\n' "${daemon}"
@@ -400,44 +403,10 @@ makevn_named_test_filter() {
   printf '\n'
 }
 
-makevn_run_selected_test() {
-  local repo_root="$1"
-  local selector="$2"
-  local selected_class="${selector%%#*}"
-  local test_name="${selected_class%%\$*}"
-  local method_suffix="${selector#"${selected_class}"}"
-  local fast_mode="$3"
-  local maven_base_path=""
-  local maven_executable=""
-  local test_file=""
-  local relative_test_file=""
-  local module_path=""
-  local module_base_path=""
-  local package_name=""
-  local full_test_class="" maven_selector=""
-  local boot_module=""
-  local local_containers=""
-  local cli_flags_value=""
-  local prop_flags_value=""
-  local log_name=""
-  local title=""
-  local test_param=""
-  local test_mode="unit"
-  local rc=0 evidence_rc=0 started reports_dir=surefire-reports
-  local -a cli_flags=()
-  local -a prop_flags=()
-  local -a maven_args=()
-
-  shift 3
-  makevn_load_profile "${repo_root}"
-  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
-
-  maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
-  if [[ -z "${maven_base_path}" ]]; then
-    printf '%s\n' "$(makevn_warn "Error: No Maven project detected in ${repo_root}")" >&2
-    return 1
-  fi
-
+# Resolve into the caller's module, package and engine fields.
+makevn_resolve_test_class() {
+  local test_file relative_test_file
+  test_mode=unit
   test_file="$(find "${maven_base_path}" -path '*/src/test/java/*' -name "${test_name}.java" -type f | LC_ALL=C sort | head -n 1 || true)"
   if [[ -z "${test_file}" ]]; then
     printf '%s\n' "$(makevn_warn "Error: test file not found: ${test_name}.java")" >&2
@@ -465,10 +434,56 @@ makevn_run_selected_test() {
     return 1
   fi
 
-  full_test_class="${package_name}.${selected_class}"
-  maven_selector="$(makevn_named_test_filter "${full_test_class}" "${method_suffix}")"
   if [[ "${test_name}" == *IT ]] || grep -Eq '@SpringBootTest|@DataMongoTest|@WebMvcTest|@Testcontainers' "${test_file}"; then
     test_mode="integration"
+  fi
+}
+
+makevn_run_selected_test() {
+  local repo_root="$1"
+  local selector="$2"
+  local first="${selector%%,*}"
+  local selected_class="${first%%#*}"
+  local test_name="${selected_class%%\$*}"
+  local method_suffix="${first#"${selected_class}"}"
+  local fast_mode="$3"
+  local maven_base_path=""
+  local maven_executable=""
+  local module_path=""
+  local module_base_path=""
+  local package_name=""
+  local full_test_class="" maven_selector=""
+  local boot_module=""
+  local local_containers=""
+  local cli_flags_value=""
+  local prop_flags_value=""
+  local log_name=""
+  local title=""
+  local test_param=""
+  local test_mode="unit"
+  local rc=0 evidence_rc=0 started reports_dir=surefire-reports
+  local -a cli_flags=()
+  local -a prop_flags=()
+  local -a maven_args=()
+
+  shift 3
+  makevn_load_profile "${repo_root}"
+  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
+
+  maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
+  if [[ -z "${maven_base_path}" ]]; then
+    printf '%s\n' "$(makevn_warn "Error: No Maven project detected in ${repo_root}")" >&2
+    return 1
+  fi
+
+  makevn_resolve_test_class || return 1
+  full_test_class="${package_name}.${selected_class}"
+  maven_selector="$(makevn_named_test_filter "${full_test_class}" "${method_suffix}")"
+  if [[ -n "${batch_filter:-}" ]]; then
+    maven_selector="${batch_filter}"
+    full_test_class="${batch_filter}"
+  fi
+  if [[ "${test_mode}" == integration ]]; then
     reports_dir=failsafe-reports
     test_param="-Dit.test=${maven_selector}"
   else

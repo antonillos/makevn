@@ -39,9 +39,8 @@ effective bindings or specific blocker from the MCP startup result.
 5. Select the specialty below and load its instructions before that workflow.
 6. Report command, scope, exit status, evidence and any unverified requirement.
 
-Doctor reports the Maven Daemon preference and installation guidance for MCP
-formatting and named tests. If a Maven declaration or wrapper requires confirmation, collect
-the user's `use_mvnd` answer and save it through `doctor_configure`.
+Formatting and named tests automatically use installed mvnd or fall back to
+project Maven. Omit the legacy flag. No executor confirmation is needed.
 
 ## Setup decision table
 
@@ -96,22 +95,19 @@ preference, not engine startup or proof of readiness.
 | Managed application E2E or an externally managed application | [makevn-karate](../makevn-karate/SKILL.md) |
 | Format, Checkstyle, coverage, CRAP or mutation | [makevn-quality](../makevn-quality/SKILL.md) |
 
-For a request to format and run named tests, delegate the entire run to one
-low-cost subagent at low reasoning effort when the client supports delegation.
-Pass the worktree and exact test names. Have it load `makevn-quality` and
-`makevn-test` and call `composite_run` once with `fail-fast: true` and two steps:
-1. `format` with `apply: true`.
-2. `test` with all requested names in one comma-separated `name` value.
-
-Omit `mvnd` on both steps to honor the worktree preference. Wait for the result
-and check the test execution evidence before proceeding to any requested commit.
-
 ### Delegating MakeVN executions
 
-Automatically delegate a Karate execution or a `composite_run` workflow to
-one background subagent when the client supports it and the main agent has
-independent work to continue. The request to run the workflow is sufficient
-to delegate it within its existing scope. Otherwise run it in the main agent.
+Delegate the complete MakeVN workflow to one subagent when supported. A worker
+already assigned to the task owns it directly. Do not delegate recursively.
+Reuse setup, inspect failures, apply authorized fixes and verify the outcome in
+that worker. Return one final result. Interrupt only for a real blocker or a
+decision outside the assigned scope. Routine formatting of files being edited
+is part of implementation. Check-only requests remain read-only.
+
+For requested formatting and named tests, use one fail-fast composite with
+scoped format apply followed by all names in one comma-separated test step.
+Skip redundant formatting after a successful apply on unchanged inputs.
+Check fresh evidence for every requested test.
 
 In OpenCode, call the native Task tool with the `general` subagent, as in the
 commit workflow. In Codex, spawn one subagent. Use the background option when

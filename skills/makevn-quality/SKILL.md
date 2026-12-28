@@ -21,14 +21,12 @@ Load [makevn-test](../makevn-test/SKILL.md) for verification and
 | Install CRAP analyzer | `makevn crap install-analyzer` | `crap_install_analyzer` | Pinned download passes SHA-256 verification |
 | Mutation | `makevn mutation` | `mutation` | Supported PIT report and requested result |
 
-For MCP `format`, omit `mvnd` to use Doctor's worktree preference. Set
-`mvnd: false` to use project Maven for one call, or `mvnd: true` to opt in
-explicitly when compatible. On the CLI, use `format --mvnd`, with `--apply` when
-authorized. A planned sequence of format and named test steps can reuse the
-daemon through `composite_run`. When recovering from a formatter failure,
-use the Maven log to scope formatting to the affected Spotless files or Maven
-modules when possible. Follow the linked recovery recipe and inspect the
-formatting diff before retrying the original test.
+Batch edits before formatting. Use MCP format with module set to the owning
+reactor selectors and apply enabled for implementation fixes. Check-only
+requests must not write. Inspect the diff. Do not alternate apply and check
+on unchanged inputs or format before every test. Use one scoped recovery
+after an actual formatter failure, then retry the original test without fast.
+Omit mvnd. The installed daemon is selected automatically.
 
 For Checkstyle, inspect doctor's `Checkstyle support: yes` signal (CLI JSON:
 `repository_analysis.checkstyle_available` is `yes`). This reports availability;

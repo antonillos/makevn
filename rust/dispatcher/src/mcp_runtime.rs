@@ -158,11 +158,8 @@ fn apply_daemon_preference(
     repo: &str,
     backend: &Path,
 ) -> Result<(), String> {
-    if args.get("mvnd").is_some() {
-        return Ok(());
-    }
-    if (tool == "format" || mcp_server::has_test_names(args)) && preferred_daemon(repo, backend) {
-        args["mvnd"] = json!(true);
+    if tool == "format" || mcp_server::has_test_names(args) {
+        args["mvnd"] = json!(preferred_daemon(repo, backend));
         mcp_server::validate_daemon_test_arguments(tool, args)?;
     }
     Ok(())
@@ -465,7 +462,13 @@ impl McpSession {
         adapter: Option<&Path>,
     ) -> Result<(std::process::Child, ChildStdin), String> {
         let mut groups = HashMap::new();
-        for repo in daemon_worktrees(params, &record.repo, &self.backend)? {
+        // Admission-controlled tests must remain in the foreground process group.
+        let worktrees = if adapter.is_some() {
+            BTreeSet::new()
+        } else {
+            daemon_worktrees(params, &record.repo, &self.backend)?
+        };
+        for repo in worktrees {
             let group = mcp_supervisor::DaemonGroup::for_worktree(
                 &mut self.daemon_groups,
                 &repo,

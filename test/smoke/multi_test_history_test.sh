@@ -28,4 +28,36 @@ grep -q '3 attempted, 2 succeeded, 1 failed' "${MAKEVN_BACKEND_PHASE_DIR}/4"
 rm -f "${tmp}/executed"
 cmd_test "${tmp}" --name First,Last > "${tmp}/success"
 grep -q '2 attempted, 2 succeeded, 0 failed' "${tmp}/success"
+# Exercise the real selection and evidence path with a recording backend.
+source "${ROOT}/libexec/makevn/common/java_maven.sh"
+printf '<project/>\n' > "${tmp}/pom.xml"
+for file in a/First a/Last a/OneIT a/TwoIT b/Other; do
+  dir="${tmp}/${file%/*}/src/test/java/example"
+  mkdir -p "${dir}"
+  printf 'package example;\n' > "${dir}/${file#*/}.java"
+done
+makevn_load_profile() { :; }
+makevn_effective_local_containers() { :; }
+makevn_maven_executable() { echo mock; }
+makevn_maven_daemon() { echo mock; }
+makevn_append_mvnd_args() { :; }
+makevn_maven_cli_flags_for_command() { :; }
+makevn_maven_prop_flags_for_command() { :; }
+makevn_detect_boot_module_name() { echo a; }
+makevn_run_logged_in_context() {
+  printf '%s\n' "$*" >> "${tmp}/calls"
+  local reports="${module_base_path}/target/${reports_dir}" name
+  mkdir -p "${reports}"
+  for name in ${maven_selector//,/ }; do
+    if [[ "${omit:-}" == "${name}" ]]; then continue; fi
+    printf '<testsuite><testcase classname="%s" name="works"/></testsuite>\n' "${name}" > "${reports}/TEST-${name}.xml"
+  done
+  printf '<failsafe-summary result="0">\n<completed>2</completed>\n<errors>0</errors>\n<failures>0</failures>\n<skipped>0</skipped>\n</failsafe-summary>\n' > "${reports}/failsafe-summary.xml"
+}
+cmd_test "${tmp}" --name First,Last,OneIT,TwoIT,Other > "${tmp}/batch"
+[[ "$(wc -l < "${tmp}/calls")" -eq 3 ]]
+grep -q -- '-Dtest=example.First,example.Last' "${tmp}/calls"
+grep -q -- '-Dit.test=example.OneIT,example.TwoIT' "${tmp}/calls"
+if omit=example.Last cmd_test "${tmp}" --name First,Last > "${tmp}/missing" 2>&1; then exit 1; fi
+grep -q 'Missing batch evidence: example.Last' "${tmp}/missing"
 printf 'Multi-test history regression passed\n'

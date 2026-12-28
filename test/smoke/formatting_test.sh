@@ -45,3 +45,11 @@ printf '%s\n' '[ERROR] Failed to execute goal org.other:custom-gate:2.0:verify-s
 makevn_hint_format_failure "${tmp}" "${tmp}/log" 2>"${tmp}/hint"
 [[ ! -s "${tmp}/hint" ]]
 echo 'formatting detection tests passed'
+
+# An explicit legacy flag must still fall back without mvnd on PATH.
+[[ "$(PATH=/nonexistent MAKEVN_MCP_PHASE_OUT='' makevn_select_daemon true)" == false ]]
+[[ "$(MAKEVN_MCP_PHASE_OUT=managed makevn_select_daemon false)" == false ]]
+makevn_run_maven_goal_with_daemon() { printf '%s\n' "$*"; }
+cmd_format "${tmp}" --module :api,:core > "${tmp}/module"
+grep -q -- '-pl :api,:core' "${tmp}/module"
+if (cmd_format "${tmp}" --module '!api') 2>/dev/null; then exit 1; fi

@@ -3,6 +3,8 @@ set -euo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
+python_bin="$(python3 -c 'import os, sys; print(os.path.dirname(sys.executable))')"
+export PATH="${python_bin}:${PATH}" HOME="${tmp}"
 mkdir -p "${tmp}/.makevn" "${tmp}/jdk/bin" "${tmp}/src/test/java"
 cat > "${tmp}/pom.xml" <<'POM'
 <project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId><artifactId>format</artifactId><version>1</version><build><plugins><plugin><groupId>com.inditex.libamfmt</groupId><artifactId>amiga-javaformat-maven-plugin</artifactId></plugin></plugins></build></project>
@@ -22,11 +24,14 @@ echo "[ERROR] File '$PWD/src/test/java/ExampleIT.java' has not been previously f
 exit 7
 MVN
 chmod +x "${tmp}/mvnw"
+mkdir "${tmp}/fixture-bin"
+ln -s "${tmp}/mvnw" "${tmp}/fixture-bin/mvnd"
+export PATH="${tmp}/fixture-bin:${PATH}"
 for selection in all ExampleIT ExampleTest; do
   args=()
   [[ "${selection}" == all ]] || args=(--name "${selection}")
   set +e
-  bash "${ROOT}/libexec/makevn/cli.sh" --repo "${tmp}" --compact test "${args[@]}" >"${tmp}/output" 2>&1
+  bash "${ROOT}/libexec/makevn/cli.sh" --repo "${tmp}" --compact test ${args[@]+"${args[@]}"} >"${tmp}/output" 2>&1
   rc=$?
   set -e
   [[ "${rc}" == 7 ]] || { cat "${tmp}/output"; echo "expected exit 7, got ${rc}"; exit 1; }
@@ -47,7 +52,7 @@ printf '%s\n' "$@" > .mvnd-arguments
 MVND
 chmod +x "${tmp}/fake-bin/mvnd"
 for apply in check apply; do
-  args=(--mvnd)
+  args=(--module :api,:core)
   expected=validate
   if [[ "${apply}" == apply ]]; then
     args+=(--apply)
@@ -57,6 +62,7 @@ for apply in check apply; do
   PATH="${tmp}/fake-bin:${PATH}" bash "${ROOT}/libexec/makevn/cli.sh" --repo "${tmp}" --compact \
     format "${args[@]}" -- '-Dexample=two words' >"${tmp}/output" 2>&1
   grep -Eq "(^|:)${expected}$" "${tmp}/.mvnd-arguments"
+  grep -Fxq -- ':api,:core' "${tmp}/.mvnd-arguments"
   grep -Fxq -- '-Dexample=two words' "${tmp}/.mvnd-arguments"
   grep -Fq -- '-Dmvnd.daemonStorage=' "${tmp}/.mvnd-arguments"
 done
@@ -103,7 +109,7 @@ for selection in all ExampleIT ExampleTest; do
   [[ "${selection}" == all ]] || args=(--name "${selection}")
   set +e
   bash "${ROOT}/libexec/makevn/backend.sh" test --repo "${tmp}" --compact \
-    --metadata-out "${tmp}/metadata" "${args[@]}" >"${tmp}/output" 2>&1
+    --metadata-out "${tmp}/metadata" ${args[@]+"${args[@]}"} >"${tmp}/output" 2>&1
   rc=$?
   set -e
   [[ "${rc}" == 7 ]] || { cat "${tmp}/output"; echo "expected exit 7, got ${rc}"; exit 1; }
