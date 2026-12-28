@@ -1,0 +1,16 @@
+rust/dispatcher/tests/state_cli.rs
+  h_b22ae856ec9caf 22-26
+test/smoke/run.sh
+  h_b22ae856ec9caf 1439-1445,1594
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "a6eb8d011010f57a04086c7b46a7f1b9b8432fc3",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
