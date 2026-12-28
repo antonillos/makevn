@@ -1,0 +1,71 @@
+docs/cli-contract.md
+  s_c8b3bfb7aec2a6::t_a80d0df1f9ec98 356,704-707
+libexec/makevn/cli.sh
+  s_c8b3bfb7aec2a6::t_cb1f54a22a8f75 37
+mcp/README.md
+  s_c8b3bfb7aec2a6::t_2e7af5d4dc8757 206-209,212,476-477,583
+skills/makevn-quality/SKILL.md
+  s_c8b3bfb7aec2a6::t_cf8d9ecdc85131 24-29
+skills/makevn-quality/references/workflows.md
+  s_c8b3bfb7aec2a6::t_fa0463640b6abf 15,25,61-66,68,71
+skills/makevn-test/SKILL.md
+  s_c8b3bfb7aec2a6::t_1a284f12eb98f1 28-33,44
+skills/makevn/SKILL.md
+  s_c8b3bfb7aec2a6::t_98f31e5363efd9 42-43,100-110
+skills/makevn/references/workflows.md
+  s_c8b3bfb7aec2a6::t_fb575fadd48f69 172,174
+test/smoke/execution_mcp_test.py
+  s_c8b3bfb7aec2a6::t_2be00aebe73720 124-125,296,332
+libexec/makevn/common/java_maven.sh
+  s_c8b3bfb7aec2a6::t_c31ade25bac6cc 301-303,365,406-441,445-446,448,479,482-486
+libexec/makevn/common/maven_resolution.sh
+  s_c8b3bfb7aec2a6::t_9e4fa2ec89d2ff 32,34-36
+libexec/makevn/common/test_run_evidence.py
+  s_76a46843ca57bb::t_2e052d7eff521e 28-29,43-44,52,61-64
+rust/dispatcher/src/cli_help.rs
+  s_76a46843ca57bb::t_dda48022634ba4 45
+rust/dispatcher/src/doctor_core.rs
+  s_76a46843ca57bb::t_710d8cb31bde96 525
+rust/dispatcher/src/doctor_profile.rs
+  s_76a46843ca57bb::t_819c02ed2f2913 1292,1299,1317
+rust/dispatcher/src/doctor_profile_test.rs
+  s_c8b3bfb7aec2a6::t_1c91aac6b69e9c 266,281
+rust/dispatcher/src/mcp_runtime.rs
+  s_c8b3bfb7aec2a6::t_99f4b4ca0ec6c8 161-162,465-471
+rust/dispatcher/src/mcp_runtime_test.rs
+  s_76a46843ca57bb::t_9b9ebe4c4d1cb1 75,78,85,100,104
+rust/dispatcher/src/mcp_server_test.rs
+  s_76a46843ca57bb::t_b0fb873953e929 10-25
+test/smoke/doctor_configure_mcp_test.py
+  s_76a46843ca57bb::t_2d2b84e426b128 242,257-258
+test/smoke/doctor_health_test.sh
+  s_76a46843ca57bb::t_26f291ce62c0d8 373-374
+test/smoke/formatting_recovery_test.sh
+  s_c8b3bfb7aec2a6::t_54d00992052e08 6-7,27-29,34,55,65,112
+test/smoke/multi_test_history_test.sh
+  s_c8b3bfb7aec2a6::t_cbe393843a9e23 31-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "4adc108cd7089b3e4f851e512320fb3073eb0b38",
+  "prompts": {},
+  "sessions": {
+    "s_76a46843ca57bb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2be5a-4fe6-73d2-81f5-ef22ed2760df",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_c8b3bfb7aec2a6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2be58-c8ba-7172-9950-eba3e5efd2cb",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
