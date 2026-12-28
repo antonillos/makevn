@@ -1,0 +1,16 @@
+rust/dispatcher/src/jdk_engine.rs
+  h_b22ae856ec9caf 36-39,1385-1412,1430-1436,1494
+rust/dispatcher/src/jdk_engine_resolution_test.rs
+  h_b22ae856ec9caf 104-235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "51b387080f287a052cde15564d3aad05baa9ebf9",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
