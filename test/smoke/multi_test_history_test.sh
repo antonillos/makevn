@@ -50,6 +50,8 @@ makevn_run_logged_in_context() {
   mkdir -p "${reports}"
   for name in ${maven_selector//,/ }; do
     if [[ "${omit:-}" == "${name}" ]]; then continue; fi
+    name="${name%%#*}"
+    [[ "${name}" != *'$*' ]] || continue
     printf '<testsuite><testcase classname="%s" name="works"/></testsuite>\n' "${name}" > "${reports}/TEST-${name}.xml"
   done
   printf '<failsafe-summary result="0">\n<completed>2</completed>\n<errors>0</errors>\n<failures>0</failures>\n<skipped>0</skipped>\n</failsafe-summary>\n' > "${reports}/failsafe-summary.xml"
@@ -60,4 +62,32 @@ grep -q -- '-Dtest=example.First,example.Last' "${tmp}/calls"
 grep -q -- '-Dit.test=example.OneIT,example.TwoIT' "${tmp}/calls"
 if omit=example.Last cmd_test "${tmp}" --name First,Last > "${tmp}/missing" 2>&1; then exit 1; fi
 grep -q 'Missing batch evidence: example.Last' "${tmp}/missing"
+# Same simple name in one module must not silently pick the first path.
+for package in first second; do
+  dir="${tmp}/a/src/test/java/example/${package}"
+  mkdir -p "${dir}"
+  printf 'package example.%s;\n' "${package}" > "${dir}/DuplicateIT.java"
+done
+if cmd_test "${tmp}" --name DuplicateIT > "${tmp}/ambiguity" 2>&1; then exit 1; fi
+for package in first second; do
+  grep -Fq "example.${package}.DuplicateIT (a/src/test/java/example/${package}/DuplicateIT.java)" "${tmp}/ambiguity"
+done
+grep -Fq 're-run with a package-qualified name' "${tmp}/ambiguity"
+if cmd_test "${tmp}" --name First,DuplicateIT > "${tmp}/group-ambiguity" 2>&1; then exit 1; fi
+grep -Fq 'ambiguous test selector DuplicateIT' "${tmp}/group-ambiguity"
+: > "${tmp}/calls"
+cmd_test "${tmp}" --name 'example.second.DuplicateIT#works' > "${tmp}/qualified"
+grep -Fq -- '-Dit.test=example.second.DuplicateIT#works,example.second.DuplicateIT$*#works' "${tmp}/calls"
+cmd_test "${tmp}" --name First > "${tmp}/unique"
+grep -Fq -- '-Dtest=example.First' "${tmp}/calls"
+cmd_test "${tmp}" --name 'example.First#works' > "${tmp}/qualified-unit"
+grep -Fq -- '-Dtest=example.First#works,example.First$*#works' "${tmp}/calls"
+cmd_test "${tmp}" --name 'example.First$Nested#works' > "${tmp}/qualified-nested"
+grep -Fq -- '-Dtest=example.First$Nested#works' "${tmp}/calls"
+mkdir -p "${tmp}/b/src/test/java/example/first"
+printf 'package example.first;\n' > "${tmp}/b/src/test/java/example/first/DuplicateIT.java"
+if cmd_test "${tmp}" --name example.first.DuplicateIT > "${tmp}/cross-module" 2>&1; then exit 1; fi
+grep -Fq 'b/src/test/java/example/first/DuplicateIT.java' "${tmp}/cross-module"
+if cmd_test "${tmp}" --name DuplicateIT > "${tmp}/all-ambiguities" 2>&1; then exit 1; fi
+[[ "$(grep -c 'DuplicateIT.java)' "${tmp}/all-ambiguities")" -eq 3 ]]
 printf 'Multi-test history regression passed\n'

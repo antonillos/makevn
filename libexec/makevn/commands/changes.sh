@@ -620,6 +620,9 @@ cmd_verify_changes() {
 
   shift
   makevn_load_profile "${repo_root}"
+  # Propagate isolated worktree ports into the IT JVM environment so Spring
+  # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
+  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
   makevn_changes_mode "$@"
   shift "${MAKEVN_VERIFY_CHANGES_MODE_ARGS}"
   [[ "${MAKEVN_CHANGES_DIAGRAM:-false}" != true ]] || makevn_die "--diagram is only supported by verify-changes-preview"

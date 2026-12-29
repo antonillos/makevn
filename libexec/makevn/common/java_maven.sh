@@ -403,16 +403,41 @@ makevn_named_test_filter() {
   printf '\n'
 }
 
+# Return 2 for ambiguity so callers can distinguish it from a missing file.
+makevn_find_test_file() {
+  local path candidate relative class_path matches="" count=0
+  class_path="${test_name//.//}"
+  while IFS= read -r path; do
+    if [[ "${test_name}" == *.* && "${path}" != */src/test/java/"${class_path}.java" ]]; then
+      continue
+    fi
+    count=$((count + 1))
+    relative="${path#${maven_base_path}/}"
+    candidate="${relative#*src/test/java/}"
+    candidate="${candidate%.java}"
+    candidate="${candidate////.}"
+    matches+="  ${candidate} (${relative})"$'\n'
+    test_file="${path}"
+  done < <(find "${maven_base_path}" -path '*/src/test/java/*' -name "${test_name##*.}.java" -type f | LC_ALL=C sort)
+  if (( count > 1 )); then
+    printf 'Error: ambiguous test selector %s; re-run with a package-qualified name:\n%s' "${test_name}" "${matches}" >&2
+    return 2
+  fi
+  (( count == 1 ))
+}
+
 # Resolve into the caller's module, package and engine fields.
 makevn_resolve_test_class() {
-  local test_file relative_test_file
+  local test_file="" relative_test_file rc
   test_mode=unit
-  test_file="$(find "${maven_base_path}" -path '*/src/test/java/*' -name "${test_name}.java" -type f | LC_ALL=C sort | head -n 1 || true)"
-  if [[ -z "${test_file}" ]]; then
+  if makevn_find_test_file; then
+    :
+  else
+    rc=$?
+    (( rc != 2 )) || return 2
     printf '%s\n' "$(makevn_warn "Error: test file not found: ${test_name}.java")" >&2
     return 1
   fi
-
   relative_test_file="${test_file#${maven_base_path}/}"
   if [[ "${relative_test_file}" == src/* ]]; then
     module_path=""
@@ -477,13 +502,21 @@ makevn_run_selected_test() {
   fi
 
   makevn_resolve_test_class || return 1
-  full_test_class="${package_name}.${selected_class}"
+  if [[ "${selected_class}" == *.* ]]; then
+    full_test_class="${selected_class}"
+  else
+    full_test_class="${package_name}.${selected_class}"
+  fi
   maven_selector="$(makevn_named_test_filter "${full_test_class}" "${method_suffix}")"
   if [[ -n "${batch_filter:-}" ]]; then
     maven_selector="${batch_filter}"
     full_test_class="${batch_filter}"
   fi
   if [[ "${test_mode}" == integration ]]; then
+    # Propagate isolated worktree ports into the IT JVM environment so Spring
+    # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
+    makevn_load_isolated_ports "${repo_root}" \
+      "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
     reports_dir=failsafe-reports
     test_param="-Dit.test=${maven_selector}"
   else
@@ -745,6 +778,9 @@ makevn_run_verify_it_goal() {
 
   makevn_load_profile "${repo_root}"
   local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
+  # Propagate isolated worktree ports into the IT JVM environment so Spring
+  # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
+  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
 
   workflow_invocation="$(makevn_detect_verify_it_workflow_invocation "${repo_root}" || true)"
   if [[ -n "${workflow_invocation}" ]]; then

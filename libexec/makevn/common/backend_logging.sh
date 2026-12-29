@@ -343,6 +343,10 @@ makevn_run_logged_in_context() {
     "${context}" \
     "${title}"
 
+  if [[ -n "${MAKEVN_ISOLATED_PORTS_LOADED:-}" ]]; then
+    printf 'isolated_ports: %s\n' "${MAKEVN_ISOLATED_PORTS_LOADED}" >> "${logfile}"
+  fi
+
   if ! [[ -t 1 ]]; then
     makevn_print_command_header "${title}" "" "${relative_log_path}"
     makevn_trace_command exec env JAVA_HOME="${java_home}" "$@"
@@ -404,7 +408,7 @@ makevn_run_logged_in_context() {
         "${command_exit_code}" \
         "$(( $(date +%s) - start_epoch ))"
       exit "${command_exit_code}"
-    } > "${logfile}" 2>&1
+    } >> "${logfile}" 2>&1
   ' bash "${command_cwd}" "${java_home}" "${title}" "${start_epoch}" "${logfile}" "${command_display}" "$@" &
   cmd_pid=$!
 

@@ -80,6 +80,7 @@ Examples:
   makevn build
   makevn clean
   makevn test --name UserRepositoryTest
+  makevn test --name 'com.example.UserRepositoryTest#lookup'
   makevn test --name UserRepositoryTest,OrderRepositoryTest
   makevn test --name UserRepositoryTest --name OrderRepositoryTest
   makevn test --fast --name UserRepositoryTest
