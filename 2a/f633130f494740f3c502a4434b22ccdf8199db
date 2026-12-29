@@ -1,0 +1,43 @@
+libexec/makevn/common/java_maven.sh
+  s_1e56fe7b9cbcd1::t_060426703f18e1 231-234,242-250,480-528,589,591,593-597,599,602-606,748-818,851-855
+rust/dispatcher/src/main.rs
+  s_31f3db701c0152::t_721420d7a7418b 62-63,66-88,90-95,1260,1372
+rust/dispatcher/src/mcp_supervisor.rs
+  s_31f3db701c0152::t_41852d0451c419 475
+rust/dispatcher/src/test_plan.rs
+  s_1e56fe7b9cbcd1::t_1394365c219867 1-158
+rust/dispatcher/src/test_plan_test.rs
+  s_1e56fe7b9cbcd1::t_9d87f1e6e8c4d7 1-141
+rust/dispatcher/src/verify_it_plan.rs
+  s_31f3db701c0152::t_e6e4035cb7a197 1-105
+rust/dispatcher/src/verify_it_plan_test.rs
+  s_31f3db701c0152::t_2496add4142bb3 1-157
+skills/makevn-test/SKILL.md
+  s_1e56fe7b9cbcd1::t_de2af99471e1ea 29-31
+test/smoke/run.sh
+  s_1e56fe7b9cbcd1::t_4f536185d0569e 2760-2787
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "2af633130f494740f3c502a4434b22ccdf8199db",
+  "prompts": {},
+  "sessions": {
+    "s_1e56fe7b9cbcd1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1e9-3421-7193-b639-bf61988a67a4",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_31f3db701c0152": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1e9-5125-76b0-9480-ae1bc58ceaea",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
