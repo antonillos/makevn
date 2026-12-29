@@ -1,0 +1,55 @@
+rust/dispatcher/src/mcp_server.rs
+  s_d2af481679e15f::t_0a59d004939014 153-157,164-167,242,253-276
+libexec/makevn/common/backend_logging.sh
+  s_a49a4f49c973b9::t_c98e1f6f04bc39 277-290,292,303
+libexec/makevn/common/java_maven.sh
+  s_a49a4f49c973b9::t_35e0e14e931824 480-492,505
+rust/dispatcher/src/main.rs
+  s_51a3c18953dd66::t_1717600c0dfb62 66,78-80,85,89-92
+rust/dispatcher/src/main_test.rs
+  s_51a3c18953dd66::t_f23b0229b1a908 30-130
+rust/dispatcher/src/mcp_execution.rs
+  s_51a3c18953dd66::t_4b07b73b355bff 115-122,124,126,130-133,483,486,494-507
+test/smoke/test_empty_args_test.sh
+  s_9e045fe9f6e439::t_072a9972d1724b 23-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "47135eebe2481f7f78a59a6514e1bf299118a0c2",
+  "prompts": {},
+  "sessions": {
+    "s_51a3c18953dd66": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c267-5066-7021-af4f-a36ef0ce033d",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_9e045fe9f6e439": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c267-6d01-7de3-813f-89fdfccf1363",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_a49a4f49c973b9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c267-8984-7b82-9f81-5f0b50aada68",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_d2af481679e15f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c20c-b74b-7290-8935-e3fac76c14ff",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
