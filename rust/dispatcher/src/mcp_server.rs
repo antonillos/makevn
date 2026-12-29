@@ -150,12 +150,21 @@ pub(crate) fn result_schema(tool: &str) -> Value {
             "mode": {"const": "tail"}
         }
     });
+    advertise_tool_result(data, tool);
+    schema
+}
+
+fn advertise_tool_result(data: &mut Value, tool: &str) {
     match tool {
         "composite_run" | "parallel_run" => data["workflow"] = workflow_schema(),
         "verify_changes_preview" => data["diagram"] = diagram_schema(),
         "docker_logs" => data["dockerLogs"] = docker_logs_schema(),
         _ => {}
     }
+    advertise_optional_result(data, tool);
+}
+
+fn advertise_optional_result(data: &mut Value, tool: &str) {
     if tool.starts_with("docker_") || tool.starts_with("karate_docker_") {
         data["dockerDiagnosis"] = json!({"type": "object", "required": ["code"]});
         data["composeWorktreePorts"] = json!({"type": "object"});
@@ -166,7 +175,6 @@ pub(crate) fn result_schema(tool: &str) -> Value {
     if tool == "format" {
         advertise_format_paths(data);
     }
-    schema
 }
 
 fn reports_test_failures(tool: &str) -> bool {
@@ -231,24 +239,7 @@ fn reported_format_paths(output: &str) -> Vec<&str> {
         .lines()
         .filter_map(|line| line.strip_prefix("[ERROR]"))
     {
-        let path = if line.ends_with("The following files had format violations:") {
-            spotless_indent = if line.trim_start().starts_with('>') {
-                "  "
-            } else {
-                "     "
-            };
-            None
-        } else if line.trim_start().starts_with("File '") {
-            quoted_format_path(line)
-        } else if line.starts_with(" ") && !line.starts_with("  ")
-            || line.trim_start().starts_with("Run 'mvn spotless:apply'")
-        {
-            spotless_indent = "";
-            None
-        } else {
-            line.strip_prefix(spotless_indent)
-                .filter(|path| !spotless_indent.is_empty() && spotless_path_line(path))
-        };
+        let path = format_path_line(line, &mut spotless_indent);
         if let Some(path) = path.filter(|path| !paths.contains(path)) {
             paths.push(path);
             if paths.len() == FORMAT_PATH_LIMIT {
@@ -257,6 +248,30 @@ fn reported_format_paths(output: &str) -> Vec<&str> {
         }
     }
     paths
+}
+
+fn format_path_line<'a>(line: &'a str, spotless_indent: &mut &str) -> Option<&'a str> {
+    if line.ends_with("The following files had format violations:") {
+        *spotless_indent = if line.trim_start().starts_with('>') {
+            "  "
+        } else {
+            "     "
+        };
+        None
+    } else if line.trim_start().starts_with("File '") {
+        quoted_format_path(line)
+    } else if ends_spotless_paths(line) {
+        *spotless_indent = "";
+        None
+    } else {
+        line.strip_prefix(*spotless_indent)
+            .filter(|path| !spotless_indent.is_empty() && spotless_path_line(path))
+    }
+}
+
+fn ends_spotless_paths(line: &str) -> bool {
+    line.starts_with(" ") && !line.starts_with("  ")
+        || line.trim_start().starts_with("Run 'mvn spotless:apply'")
 }
 
 fn quoted_format_path(line: &str) -> Option<&str> {

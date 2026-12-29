@@ -63,10 +63,9 @@ mod test_plan;
 mod verify_it_plan;
 mod worktree_ports;
 
-fn write_maven_plan(args: &[OsString]) -> Result<(), String> {
+fn write_maven_plan(args: &[OsString], output: &mut impl Write) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
 
-    let mut output = io::stdout().lock();
     for arg in args {
         output
             .write_all(arg.as_bytes())
@@ -76,18 +75,21 @@ fn write_maven_plan(args: &[OsString]) -> Result<(), String> {
     output.flush().map_err(|error| error.to_string())
 }
 
-fn maven_plan() -> Option<Result<(), String>> {
-    let plan = match env::args_os().nth(1)?.to_str()? {
+fn maven_plan(args: &[OsString], output: &mut impl Write) -> Option<Result<(), String>> {
+    let (command, args) = args.split_first()?;
+    let plan = match command.to_str()? {
         "--makevn-test-plan" => test_plan::plan as fn(&[OsString]) -> Result<Vec<OsString>, String>,
         "--makevn-verify-it-plan" => verify_it_plan::plan,
         _ => return None,
     };
-    let args = env::args_os().skip(2).collect::<Vec<_>>();
-    Some(plan(&args).and_then(|argv| write_maven_plan(&argv)))
+    Some(plan(args).and_then(|argv| write_maven_plan(&argv, output)))
 }
 
 fn main() {
-    if let Some(result) = maven_plan() {
+    if let Some(result) = maven_plan(
+        &env::args_os().skip(1).collect::<Vec<_>>(),
+        &mut io::stdout().lock(),
+    ) {
         match result {
             Ok(()) => return,
             Err(error) => exit_with_error(error),

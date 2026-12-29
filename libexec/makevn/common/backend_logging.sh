@@ -274,8 +274,22 @@ makevn_collect_test_failures() {
     "$1" "$2" "${MAKEVN_MCP_MAVEN_LOG}" "$3" "${MAKEVN_MCP_TEST_FAILURES_OUT}" 2>/dev/null || true
 }
 
+makevn_log_isolated_port_overrides() {
+  local logfile="$1" assignment name arg
+  shift
+  for assignment in ${MAKEVN_ISOLATED_PORTS_LOADED}; do
+    name="${assignment%%=*}"
+    for arg in "$@"; do
+      if [[ "${arg}" == "-D${name}="* ]]; then
+        printf 'port_override: %s\n' "${name}" >> "${logfile}"
+        break
+      fi
+    done
+  done
+}
+
 makevn_log_isolated_test_context() {
-  local logfile="$1" key="$2" arg assignment name local_value="${LOCAL_CONTAINERS:-}"
+  local logfile="$1" key="$2" arg local_value="${LOCAL_CONTAINERS:-}"
   shift 2
   case "${key}" in test|verify-it) ;; *) return 0 ;; esac
   [[ -n "${MAKEVN_ISOLATED_PORTS_LOADED:-}" ]] || return 0
@@ -286,15 +300,7 @@ makevn_log_isolated_test_context() {
     true|TRUE) printf 'local_containers: true\n' >> "${logfile}" ;;
     false|FALSE) printf 'local_containers: false\n' >> "${logfile}" ;;
   esac
-  for assignment in ${MAKEVN_ISOLATED_PORTS_LOADED}; do
-    name="${assignment%%=*}"
-    for arg in "$@"; do
-      if [[ "${arg}" == "-D${name}="* ]]; then
-        printf 'port_override: %s\n' "${name}" >> "${logfile}"
-        break
-      fi
-    done
-  done
+  makevn_log_isolated_port_overrides "${logfile}" "$@"
 }
 
 makevn_run_logged_in_context() {

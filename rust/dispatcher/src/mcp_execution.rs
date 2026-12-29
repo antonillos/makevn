@@ -112,13 +112,25 @@ impl ExecutionStore {
         if record.terminal() {
             return Ok(record);
         }
+        self.reconcile_active(path, &record)
+    }
+
+    fn reconcile_active(
+        &self,
+        path: &Path,
+        previous: &ExecutionRecord,
+    ) -> Result<ExecutionRecord, String> {
         let _admission = registry_admission(&self.root)?;
-        let active = lifetime_active(&self.root, &record)?;
+        let active = lifetime_active(&self.root, previous)?;
         // Completion is persisted before releasing lifetime ownership.
-        let mut record = read_record(path)?;
+        let record = read_record(path)?;
         if record.terminal() || active != Some(false) {
             return Ok(record);
         }
+        self.fail_abandoned(record)
+    }
+
+    fn fail_abandoned(&self, mut record: ExecutionRecord) -> Result<ExecutionRecord, String> {
         record.state = "failed".into();
         record.duration_ms = now_ms().saturating_sub(record.started_at_ms);
         record.current_phase = None;
@@ -468,23 +480,29 @@ fn acquire_lock(
 
 // Admission prevents a new owner replacing the lock metadata while it is inspected.
 fn conflict_owner(root: &Path, key: &str, file: File) -> Option<ExecutionRecord> {
-    let owner: Value = serde_json::from_reader(file.take(16 * 1024)).ok()?;
+    let owner = read_lock_owner(file, key)?;
     let id = owner["executionId"].as_str()?;
-    validate_id(id).ok()?;
-    if owner["key"] != key {
-        return None;
-    }
     let record = read_record(&root.join(format!("{id}.json"))).ok()?;
-    if record.terminal()
-        || record.execution_id != id
-        || owner["sessionId"] != record.session_id
-        || validate_id(&record.session_id).is_err()
-        || !record_covers_key(&record, key)
+    if !owner_matches_record(&owner, &record, id, key)
         || lifetime_active(root, &record).ok()? != Some(true)
     {
         return None;
     }
     Some(record)
+}
+
+fn read_lock_owner(file: File, key: &str) -> Option<Value> {
+    let owner: Value = serde_json::from_reader(file.take(16 * 1024)).ok()?;
+    validate_id(owner["executionId"].as_str()?).ok()?;
+    (owner["key"] == key).then_some(owner)
+}
+
+fn owner_matches_record(owner: &Value, record: &ExecutionRecord, id: &str, key: &str) -> bool {
+    !record.terminal()
+        && record.execution_id == id
+        && owner["sessionId"] == record.session_id
+        && validate_id(&record.session_id).is_ok()
+        && record_covers_key(record, key)
 }
 
 fn record_covers_key(record: &ExecutionRecord, key: &str) -> bool {

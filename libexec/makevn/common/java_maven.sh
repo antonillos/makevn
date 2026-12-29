@@ -477,6 +477,19 @@ makevn_resolve_test_class() {
   fi
 }
 
+makevn_check_fast_selected_test_classes() {
+  local target="$1"
+  [[ "${fast_mode}" == true ]] || return 0
+  if [[ "${test_mode}" == integration && ! -d "${maven_base_path}/${boot_module}/target/classes" ]]; then
+    printf '%s\n' "$(makevn_warn "Error: boot module not compiled (${boot_module}). Run 'makevn test --name ${test_name}' first.")" >&2
+    return 1
+  fi
+  if [[ ! -d "${module_base_path}/target/test-classes" ]]; then
+    printf '%s\n' "$(makevn_warn "Error: test classes not compiled for ${target}. Run 'makevn test --name ${test_name}' first.")" >&2
+    return 1
+  fi
+}
+
 makevn_plan_selected_test_legacy() {
   local test_param="-Dtest=${maven_selector}"
   local test_goal=test
@@ -489,16 +502,7 @@ makevn_plan_selected_test_legacy() {
   elif [[ "${fast_mode}" == true ]]; then
     test_goal=surefire:test
   fi
-  if [[ "${fast_mode}" == true ]]; then
-    if [[ "${test_mode}" == integration && ! -d "${maven_base_path}/${boot_module}/target/classes" ]]; then
-      printf '%s\n' "$(makevn_warn "Error: boot module not compiled (${boot_module}). Run 'makevn test --name ${test_name}' first.")" >&2
-      return 1
-    fi
-    if [[ ! -d "${module_base_path}/target/test-classes" ]]; then
-      printf '%s\n' "$(makevn_warn "Error: test classes not compiled for ${target}. Run 'makevn test --name ${test_name}' first.")" >&2
-      return 1
-    fi
-  fi
+  makevn_check_fast_selected_test_classes "${target}" || return $?
 
   cli_flags_value="$(makevn_append_word "${cli_flags_value}" -nsu)"
   prop_flags_value="$(makevn_append_word "${prop_flags_value}" "${test_param}")"
