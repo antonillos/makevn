@@ -228,6 +228,10 @@ makevn_maven_prop_flags_for_command() {
   local command_name="$2"
   local maven_prop_flags_value=""
   local command_prop_flags_value=""
+  local merged_prop_flags=""
+  local prop_flags=()
+  local safe_prop_flags=()
+  local token=""
 
   makevn_load_profile "${repo_root}"
   maven_prop_flags_value="${MAKEVN_PROFILE_MAVEN_PROP_FLAGS:-}"
@@ -235,7 +239,15 @@ makevn_maven_prop_flags_for_command() {
     command_prop_flags_value="$(makevn_command_profile_value "${command_name}" PROP_FLAGS || true)"
   fi
 
-  printf '%s\n' "$(makevn_merge_words "${maven_prop_flags_value}" "${command_prop_flags_value}")"
+  merged_prop_flags="$(makevn_merge_words "${maven_prop_flags_value}" "${command_prop_flags_value}")"
+  if [[ -n "${merged_prop_flags}" ]]; then
+    read -r -a prop_flags <<< "${merged_prop_flags}"
+    for token in "${prop_flags[@]}"; do
+      [[ "${token}" != *'${{'* ]] || continue
+      safe_prop_flags+=("${token}")
+    done
+  fi
+  printf '%s\n' "${safe_prop_flags[*]:-}"
 }
 
 makevn_maven_pre_goals_for_command() {
@@ -465,6 +477,55 @@ makevn_resolve_test_class() {
   fi
 }
 
+makevn_plan_selected_test_legacy() {
+  local test_param="-Dtest=${maven_selector}"
+  local test_goal=test
+  local target="${module_path:-root project}"
+  local -a cli_flags=() prop_flags=()
+
+  if [[ "${test_mode}" == integration ]]; then
+    test_param="-Dit.test=${maven_selector}"
+    test_goal=failsafe:integration-test
+  elif [[ "${fast_mode}" == true ]]; then
+    test_goal=surefire:test
+  fi
+  if [[ "${fast_mode}" == true ]]; then
+    if [[ "${test_mode}" == integration && ! -d "${maven_base_path}/${boot_module}/target/classes" ]]; then
+      printf '%s\n' "$(makevn_warn "Error: boot module not compiled (${boot_module}). Run 'makevn test --name ${test_name}' first.")" >&2
+      return 1
+    fi
+    if [[ ! -d "${module_base_path}/target/test-classes" ]]; then
+      printf '%s\n' "$(makevn_warn "Error: test classes not compiled for ${target}. Run 'makevn test --name ${test_name}' first.")" >&2
+      return 1
+    fi
+  fi
+
+  cli_flags_value="$(makevn_append_word "${cli_flags_value}" -nsu)"
+  prop_flags_value="$(makevn_append_word "${prop_flags_value}" "${test_param}")"
+  prop_flags_value="$(makevn_append_word "${prop_flags_value}" -Dfailsafe.failIfNoSpecifiedTests=false)"
+  prop_flags_value="$(makevn_append_word "${prop_flags_value}" -Dsurefire.failIfNoSpecifiedTests=false)"
+  prop_flags_value="$(makevn_append_word "${prop_flags_value}" -Dmaven.build.cache.enabled=false)"
+  if [[ "${test_mode}" == unit ]]; then
+    prop_flags_value="$(makevn_append_word "${prop_flags_value}" -Dsurefire.testFailureIgnore=false)"
+  fi
+
+  if [[ "${test_mode}" == integration && -n "${local_containers}" ]]; then
+    maven_args=(env "LOCAL_CONTAINERS=${local_containers}" "${maven_executable}")
+  else
+    maven_args=("${maven_executable}")
+  fi
+  read -r -a cli_flags <<< "${cli_flags_value}"
+  maven_args+=("${cli_flags[@]}" -f "${maven_base_path}/pom.xml")
+  if [[ -n "${module_path}" ]]; then
+    maven_args+=(-pl "${module_path}" -am)
+  fi
+  if [[ "${test_mode}" == integration && "${fast_mode}" != true ]]; then
+    maven_args+=(test-compile)
+  fi
+  read -r -a prop_flags <<< "${prop_flags_value}"
+  maven_args+=("${test_goal}" "${prop_flags[@]}" "$@")
+}
+
 makevn_run_selected_test() {
   local repo_root="$1"
   local selector="$2"
@@ -485,11 +546,8 @@ makevn_run_selected_test() {
   local prop_flags_value=""
   local log_name=""
   local title=""
-  local test_param=""
   local test_mode="unit"
   local rc=0 evidence_rc=0 started reports_dir=surefire-reports
-  local -a cli_flags=()
-  local -a prop_flags=()
   local -a maven_args=()
 
   shift 3
@@ -520,9 +578,6 @@ makevn_run_selected_test() {
     makevn_load_isolated_ports "${repo_root}" \
       "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
     reports_dir=failsafe-reports
-    test_param="-Dit.test=${maven_selector}"
-  else
-    test_param="-Dtest=${maven_selector}"
   fi
 
   if [[ "${use_mvnd:-false}" == true ]]; then
@@ -531,94 +586,24 @@ makevn_run_selected_test() {
     maven_executable="$(makevn_maven_executable "${repo_root}" "${maven_base_path}")" || return $?
   fi
   cli_flags_value="$(makevn_maven_cli_flags_for_command "${repo_root}" test)"
-  cli_flags_value="$(makevn_append_word "${cli_flags_value}" "-nsu")"
+  cli_flags_value="${cli_flags_value%%$'\n'*}"
   prop_flags_value="$(makevn_maven_prop_flags_for_command "${repo_root}" test)"
-  prop_flags_value="$(makevn_append_word "${prop_flags_value}" "${test_param}")"
-  prop_flags_value="$(makevn_append_word "${prop_flags_value}" "-Dfailsafe.failIfNoSpecifiedTests=false")"
-  prop_flags_value="$(makevn_append_word "${prop_flags_value}" "-Dsurefire.failIfNoSpecifiedTests=false")"
-  prop_flags_value="$(makevn_append_word "${prop_flags_value}" "-Dmaven.build.cache.enabled=false")"
-
-  if [[ "${test_mode}" == "integration" ]]; then
+  if [[ "${test_mode}" == integration ]]; then
     boot_module="$(makevn_detect_boot_module_name "${repo_root}")"
-    if [[ "${fast_mode}" == "true" ]]; then
-      if [[ ! -d "${maven_base_path}/${boot_module}/target/classes" ]]; then
-        printf '%s\n' "$(makevn_warn "Error: boot module not compiled (${boot_module}). Run 'makevn test --name ${test_name}' first.")" >&2
-        return 1
-      fi
-      if [[ ! -d "${module_base_path}/target/test-classes" ]]; then
-        printf '%s\n' "$(makevn_warn "Error: test classes not compiled for ${module_path:-root project}. Run 'makevn test --name ${test_name}' first.")" >&2
-        return 1
-      fi
-      title="test ${selector} --fast"
-      log_name="test-fast-$(makevn_test_log_token "${selector}")"
-      if [[ -n "${local_containers}" ]]; then
-        maven_args=(env "LOCAL_CONTAINERS=${local_containers}" "${maven_executable}")
-      else
-        maven_args=("${maven_executable}")
-      fi
-      if [[ -n "${cli_flags_value}" ]]; then
-        read -r -a cli_flags <<< "${cli_flags_value}"
-        maven_args+=("${cli_flags[@]}")
-      fi
-      maven_args+=(-f "${maven_base_path}/pom.xml")
-      if [[ -n "${module_path}" ]]; then
-        maven_args+=(-pl "${module_path}" -am)
-      fi
-      maven_args+=(failsafe:integration-test)
-    else
-      title="test ${selector}"
-      log_name="test-$(makevn_test_log_token "${selector}")"
-      if [[ -n "${local_containers}" ]]; then
-        maven_args=(env "LOCAL_CONTAINERS=${local_containers}" "${maven_executable}")
-      else
-        maven_args=("${maven_executable}")
-      fi
-      if [[ -n "${cli_flags_value}" ]]; then
-        read -r -a cli_flags <<< "${cli_flags_value}"
-        maven_args+=("${cli_flags[@]}")
-      fi
-      maven_args+=(-f "${maven_base_path}/pom.xml")
-      if [[ -n "${module_path}" ]]; then
-        maven_args+=(-pl "${module_path}" -am)
-      fi
-      maven_args+=(test-compile failsafe:integration-test)
-    fi
+  fi
+  if [[ "${MAKEVN_NATIVE_MAVEN_PLANS:-}" == 1 && -x "${MAKEVN_RUST_RUNTIME:-}" ]]; then
+    makevn_read_maven_plan --makevn-test-plan "${maven_base_path}" "${module_path}" \
+      "${boot_module}" "${test_name}" "${maven_selector}" "${test_mode}" "${fast_mode}" \
+      "${maven_executable}" "${local_containers}" "${cli_flags_value}" "${prop_flags_value}" "$@" || return $?
   else
-    if [[ "${fast_mode}" == "true" ]]; then
-      if [[ ! -d "${module_base_path}/target/test-classes" ]]; then
-        printf '%s\n' "$(makevn_warn "Error: test classes not compiled for ${module_path:-root project}. Run 'makevn test --name ${test_name}' first.")" >&2
-        return 1
-      fi
-      title="test ${selector} --fast"
-      log_name="test-fast-$(makevn_test_log_token "${selector}")"
-    else
-      title="test ${selector}"
-      log_name="test-$(makevn_test_log_token "${selector}")"
-    fi
-
-    maven_args=("${maven_executable}")
-    if [[ -n "${cli_flags_value}" ]]; then
-      read -r -a cli_flags <<< "${cli_flags_value}"
-      maven_args+=("${cli_flags[@]}")
-    fi
-    maven_args+=(-f "${maven_base_path}/pom.xml")
-    if [[ -n "${module_path}" ]]; then
-      maven_args+=(-pl "${module_path}" -am)
-    fi
-    if [[ "${fast_mode}" == "true" ]]; then
-      maven_args+=(surefire:test)
-    else
-      maven_args+=(test)
-    fi
-    prop_flags_value="$(makevn_append_word "${prop_flags_value}" "-Dsurefire.testFailureIgnore=false")"
+    makevn_plan_selected_test_legacy "$@" || return $?
   fi
 
-  if [[ -n "${prop_flags_value}" ]]; then
-    read -r -a prop_flags <<< "${prop_flags_value}"
-    maven_args+=("${prop_flags[@]}")
-  fi
-  if [[ $# -gt 0 ]]; then
-    maven_args+=("$@")
+  title="test ${selector}"
+  log_name="test-$(makevn_test_log_token "${selector}")"
+  if [[ "${fast_mode}" == true ]]; then
+    title+=" --fast"
+    log_name="test-fast-${log_name#test-}"
   fi
   if [[ "${use_mvnd:-false}" == true ]]; then
     makevn_append_mvnd_args "${repo_root}" "${maven_base_path}" "${maven_executable}" || return $?
@@ -760,6 +745,77 @@ makevn_build_verify_it_fallback_args() {
   return 0
 }
 
+# Uses the owning command's local maven_args array (Bash dynamic scope).
+makevn_read_maven_plan() {
+  local field=""
+  local plan_status=0
+  local status_index=0
+  maven_args=()
+  while IFS= read -r -d '' field; do
+    maven_args+=("${field}")
+  done < <(
+    "${MAKEVN_RUST_RUNTIME}" "$@" || plan_status=$?
+    printf 'status=%s\0' "${plan_status}"
+  )
+  if [[ -z "${maven_args[0]+set}" ]]; then
+    makevn_die "Maven argument planner returned no status"
+  fi
+  status_index=$((${#maven_args[@]} - 1))
+  field="${maven_args[status_index]}"
+  unset 'maven_args[status_index]'
+  case "${field}" in
+    status=0)
+      [[ ${status_index} -gt 0 ]] || makevn_die "Maven argument planner returned no arguments"
+      ;;
+    status=[1-9]|status=[1-9][0-9]|status=[1-9][0-9][0-9])
+      return "${field#status=}"
+      ;;
+    *)
+      makevn_die "Maven argument planner returned an invalid status"
+      ;;
+  esac
+}
+
+# Uses the owning command's local option state (Bash dynamic scope).
+makevn_plan_verify_it_args() {
+  if [[ -n "${workflow_invocation}" ]]; then
+    makevn_read_maven_plan --makevn-verify-it-plan "${maven_base_path}" "${maven_executable}" \
+      "${local_containers}" workflow "${workflow_invocation}" "$@"
+    return $?
+  fi
+
+  local coverage_prop_flags_value
+  maven_cli_flags_value="$(makevn_maven_cli_flags_for_command "${repo_root}" verify)"
+  maven_prop_flags_value="$(makevn_maven_prop_flags_for_command "${repo_root}" verify)"
+  coverage_prop_flags_value="$(makevn_coverage_prop_flags "${repo_root}")"
+  makevn_read_maven_plan --makevn-verify-it-plan "${maven_base_path}" "${maven_executable}" \
+    "${local_containers}" fallback "${maven_cli_flags_value}" "${maven_prop_flags_value}" \
+    "${coverage_prop_flags_value}" "$@"
+}
+
+# Uses the owning command's local option state (Bash dynamic scope).
+makevn_plan_verify_it_legacy_args() {
+  if [[ -z "${workflow_invocation}" ]]; then
+    maven_cli_flags_value="$(makevn_maven_cli_flags_for_command "${repo_root}" verify)"
+    maven_prop_flags_value="$(makevn_maven_prop_flags_for_command "${repo_root}" verify)"
+    makevn_prepare_verify_it_properties
+    makevn_build_verify_it_fallback_args "$@"
+    return $?
+  fi
+
+  read -r -a workflow_tokens <<< "${workflow_invocation}"
+  if [[ -n "${local_containers}" ]]; then
+    maven_args=(env "LOCAL_CONTAINERS=${local_containers}" "${maven_executable}" -f "${maven_base_path}/pom.xml")
+  else
+    maven_args=("${maven_executable}" -f "${maven_base_path}/pom.xml")
+  fi
+  makevn_append_verify_it_workflow_tokens
+  maven_args+=(-Dmaven.build.cache.enabled=false)
+  if [[ $# -gt 0 ]]; then
+    maven_args+=("$@")
+  fi
+}
+
 makevn_run_verify_it_goal() {
   local repo_root="$1"
   local log_name="$2"
@@ -786,41 +842,17 @@ makevn_run_verify_it_goal() {
   makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
 
   workflow_invocation="$(makevn_detect_verify_it_workflow_invocation "${repo_root}" || true)"
-  if [[ -n "${workflow_invocation}" ]]; then
-    maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
-    if [[ -z "${maven_base_path}" ]]; then
-      makevn_die "No Maven project detected in ${repo_root}"
-    fi
-
-    maven_executable="$(makevn_maven_executable "${repo_root}" "${maven_base_path}")" || return $?
-    read -r -a workflow_tokens <<< "${workflow_invocation}"
-
-    if [[ -n "${local_containers}" ]]; then
-      maven_args=(env "LOCAL_CONTAINERS=${local_containers}" "${maven_executable}" -f "${maven_base_path}/pom.xml")
-    else
-      maven_args=("${maven_executable}" -f "${maven_base_path}/pom.xml")
-    fi
-    makevn_append_verify_it_workflow_tokens
-    maven_args+=(-Dmaven.build.cache.enabled=false)
-    if [[ $# -gt 0 ]]; then
-      maven_args+=("$@")
-    fi
-
-    MAKEVN_COMPACT_OUTPUT=1 makevn_run_logged_in_context "${repo_root}" code "${maven_base_path}" "${log_name}" verify-it "${log_name}" "${maven_args[@]}"
-    return 0
-  fi
-
   maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
   if [[ -z "${maven_base_path}" ]]; then
     makevn_die "No Maven project detected in ${repo_root}"
   fi
-
   maven_executable="$(makevn_maven_executable "${repo_root}" "${maven_base_path}")" || return $?
-  maven_cli_flags_value="$(makevn_maven_cli_flags_for_command "${repo_root}" verify)"
-  maven_prop_flags_value="$(makevn_maven_prop_flags_for_command "${repo_root}" verify)"
 
-  makevn_prepare_verify_it_properties
-  makevn_build_verify_it_fallback_args "$@"
+  if [[ "${MAKEVN_NATIVE_MAVEN_PLANS:-}" == 1 && -x "${MAKEVN_RUST_RUNTIME:-}" ]]; then
+    makevn_plan_verify_it_args "$@" || return $?
+  else
+    makevn_plan_verify_it_legacy_args "$@" || return $?
+  fi
 
   MAKEVN_COMPACT_OUTPUT=1 makevn_run_logged_in_context "${repo_root}" code "${maven_base_path}" "${log_name}" verify-it "${log_name}" "${maven_args[@]}"
 }

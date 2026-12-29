@@ -2757,6 +2757,34 @@ EOF
   assert_contains "${repo}/.mvnw.log" " verify"
   assert_not_exists "${repo}/.docker-compose.log"
 
+  # Fresh profile generation must keep workflow expressions out of full verify.
+  mkdir -p "${repo}/.github/workflows"
+  cat > "${repo}/.github/workflows/verify.yml" <<'EOF'
+jobs:
+  verify:
+    steps:
+      - run: mvn -B verify -Damiga-javaformat.baseBranch=${{ github.base_ref }} -Dworkflow-safe=true
+EOF
+  ${CLI} --repo "${repo}" profile refresh >/dev/null
+  : > "${repo}/.mvnw.log"
+  PATH="${repo}/fake-bin:${PATH}" ${CLI} --repo "${repo}" verify >/dev/null
+  assert_contains "${repo}/.mvnw.log" ' verify'
+  assert_not_contains "${repo}/.mvnw.log" '-Damiga-javaformat.baseBranch='
+
+  # Existing installations may still have the fragments in a saved profile.
+  cat >> "${repo}/.makevn/profile.env" <<'EOF'
+MAKEVN_PROFILE_MAVEN_PROP_FLAGS='-Dglobal-safe=true -Dglobal-expression=${{'
+MAKEVN_PROFILE_VERIFY_PROP_FLAGS='-Dverify-safe=true -Damiga-javaformat.baseBranch=${{'
+EOF
+  : > "${repo}/.mvnw.log"
+  PATH="${repo}/fake-bin:${PATH}" ${CLI} --repo "${repo}" verify -- -Damiga-javaformat.baseBranch=release/1.x >/dev/null
+  assert_contains "${repo}/.mvnw.log" '-Dglobal-safe=true'
+  assert_contains "${repo}/.mvnw.log" '-Dverify-safe=true'
+  assert_contains "${repo}/.mvnw.log" '-Damiga-javaformat.baseBranch=release/1.x'
+  assert_not_contains "${repo}/.mvnw.log" '-Dglobal-expression='
+  assert_not_contains "${repo}/.mvnw.log" '${{'
+  assert_not_exists "${repo}/.docker-compose.log"
+
   ${CLI} --repo "${repo}" uninstall >/dev/null
 }
 

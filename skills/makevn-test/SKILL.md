@@ -26,6 +26,9 @@ without Compose the tests own container startup, so no `docker_up` is needed.
 | Worktree Compose ports | IT `test`, `verify`, `verify-it` | `test`, `verify`, `verify_it` | Check `isolated_ports:` in the managed log |
 | Changed code | preview then `makevn verify-changes` | `verify_changes_preview`, `verify_changes` | Reviewed scope and fresh Surefire/Failsafe evidence |
 
+Without `--name` (`name` in MCP), `makevn test` runs Maven's `test` phase.
+Use `makevn verify-it` or `makevn verify` for the complete integration suite.
+
 Submit all requested selectors in a single comma-separated name. Adjacent
 classes in the same module and test engine share one Maven invocation.
 Methods and nested selectors run separately. Check fresh evidence per class.
