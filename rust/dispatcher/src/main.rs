@@ -59,9 +59,42 @@ mod state_commands;
 #[cfg(test)]
 #[path = "state_commands_test.rs"]
 mod state_commands_test;
+mod test_plan;
+mod verify_it_plan;
 mod worktree_ports;
 
+fn write_maven_plan(args: &[OsString], output: &mut impl Write) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    for arg in args {
+        output
+            .write_all(arg.as_bytes())
+            .and_then(|()| output.write_all(&[0]))
+            .map_err(|error| error.to_string())?;
+    }
+    output.flush().map_err(|error| error.to_string())
+}
+
+fn maven_plan(args: &[OsString], output: &mut impl Write) -> Option<Result<(), String>> {
+    let (command, args) = args.split_first()?;
+    let plan = match command.to_str()? {
+        "--makevn-test-plan" => test_plan::plan as fn(&[OsString]) -> Result<Vec<OsString>, String>,
+        "--makevn-verify-it-plan" => verify_it_plan::plan,
+        _ => return None,
+    };
+    Some(plan(args).and_then(|argv| write_maven_plan(&argv, output)))
+}
+
 fn main() {
+    if let Some(result) = maven_plan(
+        &env::args_os().skip(1).collect::<Vec<_>>(),
+        &mut io::stdout().lock(),
+    ) {
+        match result {
+            Ok(()) => return,
+            Err(error) => exit_with_error(error),
+        }
+    }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--makevn-worktree-ports")) {
         let args = env::args_os().skip(2).collect::<Vec<_>>();
         match worktree_ports::run(&args) {
@@ -1226,6 +1259,7 @@ fn dispatch_backend_invocations(
             command.arg(backend_path).args(&invocation.args);
             command.env("MAKEVN_BIN_PATH", current_exe);
             command.env("MAKEVN_RUST_RUNTIME", current_exe);
+            command.env("MAKEVN_NATIVE_MAVEN_PLANS", "1");
             command.env("MAKEVN_INSTALL_ROOT", install_root);
             command.env("MAKEVN_FRONTEND", "rust");
             command.env("MAKEVN_FRONTEND_VERSION", makevn_version());
@@ -1337,6 +1371,7 @@ fn dispatch_backend_invocations(
         command.args(&backend_invocation.args);
         command.env("MAKEVN_BIN_PATH", current_exe);
         command.env("MAKEVN_RUST_RUNTIME", current_exe);
+        command.env("MAKEVN_NATIVE_MAVEN_PLANS", "1");
         command.env("MAKEVN_INSTALL_ROOT", install_root);
         command.env("MAKEVN_FRONTEND", "rust");
         command.env("MAKEVN_FRONTEND_VERSION", makevn_version());

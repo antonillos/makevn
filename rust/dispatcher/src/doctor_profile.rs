@@ -601,7 +601,17 @@ impl WorkflowDetections {
         if line.contains(" -nsu") || line.contains(" --no-snapshot-updates") {
             push_unique(&mut self.maven_cli_flags, "-nsu");
         }
-        let tokens: Vec<&str> = invocation.split_whitespace().collect();
+        // Keep CI expressions out of local profiles and prevent their words
+        // from being counted as Maven goals.
+        static CI_EXPRESSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\$\{\{(?:'[^']*'|[^'])*?\}\}")
+                .expect("valid GitHub Actions expression pattern")
+        });
+        let invocation = CI_EXPRESSION.replace_all(&invocation, regex::NoExpand("${{"));
+        let tokens: Vec<&str> = invocation
+            .split_whitespace()
+            .map(|token| if token.contains("${{") { "-" } else { token })
+            .collect();
         let evidence = parse_invocation(&tokens);
         let commands = ["compile", "build", "test", "verify"];
         let mut profiles = [

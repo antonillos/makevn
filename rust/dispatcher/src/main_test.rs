@@ -28,6 +28,107 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
+fn maven_plan_dispatches_and_serializes_arguments() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let cases = [
+        vec![
+            "--makevn-test-plan",
+            "/repo",
+            "",
+            "",
+            "Example",
+            "Example",
+            "unit",
+            "false",
+            "mvn",
+            "",
+            "",
+            "",
+        ],
+        vec![
+            "--makevn-verify-it-plan",
+            "/repo",
+            "mvn",
+            "",
+            "workflow",
+            "mvn install",
+        ],
+    ];
+    for case in cases {
+        let args: Vec<OsString> = case.into_iter().map(Into::into).collect();
+        let mut output = Vec::new();
+        super::maven_plan(&args, &mut output).unwrap().unwrap();
+        let expected = if args[0] == "--makevn-test-plan" {
+            super::test_plan::plan(&args[1..]).unwrap()
+        } else {
+            super::verify_it_plan::plan(&args[1..]).unwrap()
+        };
+        let expected: Vec<u8> = expected
+            .into_iter()
+            .flat_map(|arg| {
+                let mut bytes = arg.into_vec();
+                bytes.push(0);
+                bytes
+            })
+            .collect();
+        assert_eq!(output, expected);
+    }
+    let mut output = Vec::new();
+    assert!(super::maven_plan(&[], &mut output).is_none());
+    assert!(super::maven_plan(&["other".into()], &mut output).is_none());
+    assert!(super::maven_plan(&[OsString::from_vec(vec![0xff])], &mut output).is_none());
+    assert!(
+        super::maven_plan(&["--makevn-test-plan".into()], &mut output)
+            .unwrap()
+            .is_err()
+    );
+    assert!(output.is_empty());
+
+    super::write_maven_plan(&[OsString::from_vec(vec![0xff]), "".into()], &mut output).unwrap();
+    assert_eq!(output, [0xff, 0, 0]);
+}
+
+struct FailingPlanWriter {
+    fail_flush: bool,
+}
+
+impl Write for FailingPlanWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.fail_flush {
+            Ok(bytes.len())
+        } else {
+            Err(std::io::Error::other("write failed"))
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("flush failed"))
+    }
+}
+
+#[test]
+fn maven_plan_propagates_writer_failures() {
+    let args: Vec<OsString> = [
+        "--makevn-verify-it-plan",
+        "/repo",
+        "mvn",
+        "",
+        "workflow",
+        "mvn install",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    for (fail_flush, message) in [(false, "write failed"), (true, "flush failed")] {
+        let error = super::maven_plan(&args, &mut FailingPlanWriter { fail_flush })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error, message);
+    }
+}
+
+#[test]
 fn repository_candidate_rejects_missing_paths_and_files() {
     let directory = env::temp_dir().join(format!("makevn-repo-candidate-{}", process::id()));
     fs::create_dir_all(&directory).unwrap();

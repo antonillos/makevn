@@ -472,6 +472,7 @@ pub fn command_output(
 ) -> Result<Output, String> {
     if let Ok(exe) = std::env::current_exe() {
         command.env("MAKEVN_RUST_RUNTIME", exe);
+        command.env("MAKEVN_NATIVE_MAVEN_PLANS", "1");
     }
     let Some(worker) = WORKER.get() else {
         return command.output().map_err(|error| error.to_string());

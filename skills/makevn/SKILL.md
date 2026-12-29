@@ -70,6 +70,12 @@ retry through MCP, or report the blocker.
 | Configure succeeds with pending questions | Use its fresh diagnosis/token and resolve only remaining questions. |
 | Configure succeeds with ready setup | Continue from its diagnosis without another routine doctor call. |
 
+When the user explicitly authorizes reusing preferences in another worktree of
+the same repository, obtain that worktree's fresh diagnosis and token. Revalidate
+each question and its choices before submitting applicable answers; never copy
+configuration, secrets, ports or paths between worktrees. See the
+[setup reference](references/workflows.md#setup-decisions-and-recovery).
+
 Reuse the latest successful diagnosis for the same worktree while its setup and
 prerequisites still apply. Read the result and logs of `format`, `checkstyle`,
 and `test` for their outcomes. Run doctor again when relevant setup or

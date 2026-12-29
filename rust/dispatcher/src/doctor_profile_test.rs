@@ -320,6 +320,26 @@ fn inferred_prop_flags_are_dropped_from_the_profile() {
 }
 
 #[test]
+fn workflow_profiles_omit_ci_only_property_values() {
+    let mut detections = WorkflowDetections::new();
+    detections.scan(
+        ".github/workflows/verify.yml",
+        concat!(
+            "  run: mvn -B ",
+            "-Damiga-javaformat.baseBranch=${{ github.base_ref }} ",
+            r#"-Djacoco.skip="${{ inputs.skip || 'no }} value' }}" "#,
+            "-Dcheckstyle.skip=true -pl ${{ inputs.modules }} verify",
+        ),
+    );
+    assert_eq!(
+        detections.verify.summary(),
+        ".github/workflows/verify.yml | cli: -B | props: -Dcheckstyle.skip=true",
+    );
+    assert_eq!(detections.verify.score, 50);
+    assert_eq!(detections.coverage.summary, "none");
+}
+
+#[test]
 fn jacoco_analysis_discovers_reports_in_module_target_directories() {
     let repo = std::env::temp_dir().join(format!("makevn-jacoco-reports-{}", std::process::id()));
     let reports = repo.join("module/target/site/jacoco");

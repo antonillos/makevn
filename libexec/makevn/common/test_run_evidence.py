@@ -23,21 +23,49 @@ def report_groups(root, directory):
             yield from ((Path(path), name) for name in DIRECTORIES)
 
 
+def header_discrepancies(suite):
+    discrepancies = []
+    for element in suite.iter():
+        if element.tag not in ("testsuite", "testsuites"):
+            continue
+        cases = list(element.iter("testcase"))
+        counts = {
+            "tests": len(cases),
+            "failures": sum(case.find("failure") is not None for case in cases),
+            "errors": sum(case.find("error") is not None for case in cases),
+            "skipped": sum(case.find("skipped") is not None for case in cases),
+        }
+        for key, actual in counts.items():
+            declared = element.get(key)
+            if declared is None:
+                continue
+            if not declared.isascii() or not declared.isdecimal():
+                discrepancies.append(f"{key}=<invalid>, cases={actual}")
+            elif (declared.lstrip("0") or "0") != str(actual):
+                shown = declared if len(declared) <= 32 else "<large decimal>"
+                discrepancies.append(f"{key}={shown}, cases={actual}")
+    return discrepancies
+
+
 def summarize(root, directory, started, selector):
     test_class, _, method = selector.partition("#")
     selections = set(test_class.split(","))
     matched = set()
     executed_classes = set()
+    skipped_classes = set()
     reports = executed = failed = skipped = 0
     complete = True
     for module, plugin_directory in report_groups(root, directory):
         try:
             for report in fresh_reports(module, plugin_directory, started):
                 suite = ET.parse(report).getroot()
-                if suite.tag != "testsuite":
+                if suite.tag not in ("testsuite", "testsuites"):
                     complete = False
                     continue
                 reports += 1
+                discrepancies = header_discrepancies(suite)
+                if discrepancies:
+                    print(f"XML summary discrepancy in {report}: " + "; ".join(discrepancies), file=sys.stderr)
                 for case in suite.iter("testcase"):
                     class_name = case.get("classname", "")
                     owner = class_name.split("$", 1)[0]
@@ -47,10 +75,13 @@ def summarize(root, directory, started, selector):
                         continue
                     if case.find("skipped") is not None:
                         skipped += 1
+                        if class_name:
+                            skipped_classes.add(class_name)
                     else:
                         executed += 1
                         matched.update((class_name, owner))
-                        executed_classes.add(class_name)
+                        if class_name:
+                            executed_classes.add(class_name)
                         failed += case.find("failure") is not None or case.find("error") is not None
         except (OSError, ET.ParseError):
             complete = False
@@ -58,6 +89,11 @@ def summarize(root, directory, started, selector):
         print(f"Test evidence: {executed} executed, {failed} failed, {skipped} skipped (fresh Maven XML)")
     else:
         print("Test evidence: unavailable (no complete set of fresh conventional Maven XML reports)")
+    if test_class:
+        if executed_classes:
+            print("Executed classes: " + ", ".join(sorted(executed_classes)))
+        if skipped_classes:
+            print("Skipped classes: " + ", ".join(sorted(skipped_classes)))
     if len(selections) > 1 and (not complete or selections - matched):
         missing = ", ".join(sorted(selections - matched)) or "incomplete reports"
         print(f"Missing batch evidence: {missing}", file=sys.stderr)
