@@ -1,0 +1,40 @@
+docs/cli-contract.md
+  h_b22ae856ec9caf 351,354-361
+docs/testcontainers.md
+  h_b22ae856ec9caf 31-39
+libexec/makevn/cli.sh
+  h_b22ae856ec9caf 83
+libexec/makevn/commands/changes.sh
+  h_b22ae856ec9caf 623-625
+libexec/makevn/commands/maven.sh
+  h_b22ae856ec9caf 136,143,177,181-190,209,415-417
+libexec/makevn/common/backend_logging.sh
+  h_b22ae856ec9caf 346-349,411
+libexec/makevn/common/core.sh
+  h_b22ae856ec9caf 94,99-102
+libexec/makevn/common/java_maven.sh
+  h_b22ae856ec9caf 406-428,431,433-437,505-509,516-519,781-783
+rust/dispatcher/src/cli_help.rs
+  h_b22ae856ec9caf 29
+rust/dispatcher/src/mcp_server.rs
+  h_b22ae856ec9caf 933
+skills/makevn-test/SKILL.md
+  h_b22ae856ec9caf 26,49-55
+test/smoke/multi_test_history_test.sh
+  h_b22ae856ec9caf 53-54,65-92
+test/smoke/run.sh
+  h_b22ae856ec9caf 5196
+test/smoke/test_port_injection_test.sh
+  h_b22ae856ec9caf 1-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "123a70ac571eaf15af16d1ce7985f2b5603c8c15",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
