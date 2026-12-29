@@ -91,11 +91,15 @@ makevn_load_isolated_ports() {
   local repo="$1" compose="$2" mode="${3:-load}" values="" assignment=""
   shift 2
   [[ $# == 0 ]] || shift
+  MAKEVN_ISOLATED_PORTS_LOADED=""
   [[ "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" == worktree && -f "${compose}" ]] || return 0
   [[ -x "${MAKEVN_RUST_RUNTIME:-}" ]] || return 0
   values="$("${MAKEVN_RUST_RUNTIME}" --makevn-worktree-ports "${mode}" "${repo}" "${compose}" "$@")" || return $?
   while IFS= read -r assignment; do
-    [[ -z "${assignment}" ]] || export "${assignment}"
+    if [[ -n "${assignment}" ]]; then
+      export "${assignment}"
+      MAKEVN_ISOLATED_PORTS_LOADED+="${MAKEVN_ISOLATED_PORTS_LOADED:+ }${assignment}"
+    fi
   done <<< "${values}"
 }
 

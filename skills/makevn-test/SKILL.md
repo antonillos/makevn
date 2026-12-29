@@ -23,6 +23,7 @@ without Compose the tests own container startup, so no `docker_up` is needed.
 | Complete UT suite | `makevn verify-ut` | `verify_ut` | UT results for requested scope |
 | Complete IT suite | `makevn verify-it` | `verify_it` | IT results after required readiness |
 | Whole project | `makevn verify` | `verify` | Full requested verification results |
+| Worktree Compose ports | IT `test`, `verify`, `verify-it` | `test`, `verify`, `verify_it` | Check `isolated_ports:` in the managed log |
 | Changed code | preview then `makevn verify-changes` | `verify_changes_preview`, `verify_changes` | Reviewed scope and fresh Surefire/Failsafe evidence |
 
 Submit all requested selectors in a single comma-separated name. Adjacent
@@ -45,9 +46,13 @@ for each Maven invocation, with skipped cases counted separately. If evidence is
 unavailable, report that limitation and consult `execution_logs` for diagnosis.
 An exit code of zero alone does not establish that tests ran. For a particular
 JUnit nested class use `ExampleTest$Nested#method` (single-quote it on the CLI).
-An unqualified method can match multiple classes. If MakeVN reports ambiguity,
-inspect the reported selectors and use the exact nested selector. When the Maven
-build-cache warning is present, use fresh evidence to assess test execution.
+An unqualified method can match multiple nested classes. Use an exact nested
+selector when needed. If a simple class name is ambiguous, MakeVN lists every
+candidate and stops, including in a multi-selector run. Re-run with a
+package-qualified selector such as `com.example.ExampleTest#method` or
+`com.example.ExampleTest$Nested#method` (single-quote selectors containing `$`).
+The same fully qualified class in multiple modules remains ambiguous. When the
+Maven build-cache warning is present, use fresh evidence to assess execution.
 
 Preview and execution must use the same repository and mode. Focused is the
 default; `--exhaustive` / `focused: false` selects complete owner/dependency suites.

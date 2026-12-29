@@ -133,14 +133,14 @@ makevn_parse_test_options() {
 # Uses the owning command's local option/argument state (Bash dynamic scope).
 makevn_collect_test_names() {
   local identifier='[[:alpha:]_][[:alnum:]_]*'
-  local method_selector="^${identifier}(\\\$${identifier})*#[[:alpha:]_\$][[:alnum:]_\$]*$"
+  local method_selector="^(${identifier}\.)*${identifier}(\\\$${identifier})*#[[:alpha:]_\$][[:alnum:]_\$]*$"
   for name_arg in "${name_args[@]-}"; do
     IFS=',' read -r -a split_names <<< "${name_arg}"
     for test_name in "${split_names[@]-}"; do
       test_name="$(makevn_trim "${test_name}")"
       [[ -n "${test_name}" ]] || continue
       if [[ "${test_name}" == *'#'* && ! "${test_name}" =~ ${method_selector} ]]; then
-        makevn_die 'Invalid test selector. Use Class, Class#method, or Class$Nested#method.'
+        makevn_die 'Invalid test selector. Use Class, package.Class#method, or package.Class$Nested#method.'
       fi
       test_names+=("${test_name}")
     done
@@ -174,13 +174,20 @@ makevn_run_all_tests() {
 # Uses the owning command's local option/argument state (Bash dynamic scope).
 makevn_group_test_classes() {
   local maven_base_path module_path module_base_path package_name test_mode test_name
-  local key previous="" last=-1
+  local key previous="" last=-1 rc
   maven_base_path="$(makevn_detect_maven_base_path "$1" || true)"
   for test_name in "${test_names[@]}"; do
     key=""
-    if [[ -n "${maven_base_path}" && "${test_name}" =~ ^[[:alpha:]_][[:alnum:]_]*$ ]] &&
-       makevn_resolve_test_class 2>/dev/null; then
-      key="${module_path}:${test_mode}"
+    if [[ -n "${maven_base_path}" && "${test_name}" =~ ^[[:alpha:]_][[:alnum:]_]*$ ]]; then
+      # Missing selectors remain individual phases; ambiguity stops the sequence.
+      if makevn_resolve_test_class 2>/dev/null; then
+        key="${module_path}:${test_mode}"
+      else
+        rc=$?
+        if (( rc == 2 )); then
+          makevn_resolve_test_class || return $?
+        fi
+      fi
     fi
     if [[ -n "${key}" && "${key}" == "${previous}" ]]; then
       groups[last]+=",${test_name}"
@@ -199,7 +206,7 @@ makevn_run_test_sequence() {
   local passed=0 failed=0
   local -a groups=() filters=()
   local batch_filter=""
-  makevn_group_test_classes "${repo_root}"
+  makevn_group_test_classes "${repo_root}" || return $?
   total=${#groups[@]}
   printf '%s\n' "$(makevn_accent "Running ${#test_names[@]} tests in ${total} Maven groups.")"
   for test_name in "${groups[@]}"; do
@@ -405,6 +412,9 @@ cmd_verify() {
   fi
   makevn_load_profile "${repo_root}"
   local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
+  # Propagate isolated worktree ports into the IT JVM environment so Spring
+  # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
+  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
   if [[ -n "${local_containers}" ]]; then
     LOCAL_CONTAINERS="${local_containers}" makevn_run_maven_goal "${repo_root}" verify verify verify -Dmaven.build.cache.enabled=false "$@"
   else

@@ -28,6 +28,15 @@ another engine runtime. If a repository separately requires Compose services,
 perform the normal `docker_ps_required` readiness gate and authorized startup
 before tests. `LOCAL_CONTAINERS=TRUE` neither starts nor validates an engine.
 
+## Worktree-scoped Compose ports
+
+When MakeVN manages a worktree-scoped Compose stack, integration selectors in
+`test`, `verify`, and `verify-it` flows inject assigned `${SERVICE}_HOST_PORT`
+variables into the test JVM environment. TestcontainersSupport-style configs
+reading these variables can therefore reach the managed stack instead of fixed
+defaults such as `MONGODB_HOST_PORT=31010`. Check the `isolated_ports:` line in
+the managed run log to audit the assignments actually loaded.
+
 ## Docker endpoint selection
 
 Explicit `DOCKER_HOST` takes precedence for the Java process. MakeVN preserves
