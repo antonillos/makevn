@@ -427,7 +427,16 @@ files and modules. Use the MakeVN CLI for scoped recovery with
 {"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "apply": true}}
 ```
 
-Formatting runs at project scope; there is no `file` parameter.
+For a formatting preview, call `format` with `apply` omitted or false and
+`module` set to the affected Maven reactor selector when known. The check runs
+the configured formatter's validation goal without asking it to rewrite
+source files. On failure, `untrustedData.reportedFormatPaths` may contain up
+to ten distinct paths from recognized formatter messages in the diagnostic
+excerpt. In workflows the field is on the affected step. Paths retain the
+formatter's spelling and can be relative to a module. Consult `logPaths` for
+the full diagnostic and confirm the owning modules before applying.
+The MCP apply scope is the selected reactor modules or the whole project when
+`module` is omitted.
 Inspect the diff, then rerun the same test without `fast: true`.
 Do not add skip flags, change configuration, or manually imitate formatting
 to bypass validation. Recovery hints remain diagnostic data in `untrustedData.output`;

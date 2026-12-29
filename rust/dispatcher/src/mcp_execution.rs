@@ -86,6 +86,7 @@ impl ExecutionStore {
         let mut locks = acquire_locks(&self.root, &record, params)?;
         private_directory(&self.root.join(&record.execution_id))?;
         locks.push(acquire_lock(
+            &self.root,
             &self.root.join(&record.execution_id).join("lifetime.lock"),
             "lifetime",
             &record,
@@ -115,7 +116,7 @@ impl ExecutionStore {
         let active = lifetime_active(&self.root, &record)?;
         // Completion is persisted before releasing lifetime ownership.
         let mut record = read_record(path)?;
-        if record.terminal() || active {
+        if record.terminal() || active != Some(false) {
             return Ok(record);
         }
         record.state = "failed".into();
@@ -146,7 +147,7 @@ impl ExecutionStore {
     }
 }
 
-fn lifetime_active(root: &Path, record: &ExecutionRecord) -> Result<bool, String> {
+fn lifetime_active(root: &Path, record: &ExecutionRecord) -> Result<Option<bool>, String> {
     let path = root.join(&record.execution_id).join("lifetime.lock");
     let file = match OpenOptions::new()
         .read(true)
@@ -156,15 +157,15 @@ fn lifetime_active(root: &Path, record: &ExecutionRecord) -> Result<bool, String
     {
         Ok(file) => file,
         // Older registries lack ownership evidence; do not infer liveness from PIDs.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let error = std::io::Error::last_os_error();
     if error.kind() == std::io::ErrorKind::WouldBlock {
-        Ok(true)
+        Ok(Some(true))
     } else {
         Err(error.to_string())
     }
@@ -404,6 +405,7 @@ fn acquire_locks(
     let mut locks = Vec::new();
     for key in conflict_keys(record, params) {
         locks.push(acquire_lock(
+            root,
             &root.join("locks").join(lock_name(&key)),
             &key,
             record,
@@ -425,16 +427,19 @@ fn acquire_worktree_lock(repo: &str, key: &str) -> Result<File, String> {
     if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let error = std::io::Error::last_os_error();
         if error.kind() == std::io::ErrorKind::WouldBlock {
-            return Err(format!(
-                "Execution conflict for {key}; another MakeVN execution holds this worktree. Retry after it finishes."
-            ));
+            return Err(conflict_message(key, None));
         }
         return Err(format!("Cannot lock {key}: {error}"));
     }
     Ok(directory)
 }
 
-fn acquire_lock(path: &Path, key: &str, record: &ExecutionRecord) -> Result<File, String> {
+fn acquire_lock(
+    root: &Path,
+    path: &Path,
+    key: &str,
+    record: &ExecutionRecord,
+) -> Result<File, String> {
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -449,10 +454,8 @@ fn acquire_lock(path: &Path, key: &str, record: &ExecutionRecord) -> Result<File
         if error.kind() != std::io::ErrorKind::WouldBlock {
             return Err(error.to_string());
         }
-        let mut owner = String::new();
-        file.read_to_string(&mut owner)
-            .map_err(|error| error.to_string())?;
-        return Err(format!("Execution conflict for {key}; active execution owner: {owner}. Inspect its executionId before retrying."));
+        let owner = conflict_owner(root, key, file);
+        return Err(conflict_message(key, owner.as_ref()));
     }
     let owner =
         json!({"executionId": record.execution_id, "sessionId": record.session_id, "key": key});
@@ -461,6 +464,49 @@ fn acquire_lock(path: &Path, key: &str, record: &ExecutionRecord) -> Result<File
         .and_then(|_| file.write_all(owner.to_string().as_bytes()))
         .map_err(|error| error.to_string())?;
     Ok(file)
+}
+
+// Admission prevents a new owner replacing the lock metadata while it is inspected.
+fn conflict_owner(root: &Path, key: &str, file: File) -> Option<ExecutionRecord> {
+    let owner: Value = serde_json::from_reader(file.take(16 * 1024)).ok()?;
+    let id = owner["executionId"].as_str()?;
+    validate_id(id).ok()?;
+    if owner["key"] != key {
+        return None;
+    }
+    let record = read_record(&root.join(format!("{id}.json"))).ok()?;
+    if record.terminal()
+        || record.execution_id != id
+        || owner["sessionId"] != record.session_id
+        || validate_id(&record.session_id).is_err()
+        || !record_covers_key(&record, key)
+        || lifetime_active(root, &record).ok()? != Some(true)
+    {
+        return None;
+    }
+    Some(record)
+}
+
+fn record_covers_key(record: &ExecutionRecord, key: &str) -> bool {
+    if let Some(repo) = key.strip_prefix("worktree:") {
+        record.repositories.iter().any(|path| path == repo)
+    } else if let Some(pr) = key.strip_prefix("pr:") {
+        record.pull_requests.iter().any(|url| url == pr)
+    } else {
+        false
+    }
+}
+
+fn conflict_message(key: &str, owner: Option<&ExecutionRecord>) -> String {
+    match owner {
+        Some(record) => format!(
+            "Execution conflict for {key}. Blocking execution {} (session {}). Use execution_status with executionId {} and retry after the lock is released.",
+            record.execution_id, record.session_id, record.execution_id
+        ),
+        None => format!(
+            "Execution conflict for {key}. The blocking execution could not be verified in this registry. Use execution_list to inspect this registry and retry after the lock is released."
+        ),
+    }
 }
 
 pub(crate) fn registry_admission(root: &Path) -> Result<File, String> {

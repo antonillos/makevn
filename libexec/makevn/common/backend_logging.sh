@@ -274,6 +274,29 @@ makevn_collect_test_failures() {
     "$1" "$2" "${MAKEVN_MCP_MAVEN_LOG}" "$3" "${MAKEVN_MCP_TEST_FAILURES_OUT}" 2>/dev/null || true
 }
 
+makevn_log_isolated_test_context() {
+  local logfile="$1" key="$2" arg assignment name local_value="${LOCAL_CONTAINERS:-}"
+  shift 2
+  case "${key}" in test|verify-it) ;; *) return 0 ;; esac
+  [[ -n "${MAKEVN_ISOLATED_PORTS_LOADED:-}" ]] || return 0
+  for arg in "$@"; do
+    case "${arg}" in LOCAL_CONTAINERS=*) local_value="${arg#*=}" ;; esac
+  done
+  case "${local_value}" in
+    true|TRUE) printf 'local_containers: true\n' >> "${logfile}" ;;
+    false|FALSE) printf 'local_containers: false\n' >> "${logfile}" ;;
+  esac
+  for assignment in ${MAKEVN_ISOLATED_PORTS_LOADED}; do
+    name="${assignment%%=*}"
+    for arg in "$@"; do
+      if [[ "${arg}" == "-D${name}="* ]]; then
+        printf 'port_override: %s\n' "${name}" >> "${logfile}"
+        break
+      fi
+    done
+  done
+}
+
 makevn_run_logged_in_context() {
   local repo_root="$1"
   local context="$2"
@@ -313,6 +336,7 @@ makevn_run_logged_in_context() {
     makevn_die "Could not resolve ${context} JDK. Run 'makevn doctor' or configure .makevn/config first."
   fi
 
+  local -a test_context_args=("$@")
   MAKEVN_MCP_RELEASE_PREFLIGHT_OUT= makevn_check_maven_command "${maven_base_path}" "${command_cwd}" "${java_home}" "$@" || return $?
   set -- python3 "${MAKEVN_LIBEXEC_DIR}/common/maven_secrets.py" "$@"
   if makevn_testcontainers_command "${maven_base_path}" "${command_key}"; then
@@ -345,6 +369,7 @@ makevn_run_logged_in_context() {
 
   if [[ -n "${MAKEVN_ISOLATED_PORTS_LOADED:-}" ]]; then
     printf 'isolated_ports: %s\n' "${MAKEVN_ISOLATED_PORTS_LOADED}" >> "${logfile}"
+    makevn_log_isolated_test_context "${logfile}" "${command_key}" "${test_context_args[@]}"
   fi
 
   if ! [[ -t 1 ]]; then

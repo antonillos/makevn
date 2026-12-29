@@ -71,6 +71,8 @@ fn worktree_aliases_and_sessions_share_nonblocking_locks() {
     let conflict = second.prepare(&params).err().unwrap();
     assert!(conflict.contains(&record.execution_id));
     assert!(conflict.contains(&record.session_id));
+    assert!(conflict.contains("execution_status"));
+    assert!(!conflict.contains("execution_cancel"));
     let (_, inspection_locks) = second.prepare(&fixture.params("doctor")).unwrap();
     assert_eq!(second.list(&json!({})).unwrap().len(), 2);
     release_fixture_locks(locks);
@@ -96,10 +98,13 @@ fn named_tests_share_worktree_locks_across_registries() {
     symlink(&left, &alias).unwrap();
     let named_test =
         |repo: &Path| json!({"name":"test","arguments":{"repo":repo,"name":"ExampleTest"}});
-    let (_, locks) = first.prepare(&named_test(&left)).unwrap();
+    let (record, locks) = first.prepare(&named_test(&left)).unwrap();
 
     let conflict = second.prepare(&named_test(&alias)).err().unwrap();
     assert!(conflict.contains("Execution conflict for worktree:"));
+    assert!(conflict.contains("execution_list"));
+    assert!(!conflict.contains(&record.execution_id));
+    assert!(!conflict.contains(&record.session_id));
     assert!(second.prepare(&named_test(&right)).is_ok());
     assert!(second
         .prepare(&json!({"name":"doctor","arguments":{"repo":left}}))
@@ -118,10 +123,75 @@ fn pr_locks_span_worktrees_but_other_prs_remain_independent() {
     fs::create_dir_all(&second).unwrap();
     let params =
         json!({"name":"verify", "arguments":{"repo":first,"pr":"https://github.com/a/b/pull/1"}});
-    let (_, locks) = store.prepare(&params).unwrap();
-    assert!(store.prepare(&json!({"name":"verify", "arguments":{"repo":second,"pr":"http://GITHUB.com/A/B/pull/01"}})).is_err());
+    let (record, locks) = store.prepare(&params).unwrap();
+    let conflict = store
+        .prepare(&json!({"name":"verify", "arguments":{
+            "repo":second, "pr":"http://GITHUB.com/A/B/pull/01"
+        }}))
+        .err()
+        .unwrap();
+    assert!(conflict.contains("Execution conflict for pr:https://github.com/a/b/pull/1"));
+    assert!(conflict.contains(&record.execution_id));
+    assert!(conflict.contains(&record.session_id));
+    assert!(conflict.contains("execution_status"));
     assert!(store.prepare(&json!({"name":"verify", "arguments":{"repo":second,"pr":"https://github.com/a/b/pull/2"}})).is_ok());
     release_fixture_locks(locks);
+}
+
+#[test]
+fn contention_rejects_mismatched_and_malformed_lock_metadata() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let params = fixture.params("verify");
+    let (record, locks) = store.prepare(&params).unwrap();
+    let key = format!("worktree:{}", record.repo);
+    let lock_path = fixture.0.join("locks").join(lock_name(&key));
+
+    for metadata in [
+        json!({"executionId": record.execution_id, "sessionId": record.session_id, "key": "pr:other"})
+            .to_string(),
+        json!({"executionId": record.execution_id, "sessionId": "foreign", "key": key}).to_string(),
+        format!("untrusted lock metadata {}", record.execution_id),
+    ] {
+        fs::write(&lock_path, &metadata).unwrap();
+        let conflict = store.prepare(&params).err().unwrap();
+        assert!(conflict.contains("execution_list"));
+        assert!(!conflict.contains(&record.execution_id));
+        assert!(!conflict.contains(&record.session_id));
+        assert!(!conflict.contains("untrusted lock metadata"));
+    }
+    release_fixture_locks(locks);
+}
+
+#[test]
+fn contention_with_unverified_owner_keeps_the_lock_without_exposing_identity() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let params = fixture.params("verify");
+    let (record, mut locks) = store.prepare(&params).unwrap();
+
+    let assert_unverified = || {
+        let conflict = store.prepare(&params).err().unwrap();
+        assert!(conflict.contains("execution_list"));
+        assert!(!conflict.contains(&record.execution_id));
+        assert!(!conflict.contains(&record.session_id));
+    };
+
+    // Release lifetime ownership while retaining the resource lock.
+    release_fixture_locks(vec![locks.pop().unwrap()]);
+    assert_unverified();
+    let record_path = fixture.0.join(format!("{}.json", record.execution_id));
+    assert_eq!(read_record(&record_path).unwrap().state, "queued");
+    let lifetime = fixture.0.join(&record.execution_id).join("lifetime.lock");
+    fs::remove_file(&lifetime).unwrap();
+    assert_unverified();
+    assert_eq!(store.get(&record.execution_id).unwrap().state, "queued");
+
+    File::create(lifetime).unwrap();
+    assert_eq!(store.get(&record.execution_id).unwrap().state, "failed");
+    assert_unverified();
+    release_fixture_locks(locks);
+    assert!(store.prepare(&params).is_ok());
 }
 
 #[test]

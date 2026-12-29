@@ -1111,6 +1111,107 @@ fn unknown_readiness_argument_returns_actionable_validation_error() {
         structured["untrustedData"]["output"],
         "argument 'wait-seconds' for docker_ps_required must be number"
     );
+
+    params["arguments"] = json!({"waitSeconds": 30});
+    let error = super::validate_call(&params).unwrap_err();
+    let response = super::tool_validation_response(json!(1), &params, error);
+    let data = &response["result"]["structuredContent"];
+    assert_eq!(data["errorCode"], "UNKNOWN_ARGUMENT");
+    assert_eq!(data["argument"], "waitSeconds");
+    assert!(data["nextSuggestion"]
+        .as_str()
+        .unwrap()
+        .contains("'wait-seconds'"));
+    assert_eq!(data["exitCode"], -1);
+}
+
+#[test]
+fn format_failure_guidance_preserves_module_scope() {
+    let mut result = super::ToolCallResult {
+        output: "File has not been previously formatted".into(),
+        exit_code: 1,
+        duration_ms: 0,
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
+    };
+    let params = json!({"name": "format", "arguments": {"module": "module-a"}});
+    let response = super::standard_tool_result(&result, &params);
+    let guidance = response["structuredContent"]["nextSuggestion"]
+        .as_str()
+        .unwrap();
+    assert!(guidance.contains("same module selector"));
+    assert!(guidance.contains("apply to the owning module only when that scope is authorized"));
+    result.exit_code = 0;
+    assert_ne!(super::result_guidance("format", &result), guidance);
+    result.exit_code = 1;
+    assert_ne!(super::result_guidance("test", &result), guidance);
+}
+
+#[test]
+fn format_check_reports_paths_in_direct_and_workflow_results() {
+    let output = concat!(
+        "[..] makevn format | log: /repo/.makevn/logs/format.log\n",
+        "[ERROR] File '/repo/api/src/test/java/With Space.java' has not been previously formatted.\n",
+        "[ERROR] File '/repo/api/src/test/java/With Space.java' has not been previously formatted.\n",
+        "[ERROR] Failed to execute goal com.diffplug.spotless:spotless-maven-plugin:2.39.0:check ",
+        "(default) on project api: The following files had format violations:\n",
+        "[ERROR]     src/main/java/Example.java\n",
+        "[ERROR]         +file/path/from/diff\n",
+        "[ERROR]     .gitignore\n",
+        "[ERROR] Run 'mvn spotless:apply' to fix these violations.\n",
+        "[ERROR]  > The following files had format violations:\n",
+        "[ERROR]  src\\main\\java\\Windows.java\n",
+        "[ERROR]    +diff line\n",
+        "[ERROR]  Run 'mvn spotless:apply' to fix these violations.\n"
+    );
+    let expected = json!([
+        "/repo/api/src/test/java/With Space.java",
+        "src/main/java/Example.java",
+        ".gitignore",
+        "src\\main\\java\\Windows.java"
+    ]);
+    let result = super::ToolCallResult {
+        exit_code: 7,
+        ..super::ToolCallResult::failure(output.into())
+    };
+    let params = json!({"name": "format", "arguments": {"module": ":api", "compact": true}});
+    let response = super::standard_tool_result(&result, &params);
+    let structured = &response["structuredContent"];
+    assert_eq!(response["isError"], true);
+    assert_eq!(structured["exitCode"], 7);
+    assert_eq!(
+        structured["logPaths"],
+        json!(["/repo/.makevn/logs/format.log"])
+    );
+    assert_eq!(structured["untrustedData"]["reportedFormatPaths"], expected);
+    let step = super::workflow_step_result(0, "format", &result, &params);
+    assert_eq!(step["reportedFormatPaths"], expected);
+    let schema = super::result_schema("format");
+    assert_eq!(
+        schema["properties"]["untrustedData"]["properties"]["reportedFormatPaths"]["maxItems"],
+        10
+    );
+
+    let params = json!({"name": "format", "arguments": {"apply": true}});
+    let response = super::standard_tool_result(&result, &params);
+    assert!(response["structuredContent"]["untrustedData"]
+        .get("reportedFormatPaths")
+        .is_none());
+    let step = super::workflow_step_result(0, "format", &result, &params);
+    assert!(step.get("reportedFormatPaths").is_none());
+}
+
+#[test]
+fn format_check_ignores_unrelated_diagnostics_and_bounds_paths() {
+    assert!(super::reported_format_paths("[ERROR] could not read src/Example.java").is_empty());
+    let output = (0..15)
+        .map(|i| format!("[ERROR] File 'File{i}.java' has not been previously formatted"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let paths = super::reported_format_paths(&output);
+    assert_eq!(paths.len(), 10);
+    assert_eq!(paths.last(), Some(&"File9.java"));
 }
 
 #[test]

@@ -42,7 +42,10 @@ Maven preflight inspect them. An unresolved property still blocks execution.
 
 Read the `Test evidence` summary in CLI output or MCP `untrustedData.output`
 (for composite runs, inspect each step output). It counts fresh XML testcases
-for each Maven invocation, with skipped cases counted separately. If evidence is
+for each Maven invocation, with skipped cases counted separately. Selected runs
+also list observed executed and skipped classes. XML summary discrepancies compare
+suite headers with all reported cases, independently of any selector; investigate
+a discrepancy before relying on the counts. If evidence is
 unavailable, report that limitation and consult `execution_logs` for diagnosis.
 An exit code of zero alone does not establish that tests ran. For a particular
 JUnit nested class use `ExampleTest$Nested#method` (single-quote it on the CLI).

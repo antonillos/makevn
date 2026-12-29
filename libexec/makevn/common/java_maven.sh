@@ -276,6 +276,7 @@ makevn_append_coverage_prop_flags() {
 
   coverage_prop_flags="$(makevn_coverage_prop_flags "${repo_root}")"
   for token in ${coverage_prop_flags}; do
+    [[ "${token}" != *'${{'* ]] || continue
     prop_flags_value="$(makevn_append_word "${prop_flags_value}" "${token}")"
   done
   printf '%s\n' "${prop_flags_value}"
@@ -513,6 +514,7 @@ makevn_run_selected_test() {
     full_test_class="${batch_filter}"
   fi
   if [[ "${test_mode}" == integration ]]; then
+    makevn_load_config "${repo_root}"
     # Propagate isolated worktree ports into the IT JVM environment so Spring
     # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
     makevn_load_isolated_ports "${repo_root}" \
@@ -719,6 +721,7 @@ makevn_append_verify_it_workflow_tokens() {
 # Uses the owning command's local option/argument state (Bash dynamic scope).
 makevn_prepare_verify_it_properties() {
   for token in ${maven_prop_flags_value}; do
+    [[ "${token}" != *'${{'* ]] || continue
     if ! makevn_should_drop_maven_cache_prop_flag "${token}"; then
       filtered_prop_flags_value="$(makevn_append_word "${filtered_prop_flags_value}" "${token}")"
     fi

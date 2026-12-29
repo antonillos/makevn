@@ -140,6 +140,12 @@ prompts are not recovery paths for an MCP session.
 | Repeated identical failure | Stop the dependent action and report the blocker and evidence; do not loop doctor/init/configure without a state change or a diagnosed correction. |
 | Setup ready but prerequisites fail | Diagnose the requested operation's JDK/tooling/service requirements. Do not reset or reinitialize ready configuration to repair an unrelated failure. |
 
+For explicitly authorized preference reuse across worktrees, verify both belong
+to the same repository and obtain a fresh diagnosis and token in the destination.
+Revalidate each question, type, choices and relevant suggestion before reusing
+an answer. Ask about changed or new decisions. Never copy configuration files,
+secrets, ports or paths between worktrees; obtain destination-specific values.
+
 Keep setup calls sequential, outside composites. Carry previously authorized
 answers across calls only under the applicability checks above. A token refresh
 alone is not a reason to ask the same unchanged question again. Ask about
