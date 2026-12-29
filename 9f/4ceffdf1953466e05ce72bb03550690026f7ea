@@ -1,0 +1,125 @@
+test/smoke/test_run_evidence_test.py
+  s_cc0fd5663ea570::t_8c91d1692e4abb 1-71
+libexec/makevn/common/backend_logging.sh
+  s_31ec6d5a0a202f::t_60368eee9809f4 277-299,339,372
+libexec/makevn/common/java_maven.sh
+  s_7cfc8cd857fc34::t_f95b07aabb74f2 279,517,724
+libexec/makevn/common/profile_detection.sh
+  s_7cfc8cd857fc34::t_7f434d41467a40 259-261
+libexec/makevn/common/test_run_evidence.py
+  s_3414de17131e8a::t_5f24c43eb9cba5 26-49,55,62,66-68,78-79,83-84,92-96
+mcp/README.md
+  s_b79867e773457b::t_81130034d06008 430-439
+rust/dispatcher/src/doctor_profile.rs
+  s_55e5928f4a8b0b::t_44033549d32974 604-614
+rust/dispatcher/src/doctor_profile_test.rs
+  s_6032d45c1af440::t_878a7cec18344f 322-341
+rust/dispatcher/src/mcp_execution.rs
+  s_6a05656dc33344::t_32a4632f9a3242 89,119,150,160,164,168,408,430,437-442,457-458,469-511
+rust/dispatcher/src/mcp_execution_test.rs
+  s_b79867e773457b::t_341dc2c0e83438 74-75,101,105-107,126-136,141-196
+rust/dispatcher/src/mcp_server.rs
+  s_b79867e773457b::t_cab3c3aca3163f 39-60,166-168,208-276,356-358,391,654-656,691,881,1049
+rust/dispatcher/src/mcp_server_test.rs
+  s_b79867e773457b::t_1a8e236ac19a5b 1114-1214
+skills/makevn-test/SKILL.md
+  s_71bfc7dd510fc0::t_fb407f27e4ee06 45-48
+skills/makevn/SKILL.md
+  s_31ec6d5a0a202f::t_b96bb2bd0e326c 73-78
+skills/makevn/references/workflows.md
+  s_31ec6d5a0a202f::t_3cc6e3dac2bfab 143-148
+test/smoke/formatting_recovery_test.sh
+  s_8654ed70c9cc95::t_8ec1420851a7f6 71-73,76,83-84,86,91-100
+test/smoke/run.sh
+  s_31ec6d5a0a202f::t_91c8e9ded6fa6d 2956-2975,5232
+test/smoke/test_port_injection_test.sh
+  s_31ec6d5a0a202f::t_bcee31f949e52f 11-14,16-17,30-31,37,44,54-83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "9f4ceffdf1953466e05ce72bb03550690026f7ea",
+  "prompts": {},
+  "sessions": {
+    "s_31ec6d5a0a202f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1d6-e08f-7aa1-81cf-1ea69db1cfe8",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_3414de17131e8a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1d9-a41a-7510-8df9-8c7e77c903e8",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_55e5928f4a8b0b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1cf-eecd-7053-9a1f-d827c58f95e7",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_6032d45c1af440": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1c8-7e92-7ca0-a680-c3d1507bf535",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_6a05656dc33344": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1c3-53e1-7283-9ad7-32a92adc5f57",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_71bfc7dd510fc0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1d3-ffa9-7820-9666-e2860d3c1b8f",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_7cfc8cd857fc34": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1c8-6555-7fe1-ba4e-37bc4bff8c34",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_8654ed70c9cc95": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1d3-e78e-7c33-8534-89c07212a086",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_b79867e773457b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1d3-e70e-7b93-8e79-b664addc25e9",
+        "model": "unknown"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    },
+    "s_cc0fd5663ea570": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c1c1-fa1e-7d10-9f27-1dc2caf7e049",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
