@@ -5,7 +5,36 @@ set -euo pipefail
 source "${SCRIPT_DIR}/commands/focused_changes.sh"
 source "${SCRIPT_DIR}/commands/scoped_coverage.sh"
 
+makevn_resolve_exact_comparison() {
+  local repo_root="$1" purpose="$2" result
+  [[ -n "${MAKEVN_RUST_RUNTIME:-}" ]] || makevn_die "Exact comparisons require the MakeVN Rust runtime"
+  result="$("${MAKEVN_RUST_RUNTIME}" --makevn-change-comparison "${repo_root}" "${MAKEVN_CHANGES_COMPARISON}" \
+    "${MAKEVN_CHANGES_BASE}" "${MAKEVN_CHANGES_HEAD}" "${purpose}")" || return $?
+  MAKEVN_EXACT_COMPARISON_BASE="${result%%$'\n'*}"
+  MAKEVN_EXACT_COMPARISON_PATHS=""
+  if [[ "${result}" == *$'\n'* ]]; then
+    MAKEVN_EXACT_COMPARISON_PATHS="${result#*$'\n'}"
+  fi
+}
+
+makevn_validate_requested_head() {
+  [[ -n "${MAKEVN_CHANGES_HEAD:-}" ]] || return 0
+  local repository="$1" expected actual
+  expected="$(git -C "${repository}" rev-parse --verify --end-of-options "${MAKEVN_CHANGES_HEAD}^{commit}")" || return $?
+  actual="$(git -C "${repository}" rev-parse --verify HEAD)" || return $?
+  [[ "${expected}" == "${actual}" ]] || makevn_die "The comparison head must match the checkout HEAD"
+}
+
+makevn_use_exact_comparison() {
+  [[ "${MAKEVN_CHANGES_COMPARISON:-merge_base}" != merge_base ]]
+}
+
 makevn_print_changes_base() {
+  if makevn_use_exact_comparison; then
+    makevn_print_detail_line "comparison mode: ${MAKEVN_CHANGES_COMPARISON}"
+    makevn_print_detail_line "comparison base: ${MAKEVN_EXACT_COMPARISON_BASE}"
+    return
+  fi
   local repo_root="$1" parent_spec="$2" source=git-heuristic comparison
   [[ -z "${MAKEVN_CHANGES_BASE:-}" ]] || source=explicit
   comparison="$(git -C "${repo_root}" merge-base "${parent_spec%...HEAD}" HEAD)" || return $?
@@ -306,35 +335,45 @@ makevn_collect_verify_changes_scope() {
     return 0
   fi
 
-  MAKEVN_VERIFY_CHANGES_PARENT_SPEC="$(makevn_detect_parent_branch_spec "${repo_root}")" || return $?
-  diff_local="$(
-    git -C "${git_root}" diff --name-only HEAD
-    git -C "${git_root}" ls-files --others --exclude-standard -- "${strip_prefix}src/test/resources/"
-    if [[ "${MAKEVN_VERIFY_CHANGES_MODE:-focused}" == changed-tests ]]; then
-      git -C "${git_root}" ls-files --others --exclude-standard -- '*.java'
-    fi
-  )"
-  if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" == "HEAD" ]]; then
-    MAKEVN_VERIFY_CHANGES_DIFF_LOCAL="${diff_local}"
-    MAKEVN_VERIFY_CHANGES_SRC_FILES="$(printf '%s\n' "${diff_local}" | grep -E "${path_prefix_regex}.*src/main/java/.*\.java$" || true)"
-    MAKEVN_VERIFY_CHANGES_TEST_FILES="$(printf '%s\n' "${diff_local}" | grep -E "${path_prefix_regex}.*src/test/java/.*\.java$" || true)"
+  local changed_paths="" comparison_base=HEAD
+  if makevn_use_exact_comparison; then
+    makevn_resolve_exact_comparison "${git_root}" "${2:-execute}" || return $?
+    comparison_base="${MAKEVN_EXACT_COMPARISON_BASE}"
+    MAKEVN_VERIFY_CHANGES_PARENT_SPEC="${comparison_base}"
+    changed_paths="${MAKEVN_EXACT_COMPARISON_PATHS}"
+    MAKEVN_VERIFY_CHANGES_DIFF_LOCAL="${changed_paths}"
+    MAKEVN_VERIFY_CHANGES_SRC_FILES="$(printf '%s\n' "${changed_paths}" | grep -E "${path_prefix_regex}.*src/main/java/.*\.java$" || true)"
+    MAKEVN_VERIFY_CHANGES_TEST_FILES="$(printf '%s\n' "${changed_paths}" | grep -E "${path_prefix_regex}.*src/test/java/.*\.java$" || true)"
   else
-    diff_base="$(makevn_first_parent_diff_names "${git_root}" "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}")"
-    MAKEVN_VERIFY_CHANGES_DIFF_LOCAL="${diff_local}"
-    MAKEVN_VERIFY_CHANGES_SRC_FILES="$(printf '%s\n%s\n' "${diff_base}" "${diff_local}" | grep -E "${path_prefix_regex}.*src/main/java/.*\.java$" | LC_ALL=C sort -u || true)"
-    MAKEVN_VERIFY_CHANGES_TEST_FILES="$(printf '%s\n%s\n' "${diff_base}" "${diff_local}" | grep -E "${path_prefix_regex}.*src/test/java/.*\.java$" | LC_ALL=C sort -u || true)"
-  fi
+    makevn_validate_requested_head "${git_root}" || return $?
+    MAKEVN_VERIFY_CHANGES_PARENT_SPEC="$(makevn_detect_parent_branch_spec "${repo_root}")" || return $?
+    diff_local="$(
+      git -C "${git_root}" diff --name-only HEAD
+      git -C "${git_root}" ls-files --others --exclude-standard -- "${strip_prefix}src/test/resources/"
+      if [[ "${MAKEVN_VERIFY_CHANGES_MODE:-focused}" == changed-tests ]]; then
+        git -C "${git_root}" ls-files --others --exclude-standard -- '*.java'
+      fi
+    )"
+    if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" == "HEAD" ]]; then
+      MAKEVN_VERIFY_CHANGES_DIFF_LOCAL="${diff_local}"
+      MAKEVN_VERIFY_CHANGES_SRC_FILES="$(printf '%s\n' "${diff_local}" | grep -E "${path_prefix_regex}.*src/main/java/.*\.java$" || true)"
+      MAKEVN_VERIFY_CHANGES_TEST_FILES="$(printf '%s\n' "${diff_local}" | grep -E "${path_prefix_regex}.*src/test/java/.*\.java$" || true)"
+    else
+      diff_base="$(makevn_first_parent_diff_names "${git_root}" "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}")"
+      MAKEVN_VERIFY_CHANGES_DIFF_LOCAL="${diff_local}"
+      MAKEVN_VERIFY_CHANGES_SRC_FILES="$(printf '%s\n%s\n' "${diff_base}" "${diff_local}" | grep -E "${path_prefix_regex}.*src/main/java/.*\.java$" | LC_ALL=C sort -u || true)"
+      MAKEVN_VERIFY_CHANGES_TEST_FILES="$(printf '%s\n%s\n' "${diff_base}" "${diff_local}" | grep -E "${path_prefix_regex}.*src/test/java/.*\.java$" | LC_ALL=C sort -u || true)"
+    fi
 
-  local changed_paths=""
-  local comparison_base="HEAD"
-  changed_paths="$(printf '%s\n%s\n' "${diff_base:-}" "${diff_local}" | LC_ALL=C sort -u | sed '/^$/d')"
-  if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" == HEAD \
-    && "$(git -C "${git_root}" rev-parse --abbrev-ref HEAD)" == HEAD \
-    && -z "${changed_paths}" ]]; then
-    makevn_die "Cannot determine changed-code scope in a clean detached worktree: no parent branch is available. Fetch the parent branch or run makevn verify for the whole project."
-  fi
-  if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" != HEAD ]]; then
-    comparison_base="$(git -C "${git_root}" merge-base "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC%...HEAD}" HEAD)"
+    changed_paths="$(printf '%s\n%s\n' "${diff_base:-}" "${diff_local}" | LC_ALL=C sort -u | sed '/^$/d')"
+    if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" == HEAD \
+      && "$(git -C "${git_root}" rev-parse --abbrev-ref HEAD)" == HEAD \
+      && -z "${changed_paths}" ]]; then
+      makevn_die "Cannot determine changed-code scope in a clean detached worktree: no parent branch is available. Fetch the parent branch or run makevn verify for the whole project."
+    fi
+    if [[ "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC}" != HEAD ]]; then
+      comparison_base="$(git -C "${git_root}" merge-base "${MAKEVN_VERIFY_CHANGES_PARENT_SPEC%...HEAD}" HEAD)"
+    fi
   fi
   if [[ "${MAKEVN_VERIFY_CHANGES_MODE:-focused}" == changed-tests ]]; then
     MAKEVN_VERIFY_CHANGES_STAGE_PLAN="$(printf '%s\n' "${MAKEVN_VERIFY_CHANGES_TEST_FILES}" |
@@ -439,6 +478,8 @@ makevn_print_verify_changes_preflight() {
 cmd_verify_changes_preview() {
   local repo_root="$1"
   local MAKEVN_CHANGES_BASE=""
+  local -x MAKEVN_CHANGES_COMPARISON=merge_base MAKEVN_EXACT_COMPARISON_BASE="" MAKEVN_EXACT_COMPARISON_PATHS=""
+  local MAKEVN_CHANGES_HEAD=""
   local next_base=""
 
   shift
@@ -473,7 +514,9 @@ cmd_verify_changes_preview() {
     makevn_print_pr_impact_diagram "${repo_root}"
     return 0
   fi
-  makevn_write_verify_changes_plan "${repo_root}"
+  if ! makevn_use_exact_comparison; then
+    makevn_write_verify_changes_plan "${repo_root}"
+  fi
   makevn_print_verify_changes_preflight "verify-changes-preview"
   makevn_print_pr_impact_diagram "${repo_root}"
 }
@@ -606,9 +649,41 @@ cmd_coverage() {
   done <<< "${report_dirs}"
 }
 
+makevn_changes_include_it() {
+  local owner tests flags plan
+  case "${MAKEVN_VERIFY_CHANGES_MODE}" in
+    changed-tests) plan="${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}" ;;
+    focused)
+      [[ "${MAKEVN_VERIFY_CHANGES_MODULE_SELECTION}" == . ]] || return 0
+      plan="${MAKEVN_VERIFY_CHANGES_FOCUSED_PLAN}"
+      ;;
+    *)
+      [[ -z "${MAKEVN_VERIFY_CHANGES_SRC_FILES}" && -z "${MAKEVN_VERIFY_CHANGES_POM_FILES:-}" &&
+        -n "${MAKEVN_VERIFY_CHANGES_TEST_FILES}" && "${MAKEVN_VERIFY_CHANGES_MODE}" != exhaustive ]] || return 0
+      local -a selectors=()
+      IFS=',' read -r -a selectors <<< "${MAKEVN_VERIFY_CHANGES_TEST_LIST}"
+      makevn_selected_tests_include_it "$1" "${selectors[@]}"
+      return $?
+      ;;
+  esac
+  while IFS=$'\t' read -r owner tests; do
+    [[ -n "${owner}" ]] || continue
+    [[ "${tests}" != '*' ]] || return 0
+    flags="$(python3 "${SCRIPT_DIR}/common/selected_test_reports.py" --flags \
+      "${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}/${owner}" "${tests}")" || return 0
+    if [[ "${flags}" != *'-Dit.test=!%regex[.*]'* ]]; then
+      return 0
+    fi
+  done <<< "${plan}"
+  return 1
+}
+
 cmd_verify_changes() {
   local repo_root="$1"
+  local -a original_args=("${@:2}")
   local MAKEVN_CHANGES_BASE=""
+  local -x MAKEVN_CHANGES_COMPARISON=merge_base MAKEVN_EXACT_COMPARISON_BASE="" MAKEVN_EXACT_COMPARISON_PATHS=""
+  local MAKEVN_CHANGES_HEAD=""
   local cli_flags_value=""
   local prop_flags_value=""
   local log_name="verify-changes"
@@ -620,9 +695,6 @@ cmd_verify_changes() {
 
   shift
   makevn_load_profile "${repo_root}"
-  # Propagate isolated worktree ports into the IT JVM environment so Spring
-  # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
-  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
   makevn_changes_mode "$@"
   shift "${MAKEVN_VERIFY_CHANGES_MODE_ARGS}"
   [[ "${MAKEVN_CHANGES_DIAGRAM:-false}" != true ]] || makevn_die "--diagram is only supported by verify-changes-preview"
@@ -645,11 +717,6 @@ cmd_verify_changes() {
     [[ ${#extra_args[@]} -eq 0 ]] || makevn_die "--changed-tests does not accept Maven passthrough arguments"
     [[ -n "${MAKEVN_VERIFY_CHANGES_STAGE_PLAN}" ]] || return 0
   fi
-  if [[ "${MAKEVN_TEST_IMPACT_CAPTURE}" == true ]]; then
-    [[ "${MAKEVN_VERIFY_CHANGES_FOCUSED_PLAN}" == $'.\t*' ]] || makevn_die "Test impact capture requires a complete single-module owner suite"
-    makevn_retire_test_impact "${repo_root}" || return $?
-  fi
-
   if [[ -z "${MAKEVN_VERIFY_CHANGES_MODULE_SELECTION}" && -z "${MAKEVN_VERIFY_CHANGES_TEST_FILES}" ]]; then
     makevn_clear_verify_changes_plan "${repo_root}"
     if makevn_frontend_owns_loader; then
@@ -665,6 +732,27 @@ No modified Java or POM files detected. Skipping verify-changes."
     fi
     return 0
   fi
+
+  if makevn_managed_it_requested && makevn_changes_include_it "${repo_root}"; then
+    local compose_file=""
+    makevn_load_config "${repo_root}"
+    compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+    if [[ -f "${compose_file}" ]]; then
+      makevn_run_managed_it "${repo_root}" verify-changes "${compose_file}" ${original_args[@]+"${original_args[@]}"}
+      return $?
+    fi
+  fi
+  if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true &&
+    -n "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" && "${MAKEVN_EXECUTION_COMPOSE_FILE}" != none ]] &&
+    makevn_changes_include_it "${repo_root}"; then
+    cmd_docker_ps_required "${repo_root}" || return $?
+  fi
+  if [[ "${MAKEVN_TEST_IMPACT_CAPTURE}" == true ]]; then
+    [[ "${MAKEVN_VERIFY_CHANGES_FOCUSED_PLAN}" == $'.\t*' ]] || makevn_die "Test impact capture requires a complete single-module owner suite"
+    makevn_retire_test_impact "${repo_root}" || return $?
+  fi
+  makevn_export_local_containers "${repo_root}" || return $?
+  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
 
   # A narrowed run is not evidence for a previously generated global report.
   mkdir -p "$(makevn_state_dir "${repo_root}")"
@@ -683,7 +771,7 @@ No modified Java or POM files detected. Skipping verify-changes."
   fi
 
   # Runtime environment/config can change after a cached preview plan.
-  MAKEVN_VERIFY_CHANGES_LOCAL_CONTAINERS="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
+  MAKEVN_VERIFY_CHANGES_LOCAL_CONTAINERS="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")" || return $?
   if [[ -n "${MAKEVN_VERIFY_CHANGES_LOCAL_CONTAINERS}" ]]; then
     verify_args=(env "LOCAL_CONTAINERS=${MAKEVN_VERIFY_CHANGES_LOCAL_CONTAINERS}" "${MAKEVN_VERIFY_CHANGES_MAVEN_EXECUTABLE}")
   else
@@ -754,6 +842,8 @@ No modified Java or POM files detected. Skipping verify-changes."
 cmd_coverage_changes() {
   local repo_root="$1"
   local MAKEVN_CHANGES_BASE=""
+  local -x MAKEVN_CHANGES_COMPARISON=merge_base MAKEVN_EXACT_COMPARISON_BASE="" MAKEVN_EXACT_COMPARISON_PATHS=""
+  local MAKEVN_CHANGES_HEAD=""
   local maven_base_path=""
   local maven_base_rel=""
   local git_root=""
@@ -786,6 +876,10 @@ cmd_coverage_changes() {
       --base)
         [[ $# -ge 2 && -n "$2" ]] || makevn_die "--base requires a commit reference"
         MAKEVN_CHANGES_BASE="$2"
+        shift 2
+        ;;
+      --comparison|--head)
+        makevn_read_comparison_option "$@" || return $?
         shift 2
         ;;
       --threshold)
@@ -829,7 +923,15 @@ cmd_coverage_changes() {
     maven_base_rel="${physical_maven_base_path#${physical_git_root}/}"
   fi
 
-  parent_spec="$(makevn_detect_parent_branch_spec "${repo_root}")" || return $?
+  if makevn_use_exact_comparison; then
+    makevn_resolve_exact_comparison "${git_root}" metrics || return $?
+    parent_spec="${MAKEVN_EXACT_COMPARISON_BASE}"
+    [[ -f "$(makevn_scoped_coverage_state "${repo_root}")/run.json" ]] ||
+      makevn_die "Exact coverage comparison requires matching focused verification evidence"
+  else
+    makevn_validate_requested_head "${git_root}" || return $?
+    parent_spec="$(makevn_detect_parent_branch_spec "${repo_root}")" || return $?
+  fi
   makevn_print_changes_base "${repo_root}" "${parent_spec}"
   local focused_state="$(makevn_scoped_coverage_state "${repo_root}")"
   if [[ -f "${focused_state}/run.json" ]]; then

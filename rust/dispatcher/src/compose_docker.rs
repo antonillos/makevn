@@ -169,7 +169,7 @@ fn project_args_scope(repo: &Path, compose: &Path) -> Vec<String> {
     project_args_for_scope(repo, compose, &configured)
 }
 
-fn project_args_for_scope(repo: &Path, compose: &Path, configured: &str) -> Vec<String> {
+pub(crate) fn project_args_for_scope(repo: &Path, compose: &Path, configured: &str) -> Vec<String> {
     let scope = if configured.is_empty() {
         default_project_scope(repo)
     } else {

@@ -148,8 +148,19 @@ makevn_verify_requires_boot_docker() {
   esac
 
   makevn_load_profile "${repo_root}"
-  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
-  [[ -n "${local_containers}" ]]
+  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")" || return 1
+  case "${local_containers}" in
+    ""|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|0) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+makevn_run_managed_it() {
+  local repo_root="$1" command="$2" compose_file="$3"
+  shift 3
+  [[ -x "${MAKEVN_RUST_RUNTIME:-}" ]] || makevn_die "Managed IT requires the MakeVN Rust runtime"
+  "${MAKEVN_RUST_RUNTIME}" --makevn-runtime-config managed-it "${repo_root}" "${compose_file}" \
+    "${MAKEVN_COMPOSE_PROJECT_SCOPE}" "${MAKEVN_LIBEXEC_DIR}/backend.sh" "${command}" "$@"
 }
 
 makevn_docker_diagnosis() {
@@ -218,6 +229,10 @@ cmd_docker_ps_required() {
     --compose "${compose_kind}" --file "${compose_file}" --wait-seconds "${wait_seconds}" \
     -- "${command_words[@]}" "${compose_args[@]}" || return $?
 
+  if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" == true && "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" == worktree ]]; then
+    "${MAKEVN_RUST_RUNTIME}" --makevn-worktree-ports verify-running "${repo_root}" "${compose_file}" \
+      "${compose_override_file}" "${docker_compose_cmd}" || return $?
+  fi
   if ! python3 "${MAKEVN_LIBEXEC_DIR}/docker/bind_mounts.py" required "${repo_root}" "${compose_file}" "${compose_override_file}"; then
     makevn_docker_diagnosis bind_mount_check_failed \
       "Resolve the reported bind mount validation failure before retrying readiness."
@@ -267,6 +282,15 @@ makevn_run_docker_lifecycle() (
     makevn_die "Neither docker-compose nor 'docker compose' is available."
   fi
   if [[ "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" == worktree && -x "${MAKEVN_RUST_RUNTIME:-}" ]]; then
+    # Serialize lifecycle commands against managed IT using this worktree.
+    if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true ]]; then
+      local managed_lock
+      managed_lock="$(makevn_state_dir "${repo_root}")/managed-it.lock"
+      mkdir -p "$(dirname "${managed_lock}")" || return $?
+      [[ ! -L "${managed_lock}" ]] || makevn_die "Unsafe managed IT lock: ${managed_lock}"
+      exec 8>>"${managed_lock}" || return $?
+      "${MAKEVN_RUST_RUNTIME}" --makevn-runtime-config lock 8 || return $?
+    fi
     # Hold the allocation lock across startup so another MakeVN process can
     # only plan after the engine has claimed the selected host ports.
     local lock_dir="${TMPDIR:-/tmp}/makevn-ports-${UID}"
@@ -309,6 +333,8 @@ makevn_run_docker_lifecycle() (
       up)
         if [[ -n "${service}" ]]; then
           COMPOSE_REMOVE_ORPHANS=false "$@" up --detach --no-deps --force-recreate -- "${service}"
+        elif [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" == true ]]; then
+          COMPOSE_REMOVE_ORPHANS=false "$@" up --detach --no-recreate
         else
           "$@" up --detach
         fi

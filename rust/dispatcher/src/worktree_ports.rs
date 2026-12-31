@@ -37,6 +37,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     if mode == "report" && rest.is_empty() {
         return report(repo, compose);
     }
+    if let (Some("verify-running"), [over, executable]) = (mode.to_str(), rest) {
+        return verify_running(repo, compose, Path::new(over), executable);
+    }
     for (name, value) in assignments(mode.to_str(), repo, compose, rest)? {
         println!("{name}={value}");
     }
@@ -102,7 +105,7 @@ fn report(repo: &Path, compose: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn lock(fd: &OsString) -> Result<(), String> {
+pub(crate) fn lock(fd: &OsString) -> Result<(), String> {
     let descriptor = fd
         .to_str()
         .and_then(|value| value.parse::<i32>().ok())
@@ -284,6 +287,84 @@ fn owns_request(record: &Value, request: &PortRequest, project: &str, compose: &
             .as_str()
             .map(Path::new)
             == compose.parent()
+}
+
+fn verify_running(
+    repo: &Path,
+    compose: &Path,
+    over: &Path,
+    executable: &OsString,
+) -> Result<(), String> {
+    let ports = load_ports(repo, compose)?;
+    let names = candidate_variables(compose, over)?;
+    verify_local_ports(repo, compose, over, executable, names, &ports)
+}
+
+fn verify_local_ports(
+    repo: &Path,
+    compose: &Path,
+    over: &Path,
+    executable: &OsString,
+    names: BTreeSet<String>,
+    ports: &Settings,
+) -> Result<(), String> {
+    let compose = local_compose_file(repo, compose)?;
+    let (command, project) = compose_command(repo, &compose, over, executable, &OsString::new())?;
+    check_running_ports(repo, &compose, &command, &project, names, ports)
+}
+
+fn check_running_ports(
+    repo: &Path,
+    compose: &Path,
+    command: &[String],
+    project: &str,
+    names: BTreeSet<String>,
+    ports: &Settings,
+) -> Result<(), String> {
+    check_running_assignments(repo, command, names, ports)?;
+    let requests = bindings(repo, command, ports)?;
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let running = compose_docker::running_records(repo)?;
+    requests
+        .iter()
+        .try_for_each(|request| check_running_binding(&running, request, project, compose))
+}
+
+fn check_running_assignments(
+    repo: &Path,
+    command: &[String],
+    names: BTreeSet<String>,
+    ports: &Settings,
+) -> Result<(), String> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let (published, _) = discover(repo, command, names, ports)?;
+    if let Some(name) = published.keys().find(|name| !ports.contains_key(*name)) {
+        return Err(format!("Missing isolated port assignment for {name}. Validate the selected worktree services before retrying."));
+    }
+    verify_assignments(repo, command, ports, &published)
+}
+
+fn check_running_binding(
+    running: &[Value],
+    request: &PortRequest,
+    project: &str,
+    compose: &Path,
+) -> Result<(), String> {
+    let mut owned = running
+        .iter()
+        .filter(|record| owns_request(record, request, project, compose))
+        .peekable();
+    if owned.peek().is_some() && owned.all(|record| port_is_bound(&[record], request)) {
+        return Ok(());
+    }
+    Err(format!(
+        "Running Compose service {} does not publish the configured {} port {}. Check the existing stack and worktree assignments.",
+        request.service, request.protocol, request.port,
+    ))
 }
 
 fn available(

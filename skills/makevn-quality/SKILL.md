@@ -21,11 +21,15 @@ Load [makevn-test](../makevn-test/SKILL.md) for verification and
 | Install CRAP analyzer | `makevn crap install-analyzer` | `crap_install_analyzer` | Pinned download passes SHA-256 verification |
 | Mutation | `makevn mutation` | `mutation` | Supported PIT report and requested result |
 
-Batch edits before formatting. Use MCP format with module set to the owning
-reactor selectors and apply enabled for implementation fixes. Check-only
-requests must not write. Inspect the diff. Do not alternate apply and check
-on unchanged inputs or format before every test. Use one scoped recovery
-after an actual formatter failure, then retry the original test without fast.
+Batch edits and apply supported formatting to the files you touched before
+verification during implementation. Use MCP `format` with `files` as an array
+of checkout-relative paths and `apply: true`. The CLI uses repeatable
+`--files PATH` and `--apply`. Use `scope: "changed"` (`--scope changed`) only
+when all staged, unstaged and unignored new files in the worktree are in scope.
+`files` and `scope` are mutually exclusive. Scoped formatting runs in a private
+copy and applies changes only to selected files. Omit `apply` for a check.
+Inspect the diff and reuse a successful apply while inputs are unchanged. On a
+formatter failure, apply one scoped fix and retry the original test without fast.
 Omit mvnd. The installed daemon is selected automatically.
 
 For Checkstyle, inspect doctor's `Checkstyle support: yes` signal (CLI JSON:

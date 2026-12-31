@@ -212,6 +212,23 @@ fn failed_execution_suggests_the_registered_log_query_and_preserves_guidance() {
     let guidance = result["structuredContent"]["nextSuggestion"]
         .as_str()
         .unwrap();
-    assert!(guidance.contains(&format!("execution_logs {}", json!({"executionId":id}))));
+    assert!(guidance.contains(&format!(
+        "execution_logs {}",
+        json!({"executionId":id, "stream":"maven"})
+    )));
     assert!(guidance.starts_with("Check the compiler error."));
+
+    let mut result = json!({"structuredContent":{
+        "nextSuggestion":"Check the supervisor.",
+        "diagnosticStream":"supervisor"
+    }});
+    suggest_execution_logs(&mut result, &record);
+    let guidance = result["structuredContent"]["nextSuggestion"]
+        .as_str()
+        .unwrap();
+    assert!(guidance.contains(&format!(
+        "execution_logs {}",
+        json!({"executionId":id, "stream":"supervisor"})
+    )));
+    assert!(guidance.contains(&format!("execution-logs {id} --stream supervisor")));
 }

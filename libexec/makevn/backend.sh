@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
     --compose-file)
       backend_require_value "--compose-file" "${2:-}"
       case "${COMMAND}" in
-        verify|verify-it|verify-it-coverage|docker-*|karate-docker-*) ;;
+        test|verify|verify-it|verify-it-coverage|verify-changes|docker-*|karate-docker-*) ;;
         *) makevn_die "--compose-file is unavailable for ${COMMAND}" ;;
       esac
       [[ "$2" == none || ( "$2" == /* && -f "$2" ) ]] || makevn_die "--compose-file requires an absolute existing file path or none"

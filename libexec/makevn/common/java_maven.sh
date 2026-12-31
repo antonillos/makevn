@@ -168,6 +168,12 @@ makevn_maven_executable() {
   printf '%s\n' mvn
 }
 
+# Sets the caller's Maven argument array through the native argument planner.
+makevn_apply_maven_run_options() {
+  [[ "${MAKEVN_RUN_OFFLINE:-}" == true || -n "${MAKEVN_RUN_MAVEN_REPOSITORY:-}" || -n "${MAKEVN_RUN_LOCAL_CONTAINERS:-}" ]] || return 0
+  makevn_read_maven_plan --makevn-maven-run-options "${maven_args[@]}"
+}
+
 makevn_run_in_context() {
   local repo_root="$1"
   local context="$2"
@@ -198,6 +204,9 @@ makevn_run_in_context() {
     makevn_die "Could not resolve ${context} JDK. Run 'makevn doctor' or configure .makevn/config first."
   fi
 
+  local -a maven_args=("$@")
+  makevn_apply_maven_run_options || return $?
+  set -- "${maven_args[@]}"
   makevn_check_maven_command "${maven_base_path}" "${command_cwd}" "${java_home}" "$@" || return $?
   set -- python3 "${MAKEVN_LIBEXEC_DIR}/common/maven_secrets.py" "$@"
   makevn_trace_command exec env JAVA_HOME="${java_home}" "$@"
@@ -556,7 +565,6 @@ makevn_run_selected_test() {
 
   shift 3
   makevn_load_profile "${repo_root}"
-  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
 
   maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
   if [[ -z "${maven_base_path}" ]]; then
@@ -576,7 +584,13 @@ makevn_run_selected_test() {
     full_test_class="${batch_filter}"
   fi
   if [[ "${test_mode}" == integration ]]; then
+    makevn_export_local_containers "${repo_root}" || return $?
+    local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")" || return $?
     makevn_load_config "${repo_root}"
+    if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true && -n "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" &&
+      "${MAKEVN_EXECUTION_COMPOSE_FILE}" != none ]]; then
+      cmd_docker_ps_required "${repo_root}" || return $?
+    fi
     # Propagate isolated worktree ports into the IT JVM environment so Spring
     # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
     makevn_load_isolated_ports "${repo_root}" \
@@ -840,7 +854,7 @@ makevn_run_verify_it_goal() {
   shift 2
 
   makevn_load_profile "${repo_root}"
-  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
+  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")" || return $?
   # Propagate isolated worktree ports into the IT JVM environment so Spring
   # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
   makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?

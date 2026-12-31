@@ -20,8 +20,26 @@ makevn_collect_focused_plan() {
   MAKEVN_VERIFY_CHANGES_SELECTED_PLAN="$(printf '%s\n' "${changed_paths}" | MAKEVN_CHANGES_EXPLAIN=false python3 "${SCRIPT_DIR}/common/changes_scope.py" "${git_root}" "${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}" "${comparison_base}" --selected-plan)" || return $?
 }
 
+makevn_read_comparison_option() {
+  if [[ "$1" == --base ]]; then
+    [[ -n "${2:-}" ]] || makevn_die "--base requires a commit reference"
+    MAKEVN_CHANGES_BASE="$2"
+    return
+  fi
+  [[ -n "${2:-}" ]] || makevn_die "$1 requires a value"
+  case "$1" in
+    --comparison)
+      case "$2" in
+        merge_base|direct|staged|worktree|merge_result) MAKEVN_CHANGES_COMPARISON="$2" ;;
+        *) makevn_die "Unknown change comparison: $2" ;;
+      esac
+      ;;
+    --head) MAKEVN_CHANGES_HEAD="$2" ;;
+  esac
+}
+
 makevn_changes_mode() {
-  local explicit_mode=''
+  local explicit_mode='' original_arg_count=$#
   MAKEVN_CHANGES_BASE=''
   MAKEVN_VERIFY_CHANGES_MODE=focused
   MAKEVN_VERIFY_CHANGES_MODE_ARGS=0
@@ -31,31 +49,31 @@ makevn_changes_mode() {
   MAKEVN_DEFER_GLOBAL_COVERAGE=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --base)
-        [[ $# -ge 2 && -n "$2" ]] || makevn_die "--base requires a commit reference"
-        MAKEVN_CHANGES_BASE="$2"
-        MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((MAKEVN_VERIFY_CHANGES_MODE_ARGS + 2))
-        shift 2
-        continue
+      --comparison|--head|--base)
+        makevn_read_comparison_option "$@" || return $?
+        shift
         ;;
       --explain) MAKEVN_CHANGES_EXPLAIN=true ;;
       --diagram) MAKEVN_CHANGES_DIAGRAM=true ;;
       --record-test-impact) MAKEVN_TEST_IMPACT_CAPTURE=true ;;
       --defer-global-coverage) MAKEVN_DEFER_GLOBAL_COVERAGE=true ;;
       --focused|--exhaustive|--changed-tests)
-        if [[ -n "${explicit_mode}" && "${explicit_mode}" != "$1" &&
-              "${explicit_mode} $1" == *--changed-tests* ]]; then
-          makevn_die "--changed-tests cannot be combined with --focused or --exhaustive"
-        fi
+        case "${explicit_mode}:$1" in
+          --changed-tests:--focused|--changed-tests:--exhaustive|--focused:--changed-tests|--exhaustive:--changed-tests)
+            makevn_die "--changed-tests cannot be combined with --focused or --exhaustive"
+            ;;
+        esac
         explicit_mode="$1"
         MAKEVN_VERIFY_CHANGES_MODE="${1#--}"
         ;;
       *) break ;;
     esac
-    MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((MAKEVN_VERIFY_CHANGES_MODE_ARGS + 1))
     shift
   done
-  [[ "${MAKEVN_TEST_IMPACT_CAPTURE}" != true || "${MAKEVN_VERIFY_CHANGES_MODE}" == focused ]] || makevn_die "--record-test-impact requires focused mode"
+  MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((original_arg_count - $#))
+  case "${MAKEVN_TEST_IMPACT_CAPTURE}:${MAKEVN_VERIFY_CHANGES_MODE}" in
+    true:changed-tests|true:exhaustive) makevn_die "--record-test-impact requires focused mode" ;;
+  esac
   makevn_validate_deferred_global_coverage
 }
 
@@ -64,7 +82,8 @@ makevn_run_changed_tests_stage() (
   local base="${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}"
   local -a reactor=(-pl "${MAKEVN_VERIFY_CHANGES_MODULE_SELECTION}" -am)
   makevn_validate_focused_flags ${cli_flags[@]+"${cli_flags[@]}"} ${prop_flags[@]+"${prop_flags[@]}"}
-  if makevn_verify_requires_boot_docker "${repo_root}"; then
+  if [[ "${MAKEVN_RUN_MANAGED_IT:-}" != true && -z "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" ]] &&
+    makevn_verify_requires_boot_docker "${repo_root}"; then
     cmd_docker_ps_required "${repo_root}" || return $?
   fi
   while IFS=$'\t' read -r owner tests; do

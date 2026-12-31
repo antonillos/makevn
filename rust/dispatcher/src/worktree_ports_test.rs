@@ -84,3 +84,78 @@ fn rejects_malformed_operations_and_invalid_lock_descriptors() {
         .unwrap_err()
         .contains("Could not lock Compose startup"));
 }
+
+#[test]
+fn running_port_verification_checks_saved_assignment_and_every_owned_replica() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    let repo = std::env::temp_dir().join(crate::mcp_execution::new_id().unwrap());
+    fs::create_dir(&repo).unwrap();
+    let repo = repo.canonicalize().unwrap();
+    let compose = repo.join("compose.yml");
+    let over = repo.join("absent.yml");
+    let executable = repo.join("compose");
+    fs::write(&compose, "ports: [\"${MAKEVN_TEST_DB_HOST_PORT}:5432\"]\n").unwrap();
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+if [ -f no-ports ]; then
+    printf '{"services":{}}\n'
+else
+    printf '{"services":{"db":{"ports":[{"published":"%s","target":5432}]}}}\n' "$MAKEVN_TEST_DB_HOST_PORT"
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let executable = executable.into_os_string();
+    let (_, project) =
+        compose_command(&repo, &compose, &over, &executable, &OsString::new()).unwrap();
+    let mut record = json!({
+        "Config": {"Labels": {
+            "com.docker.compose.project": project,
+            "com.docker.compose.service": "db",
+            "com.docker.compose.project.config_files": compose,
+            "com.docker.compose.project.working_dir": repo
+        }},
+        "NetworkSettings": {"Ports": {
+            "5432/tcp": [{"HostIp": "0.0.0.0", "HostPort": "34567"}]
+        }}
+    });
+    let bound = record.clone();
+    record["NetworkSettings"]["Ports"] = json!({});
+    let _runner = compose_docker::chain_fixtures::Scoped::install(move |repo, argv| {
+        let stdout = match argv {
+            ["docker", "ps", "-q"] => b"id\n".to_vec(),
+            ["docker", "inspect", "id"] if repo.join("unbound").exists() => {
+                serde_json::to_vec(&[&bound, &record]).unwrap()
+            }
+            ["docker", "inspect", "id"] => serde_json::to_vec(&[&bound]).unwrap(),
+            ["docker", "context", "inspect", ..] => b"unix:///fake/docker.sock\n".to_vec(),
+            _ => panic!("unexpected Docker query: {argv:?}"),
+        };
+        Some(Output {
+            status: ExitStatus::from_raw(0),
+            stdout,
+            stderr: Vec::new(),
+        })
+    });
+
+    assert!(verify_running(&repo, &compose, &over, &executable)
+        .unwrap_err()
+        .contains("Missing isolated port assignment for MAKEVN_TEST_DB_HOST_PORT"));
+    let state = compose_docker::worktree_port_file(&repo, &compose);
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(state, r#"{"MAKEVN_TEST_DB_HOST_PORT":"34567"}"#).unwrap();
+    verify_running(&repo, &compose, &over, &executable).unwrap();
+    fs::write(repo.join("unbound"), "").unwrap();
+    assert!(verify_running(&repo, &compose, &over, &executable)
+        .unwrap_err()
+        .contains("does not publish the configured tcp port 34567"));
+    fs::write(&compose, "services: {}\n").unwrap();
+    fs::write(repo.join("no-ports"), "").unwrap();
+    verify_running(&repo, &compose, &over, &executable).unwrap();
+    fs::remove_dir_all(repo).unwrap();
+}

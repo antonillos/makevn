@@ -330,6 +330,9 @@ makevn_run_logged_in_context() {
 
   makevn_test_process_preflight "${repo_root}" "${command_key}" || return $?
   shift 6
+  local -a maven_args=("$@")
+  makevn_apply_maven_run_options || return $?
+  set -- "${maven_args[@]}"
   makevn_kafka_preflight "${repo_root}" "${command_key}" "$@" || return $?
   if [[ "${watch_test_jvms}" == true ]]; then
     set -- python3 "${MAKEVN_LIBEXEC_DIR}/common/test_processes.py" watch "${repo_root}" -- "$@"

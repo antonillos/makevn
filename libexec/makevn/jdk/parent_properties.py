@@ -26,7 +26,10 @@ def repository_settings():
         if location:
             repository = Path(location.replace("${user.home}", str(Path.home()))).expanduser()
         central = root.findtext("offline", "false").strip().lower() != "true" and not root.findall("mirrors/mirror")
-    return repository, central
+    repository_override = os.environ.get("MAKEVN_RUN_MAVEN_REPOSITORY")
+    if repository_override:
+        repository = Path(repository_override)
+    return repository, central and os.environ.get("MAKEVN_RUN_OFFLINE") != "true"
 
 
 def artifact_path(parent):

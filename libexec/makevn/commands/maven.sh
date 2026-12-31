@@ -244,10 +244,25 @@ makevn_select_daemon() {
   fi
 }
 
+makevn_selected_tests_include_it() {
+  local maven_base_path module_path module_base_path package_name test_name test_mode selector
+  maven_base_path="$(makevn_detect_maven_base_path "$1")" || return 1
+  shift
+  for selector in "$@"; do
+    test_name="${selector%%#*}"
+    test_name="${test_name%%\$*}"
+    if makevn_resolve_test_class 2>/dev/null && [[ "${test_mode}" == integration ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 cmd_test() {
   local repo_root="$1"
   local fast_mode=false
-  local use_mvnd=false batch_filter=""
+  local use_mvnd=false batch_filter="" compose_file=""
+  local -a original_args=("${@:2}")
   local name_arg=""
   local test_name=""
   local failed_names=""
@@ -277,6 +292,15 @@ cmd_test() {
   if [[ ${#test_names[@]} -eq 0 ]]; then
     makevn_run_all_tests "${repo_root}"
     return $?
+  fi
+
+  if makevn_managed_it_requested && makevn_selected_tests_include_it "${repo_root}" "${test_names[@]}"; then
+    makevn_load_config "${repo_root}"
+    compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+    if [[ -f "${compose_file}" ]]; then
+      makevn_run_managed_it "${repo_root}" test "${compose_file}" "${original_args[@]}"
+      return $?
+    fi
   fi
 
   use_mvnd="$(makevn_select_daemon "$use_mvnd")"
@@ -374,7 +398,17 @@ cmd_verify_it() {
   shift
   [[ "${1:-}" == "--" ]] && shift
   makevn_reject_verify_skip_flags verify-it "$@"
-  if makevn_verify_requires_boot_docker "${repo_root}"; then
+  local compose_file=""
+  if makevn_managed_it_requested; then
+    makevn_load_config "${repo_root}"
+    compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+    if [[ -f "${compose_file}" ]]; then
+      makevn_run_managed_it "${repo_root}" verify-it "${compose_file}" -- "$@"
+      return $?
+    fi
+  fi
+  makevn_export_local_containers "${repo_root}" || return $?
+  if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true ]] && makevn_verify_requires_boot_docker "${repo_root}"; then
     cmd_docker_ps_required "${repo_root}" || return $?
   fi
   makevn_run_verify_it_goal "${repo_root}" verify-it "$@"
@@ -407,11 +441,21 @@ cmd_verify() {
   shift
   [[ "${1:-}" == "--" ]] && shift
   makevn_reject_verify_skip_flags verify "$@"
-  if makevn_verify_requires_boot_docker "${repo_root}"; then
+  local compose_file=""
+  if makevn_managed_it_requested; then
+    makevn_load_config "${repo_root}"
+    compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+    if [[ -f "${compose_file}" ]]; then
+      makevn_run_managed_it "${repo_root}" verify "${compose_file}" -- "$@"
+      return $?
+    fi
+  fi
+  makevn_export_local_containers "${repo_root}" || return $?
+  if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true ]] && makevn_verify_requires_boot_docker "${repo_root}"; then
     cmd_docker_ps_required "${repo_root}" || return $?
   fi
   makevn_load_profile "${repo_root}"
-  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
+  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")" || return $?
   # Propagate isolated worktree ports into the IT JVM environment so Spring
   # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
   makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
@@ -478,7 +522,8 @@ cmd_format() {
   local use_daemon=false module=""
   local maven_base_path=""
   local goal=""
-  local -a extra_args
+  local scope=""
+  local -a files=() extra_args
 
   shift
   extra_args=()
@@ -492,6 +537,16 @@ cmd_format() {
         module="${2:-}"
         [[ "${module}" =~ ^[[:alnum:]_.:/][[:alnum:]_.:/-]*(,[[:alnum:]_.:/][[:alnum:]_.:/-]*)*$ ]] ||
           makevn_die "format --module requires comma-separated Maven modules"
+        shift 2
+        ;;
+      --files)
+        [[ $# -ge 2 && -n "$2" ]] || makevn_die "--files requires a checkout-relative path"
+        files+=("$2")
+        shift 2
+        ;;
+      --scope)
+        [[ "${2:-}" == changed ]] || makevn_die "format --scope requires changed"
+        scope=changed
         shift 2
         ;;
       --mvnd)
@@ -508,6 +563,13 @@ cmd_format() {
         ;;
     esac
   done
+
+  if [[ -n "${scope}" || ${#files[@]} -gt 0 ]]; then
+    [[ -n "${MAKEVN_RUST_RUNTIME:-}" ]] || makevn_die "Scoped formatting requires the MakeVN Rust runtime"
+    "${MAKEVN_RUST_RUNTIME}" --makevn-scoped-format "${repo_root}" "${apply}" "${scope}" "${module}" "${use_daemon}" \
+      ${files[@]+"${files[@]}"} -- ${extra_args[@]+"${extra_args[@]}"}
+    return $?
+  fi
 
   maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
   [[ -n "${maven_base_path}" ]] || makevn_die "No Maven project detected in ${repo_root}"

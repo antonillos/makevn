@@ -12,6 +12,7 @@ pub(super) fn command_help(
         "execution-logs" => Some(("makevn execution-logs ID [--step N] [--tail N] [--contains TEXT] [--stream NAME] [--paginate] [--cursor TOKEN]", "Read captured logs from a recorded MCP execution as JSON.", &[])),
         "execution-cleanup" => Some(("makevn execution-cleanup [--retention-days DAYS] [--dry-run]", "Remove expired execution records and owned logs. Outputs JSON counts and candidate paths.", &["--retention-days DAYS  Retention period (MAKEVN_RETENTION_DAYS or 3 days)", "--dry-run  List candidates without deleting files"])),
         "help" => Some(("makevn help", "Print the full makevn help.", &[])),
+        "capabilities" => Some(("makevn capabilities [--json]", "List installed operations, typed options and execution effects as JSON.", &[])),
         "agent" => Some(("makevn agent <install|status> <opencode|codex> [--scope global|project] | makevn agent upgrade [--scope global|project]", "Register MCP and six workflow skills, upgrade the existing integration (project before global), or inspect registration without changes. Installation does not prove a running client loaded a skill.", &["--scope global|project  Select configuration and skills scope; status requires it."])),
         "doctor" => Some(("makevn [--repo PATH] doctor [--compact] [--reset-config | --compose-env-file PATH | --compose-ports JSON]", "Inspect repository setup and makevn configuration.", &["--compact  Print brief, noninteractive setup advice", "--compose-env-file PATH  Select the shared Compose environment file (empty restores discovery)", "--compose-ports JSON  Validate and save proposed Compose host ports", "--reset-config  Back up settings and ask setup questions again (interactive CLI only)"])),
         "init" => Some(("makevn [--repo PATH] init [--dry-run] [--force]", "Initialize .makevn configuration for the repository.", &["--dry-run  Show what would change without writing files", "--force    Refresh existing generated files"])),
@@ -157,6 +158,7 @@ use std::io::{self, IsTerminal};
 
 const COMMANDS: &[&str] = &[
     "agent",
+    "capabilities",
     "doctor",
     "init",
     "refresh",
@@ -350,6 +352,19 @@ fn render_command(command: &str, color: bool) -> Option<String> {
         .copied()
         .filter(|flag| !flag.starts_with("--compact ") && !flag.starts_with("--tail "))
         .collect();
+    if crate::run_options::maven_command(command) {
+        flags.extend([
+            "--offline  Run Maven offline using dependencies available in the selected local repository",
+            "--local-repository MODE  Use Maven's default, a worktree cache, or an isolated repository (default, worktree, isolated)",
+            "--local-containers BOOL  Override the local-container preference for this run",
+        ]);
+    }
+    if crate::run_options::managed_it_command(command) {
+        flags.push("--managed-it  Manage integration test services and clean up resources started for this run");
+    }
+    if matches!(command, "test" | "verify-changes") {
+        flags.push("--compose-file PATH  Override the selected boot Compose file for this run (absolute path or none)");
+    }
     if command == "verify-changes" {
         flags.extend([
             "--base REF  Explicit local comparison reference; use the same base in preview and metrics",

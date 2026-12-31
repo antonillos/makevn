@@ -45,7 +45,15 @@ fn linked_json_can_update_real_jsonc_destination_without_replacing_link() {
     let (scope, configs) = select(None, &paths, &mut &b"1\n"[..], &mut output).unwrap();
     assert_eq!(scope, Scope::Project);
     assert_eq!(configs, vec![(Client::OpenCode, destination.clone())]);
-    finish(scope, &configs, &paths.home, &paths.repo, &paths.source).unwrap();
+    finish(
+        scope,
+        &configs,
+        &paths.home,
+        &paths.repo,
+        &paths.codex_home,
+        &paths.source,
+    )
+    .unwrap();
     assert_eq!(
         fs::read_link(&alias).unwrap(),
         PathBuf::from("../opencode.jsonc")
@@ -75,7 +83,15 @@ fn selection_offers_global_and_separate_jsonc_without_touching_link_destination(
     let mut output = Vec::new();
     let (scope, configs) = select(None, &paths, &mut &b"2\n"[..], &mut output).unwrap();
     assert_eq!(configs, vec![(Client::OpenCode, jsonc.clone())]);
-    finish(scope, &configs, &paths.home, &paths.repo, &paths.source).unwrap();
+    finish(
+        scope,
+        &configs,
+        &paths.home,
+        &paths.repo,
+        &paths.codex_home,
+        &paths.source,
+    )
+    .unwrap();
     assert_eq!(fs::read(&linked).unwrap(), before);
     let (_, configs) = select(None, &paths, &mut &b"4\n"[..], &mut Vec::new()).unwrap();
     assert_eq!(configs, vec![(Client::OpenCode, global)]);
@@ -203,7 +219,15 @@ fn linked_global_directory_skips_absent_alternatives_and_keeps_project_choice() 
         select(Some(Scope::Global), &paths, &mut &b"1\n"[..], &mut output).unwrap();
     assert_eq!(scope, Scope::Global);
     assert_eq!(configs, vec![(Client::OpenCode, destination.clone())]);
-    finish(scope, &configs, &paths.home, &paths.repo, &paths.source).unwrap();
+    finish(
+        scope,
+        &configs,
+        &paths.home,
+        &paths.repo,
+        &paths.codex_home,
+        &paths.source,
+    )
+    .unwrap();
     assert_eq!(fs::read_link(&alias).unwrap(), directory);
     assert!(!alias.join("opencode.json").exists());
     assert!(String::from_utf8(output)

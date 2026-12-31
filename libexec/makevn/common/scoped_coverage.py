@@ -18,7 +18,16 @@ from changes_base import resolve
 VERSION = '0.8.14'
 
 
+def comparison_mode():
+    return os.environ.get('MAKEVN_CHANGES_COMPARISON', 'merge_base')
+
+
 def comparison_commit(repo, reference):
+    exact_base = os.environ.get('MAKEVN_EXACT_COMPARISON_BASE')
+    if comparison_mode() != 'merge_base':
+        if reference != exact_base:
+            raise ValueError('Run matching verification for the exact comparison')
+        return exact_base
     return resolve(repo, reference.removesuffix('...HEAD'))[1]
 
 
@@ -87,6 +96,8 @@ def prepare(repo, state, base, owners, sources, reference="HEAD"):
     manifest = {'status': 'pending', 'fingerprint': fingerprint(repo, base, inputs), 'inputs': inputs, 'base': str(base),
                 'owners': owners, 'sources': sources, 'comparison': comparison, 'comparison_head': comparison_head,
                 'comparison_base': comparison_commit(repo, reference),
+                'comparison_mode': comparison_mode(),
+                'comparison_paths': os.environ.get('MAKEVN_EXACT_COMPARISON_PATHS'),
                 'base_source': 'explicit' if os.environ.get('MAKEVN_CHANGES_BASE') else 'git-heuristic'}
     (state / 'run.json').write_text(json.dumps(manifest))
     for evidence in state.glob('evidence-*'):
@@ -203,6 +214,10 @@ def load(repo, state):
     manifest = json.loads((state / 'run.json').read_text())
     if manifest.get('legacy_html_cleanup'):
         raise ValueError('Focused HTML cleanup was interrupted; rerun makevn clean before using this evidence')
+    if manifest.get('comparison_mode', 'merge_base') != comparison_mode():
+        raise ValueError('Comparison mode differs from focused verification; rerun matching verification')
+    if comparison_mode() != 'merge_base' and manifest.get('comparison_paths') != os.environ.get('MAKEVN_EXACT_COMPARISON_PATHS'):
+        raise ValueError('Comparison paths differ from focused verification; rerun matching verification')
     if comparison_commit(repo, manifest['comparison']) != evidence_comparison_commit(repo, manifest):
         raise ValueError('Comparison base changed; rerun verify-changes')
     if manifest['status'] != 'success':

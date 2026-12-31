@@ -681,8 +681,7 @@ fn compact_lines(snapshot: &Value) -> Vec<String> {
 
 /// The paired full item order, mirroring `print_doctor` exactly.
 fn full_lines(snapshot: &Value) -> Vec<String> {
-    let analysis = &snapshot["repository_analysis"];
-    let statics: [(&str, &str); 10] = [
+    let fields = [
         ("Repo root", "repo_root"),
         ("Java Maven repo", "java_maven_repo"),
         ("Maven base path", "maven_base_path"),
@@ -693,15 +692,11 @@ fn full_lines(snapshot: &Value) -> Vec<String> {
         ("Checkstyle support", "checkstyle_available"),
         ("Code .tool-versions", "code_tool_versions"),
         ("Code Java version", "code_java_version"),
-    ];
-    let maven: [(&str, &str); 5] = [
         ("Code Maven version", "code_maven_diagnostic"),
         ("Compatible code JAVA_HOMEs", "compatible_code_java_homes"),
         ("Compile profile", "compile_profile"),
         ("Configure Karate profiles", "karate_profiles_constant"),
         ("crap4java analyzer", "crap4java_analyzer"),
-    ];
-    let detected: [(&str, &str); 9] = [
         ("Detected app health URL", "detected_app_health_url"),
         (
             "Detected coverage activation",
@@ -717,8 +712,6 @@ fn full_lines(snapshot: &Value) -> Vec<String> {
         ("Detected Maven prop flags", "detected_maven_prop_flags"),
         ("Detected workflow files", "detected_workflow_files"),
         ("Docker compose file", "docker_compose_file"),
-    ];
-    let compose: [(&str, &str); 9] = [
         ("Compose project scope", "..compose_project_scope"),
         ("Docker e2e compose file", "docker_e2e_compose_file"),
         ("JaCoCo report dir", "jacoco_report_dir"),
@@ -731,8 +724,6 @@ fn full_lines(snapshot: &Value) -> Vec<String> {
             "Karate profiles candidates",
             "karate_app_profiles_candidates",
         ),
-    ];
-    let tail_items: [(&str, &str); 12] = [
         ("Karate profiles source", "karate_app_profiles_source"),
         ("LOCAL_CONTAINERS default", "local_containers_default"),
         ("Mutation testing (PIT)", "mutation_available"),
@@ -744,33 +735,56 @@ fn full_lines(snapshot: &Value) -> Vec<String> {
         ("Run command configured", "run_command_configured"),
         ("Test profile", "test_profile"),
         ("Verify profile", "verify_profile"),
-        ("", ""),
     ];
     let mut lines = vec![header("Repository analysis")];
-    for group in [
-        &statics[..],
-        &maven[..],
-        &detected[..],
-        &compose[..],
-        &tail_items[..],
-    ] {
-        for (label, key) in group.iter() {
-            if label.is_empty() {
-                continue;
-            }
-            lines.push(item(label, &report_value(snapshot, key)));
-        }
+    lines.extend(fields.map(|(label, key)| item(label, &report_value(snapshot, key))));
+    if let Some(runtime) = snapshot.get("runtime") {
+        append_runtime_lines(runtime, &mut lines);
     }
     lines.extend(java_details(snapshot));
-    if analysis["mutation_available"].as_str() == Some("yes") {
-        let goal = value(analysis, "mutation_goal");
-        if !goal.is_empty() {
-            lines.push(detail(&format!("  goal: {goal}")));
-        }
-    }
+    lines.extend(mutation_goal_line(&snapshot["repository_analysis"]));
     lines.extend(suggestions(snapshot));
     lines.extend(java_error(snapshot));
     lines
+}
+
+fn append_runtime_lines(runtime: &Value, lines: &mut Vec<String>) {
+    let containers = &runtime["localContainers"];
+    let value = match containers["value"].as_str() {
+        Some("") => "empty",
+        Some(value) => value,
+        None if containers["status"] == "invalid" => "invalid",
+        None => "unset",
+    };
+    let source = containers["source"].as_str().unwrap_or("unavailable");
+    let conflict = if containers["conflict"] == true {
+        ", conflicting inputs"
+    } else {
+        ""
+    };
+    lines.push(item(
+        "Effective LOCAL_CONTAINERS",
+        &format!("{value} ({source}{conflict})"),
+    ));
+    let readiness = &runtime["readiness"];
+    lines.extend(readiness_line(readiness));
+}
+
+fn readiness_line(readiness: &Value) -> Option<String> {
+    let status = readiness["status"].as_str()?;
+    let description = match status {
+        "check_required" => "run makevn docker-ps-required --compose boot in this worktree",
+        "disabled" => "Compose disabled",
+        "unselected" => "no boot Compose file selected",
+        _ => readiness["diagnostic"].as_str().unwrap_or(status),
+    };
+    Some(item("Docker readiness", description))
+}
+
+fn mutation_goal_line(analysis: &Value) -> Option<String> {
+    let goal = value(analysis, "mutation_goal");
+    (analysis["mutation_available"].as_str() == Some("yes") && !goal.is_empty())
+        .then(|| detail(&format!("  goal: {goal}")))
 }
 
 /// The `Doctor build` line when this run reanalyzed the repository.

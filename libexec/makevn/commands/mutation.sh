@@ -104,6 +104,7 @@ cmd_mutation() {
   fi
 
   java_home="$(makevn_effective_java_home "${repo_root}" code "${maven_base_path}" || true)"
+  makevn_apply_maven_run_options || return $?
   maven_args=(python3 "${MAKEVN_LIBEXEC_DIR}/common/maven_secrets.py" "${maven_args[@]}")
   [[ -n "${java_home}" ]] || makevn_die "Could not resolve code JDK."
 

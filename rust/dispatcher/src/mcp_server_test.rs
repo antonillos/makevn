@@ -370,6 +370,55 @@ fn changed_code_tools_share_typed_base_and_forward_it_before_mode() {
 }
 
 #[test]
+fn composite_run_options_inherit_and_preserve_explicit_overrides() {
+    let args = json!({
+        "offline": true,
+        "local-containers": false,
+        "local-repository": "worktree",
+        "steps": [
+            {"tool":"compile"},
+            {"tool":"test", "arguments":{"offline":false,"local-containers":true}},
+        ],
+    });
+    let output =
+        super::handle_composite_run(Path::new("/bin/echo"), args.as_object().unwrap()).unwrap();
+    let summary: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let prepare = summary["steps"][0]["output"].as_str().unwrap();
+    let test = summary["steps"][1]["output"].as_str().unwrap();
+    assert!(prepare.contains("--offline"));
+    assert!(prepare.contains("--local-containers false"));
+    assert!(prepare.contains("--local-repository worktree"));
+    assert!(!test.contains("--offline"));
+    assert!(test.contains("--local-containers true"));
+    assert!(test.contains("--local-repository worktree"));
+}
+
+#[test]
+fn composite_isolated_repository_is_scoped_to_worktree_and_cleaned() {
+    let repo = native_doctor_repo("composite-repository")
+        .canonicalize()
+        .unwrap();
+    let isolated = json!({"local-repository": "isolated"});
+    let args = isolated.as_object().unwrap();
+    let mut repositories = super::CompositeRepositories::new();
+    let first = super::isolated_step_repository(repo.to_str(), args, Some(&mut repositories))
+        .unwrap()
+        .unwrap()
+        .to_path_buf();
+    let second = super::isolated_step_repository(repo.to_str(), args, Some(&mut repositories))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, second);
+    assert!(first.is_dir());
+    assert!(super::isolated_step_repository(repo.to_str(), args, None)
+        .unwrap()
+        .is_none());
+    drop(repositories);
+    assert!(!first.exists());
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn changed_code_composite_preserves_each_steps_base_and_repository() {
     let args = json!({"repo":"/global", "steps":[
         {"tool":"verify_changes_preview", "arguments":{"repo":"/review", "base":"origin/develop"}},
@@ -402,13 +451,19 @@ fn changed_code_composite_preserves_each_steps_base_and_repository() {
 #[test]
 fn workflow_step_rejects_missing_or_unknown_tool_before_starting_process() {
     let missing_binary = Path::new("/missing-makevn-binary");
-    let error = super::execute_single_step(missing_binary, &json!({}), None, false)
+    let error = super::execute_single_step(missing_binary, &json!({}), None, false, None)
         .err()
         .unwrap();
     assert_eq!(error, "each step must have a 'tool' field");
-    let error = super::execute_single_step(missing_binary, &json!({"tool":"unknown"}), None, false)
-        .err()
-        .unwrap();
+    let error = super::execute_single_step(
+        missing_binary,
+        &json!({"tool":"unknown"}),
+        None,
+        false,
+        None,
+    )
+    .err()
+    .unwrap();
     assert_eq!(error, "unknown makevn tool in step: unknown");
 }
 
@@ -572,6 +627,30 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
 
     fs::remove_file(bin).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn capabilities_report_workflow_and_command_effects() {
+    let result =
+        super::handle_tool_call(Path::new("/bin/echo"), &json!({"name": "capabilities"})).unwrap();
+    let catalog: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let operations = catalog["operations"].as_array().unwrap();
+    let effects = |tool: &str| {
+        &operations
+            .iter()
+            .find(|operation| operation["tool"] == tool)
+            .unwrap()["executionEffects"]
+    };
+    assert_eq!(effects("composite_run"), &json!({"dependsOnSteps": true}));
+    assert_eq!(effects("build")["mavenPackage"], "runs");
+    assert_eq!(effects("verify")["mavenPackage"], "may_run");
+    assert_eq!(effects("jacoco_inspect")["dependencyNetwork"], "may_access");
+    assert_eq!(effects("init")["repositoryIntegrationInstall"], true);
+    assert_eq!(
+        effects("doctor")["dependencyNetwork"],
+        "may_inspect_parent_metadata"
+    );
+    assert_eq!(effects("capabilities")["dependencyNetwork"], "none");
 }
 
 #[test]
@@ -1877,6 +1956,7 @@ fn valid_workflow_execution_errors_remain_failed_tool_results() {
         &json!({"tool":"clean"}),
         None,
         false,
+        &mut super::CompositeRepositories::new(),
     );
     assert_eq!(result.exit_code, -1);
     assert!(result.output.contains("failed to execute makevn"));
