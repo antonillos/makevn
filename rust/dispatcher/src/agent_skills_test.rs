@@ -69,6 +69,36 @@ fn refuses_unmanaged_empty_or_populated_directories_and_added_files() {
 }
 
 #[test]
+fn warns_about_separate_legacy_skills_and_ignores_aliases() {
+    let fixture = Fixture::new();
+    let source = fixture.bundle();
+    let target = fixture.0.join(".agents/skills");
+    let legacy = fixture.0.join(".codex/skills");
+    let old = legacy.join("makevn");
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir(legacy.join("makevn-test")).unwrap();
+    fs::write(old.join("SKILL.md"), "legacy customization").unwrap();
+
+    let warnings: Vec<_> = legacy_skill_warnings(&target, &legacy).collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains(old.to_str().unwrap()));
+    assert!(warnings[0].contains(target.join("makevn").to_str().unwrap()));
+    assert!(warnings[0].contains("preserving any local changes"));
+
+    agent_transaction::apply(prepare(&source, &target, "1").unwrap()).unwrap();
+    agent_transaction::apply(prepare(&source, &target, "2").unwrap()).unwrap();
+    assert_eq!(legacy_skill_warnings(&target, &legacy).count(), 1);
+    assert_eq!(
+        fs::read(old.join("SKILL.md")).unwrap(),
+        b"legacy customization"
+    );
+
+    fs::remove_dir_all(&old).unwrap();
+    std::os::unix::fs::symlink(target.join("makevn"), old).unwrap();
+    assert_eq!(legacy_skill_warnings(&target, &legacy).count(), 0);
+}
+
+#[test]
 fn rejects_symlinks_invalid_metadata_and_manifests() {
     let fixture = Fixture::new();
     let source = fixture.bundle();

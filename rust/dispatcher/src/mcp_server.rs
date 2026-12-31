@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -47,7 +48,7 @@ pub(crate) fn tool_validation_response(
         .iter()
         .find(|spec| spec.name == tool)
         .into_iter()
-        .flat_map(|spec| spec.options.iter())
+        .flat_map(ToolSpec::all_options)
         .filter(|option| normalize(option.name) == normalized_argument)
         .collect();
     structured["nextSuggestion"] = json!(if let [option] = candidates.as_slice() {
@@ -84,7 +85,9 @@ fn result_properties(tool: &str) -> Value {
             "properties": {"output": {"type": "string"}, "workflow": {"type": "null"}}},
         "nextSuggestion": {"type": "string"},
         "approvalRequest": {"type": "object", "required": ["question", "choices", "tool", "arguments"]},
-        "errorCode": {"enum": [crate::mcp_doctor::STALE_SETUP_TOKEN, "UNKNOWN_ARGUMENT"]},
+        "errorCode": {"enum": [crate::mcp_doctor::STALE_SETUP_TOKEN, "UNKNOWN_ARGUMENT",
+            "SUPERVISOR_FAILED", "MAVEN_OFFLINE_DEPENDENCY", "MAVEN_LOCAL_REPOSITORY_UNAVAILABLE", "JDK_UNAVAILABLE"]},
+        "diagnosticStream": {"enum": ["stderr", "supervisor", "maven"]},
         "argument": {"type": "string"},
         "executionId": {"type": "string"},
         "executionState": {"enum": ["queued", "running", "cancelling", "succeeded", "failed", "cancelled"]}
@@ -108,12 +111,14 @@ fn result_properties(tool: &str) -> Value {
             properties["compose_project_scope"] = json!({"type": "string"});
             properties["compose_worktree_ports"] = json!({"type": ["object", "null"]});
             properties["compose_env_file"] = json!({"type": "string"});
+            properties["runtime"] = json!({"type": "object"});
             properties["docker_bind_mounts"] = json!({"type": "object"});
             properties["docker_e2e_compose"] = json!({"type": ["object", "null"]});
             properties["suggested_next_step"] = json!({"type": "object"});
             properties["mvnd"] = json!({"type": "object"});
         }
         "test_impact_preview" => properties["graph"] = json!({"type": "object"}),
+        "capabilities" => properties["capabilities"] = json!({"type": "object"}),
         "karate_docker_reset" => {
             properties["untrustedData"]["properties"]["resetReadiness"] =
                 karate_reset_readiness_schema();
@@ -394,6 +399,12 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
         "untrustedData": {"output": if workflow.is_some() { "" } else { &output }, "workflow": workflow},
         "nextSuggestion": result_guidance(tool, result)
     });
+    if tool == "capabilities" && !failed {
+        structured["capabilities"] = capabilities();
+    }
+    if failed && workflow.is_none() {
+        attach_failure_hint(&mut structured, &result.output);
+    }
     if structured["untrustedData"]["workflow"]["setupPending"] == true {
         structured["message"] = json!("Workflow stopped for pending doctor configuration.");
         structured["nextSuggestion"] = json!(format!(
@@ -423,6 +434,14 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
     attach_release_preview(&mut structured, tool, failed, &output);
     json!({"content": [{"type": "text", "text": structured.to_string()}],
         "structuredContent": structured, "isError": failed})
+}
+
+fn attach_failure_hint(result: &mut Value, output: &str) {
+    if let Some(hint) = crate::failure_hints::classify(output) {
+        result["errorCode"] = json!(hint.code);
+        result["diagnosticStream"] = json!(hint.stream);
+        result["nextSuggestion"] = json!(hint.next);
+    }
 }
 
 fn attach_release_preview(result: &mut Value, tool: &str, failed: bool, output: &str) {
@@ -549,6 +568,7 @@ fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallR
             "compose_project_scope",
             "compose_worktree_ports",
             "compose_env_file",
+            "runtime",
             "docker_bind_mounts",
             "docker_e2e_compose",
             "analysis_status",
@@ -893,6 +913,9 @@ fn step_tool_result(i: usize, tool: &str, result: &ToolCallResult) -> Value {
 
 fn workflow_step_result(i: usize, tool: &str, result: &ToolCallResult, params: &Value) -> Value {
     let mut step = step_tool_result(i, tool, result);
+    if result.exit_code != 0 {
+        attach_failure_hint(&mut step, &result.output);
+    }
     attach_format_paths(&mut step, tool, result, params);
     if tool == "verify_changes_preview" && params["arguments"]["diagram"] == true {
         let output = step["output"].as_str().unwrap_or_default().to_owned();
@@ -943,6 +966,79 @@ struct ToolOption {
     ty: &'static str,
     description: &'static str,
     required: bool,
+}
+
+const EXECUTION_OPTIONS: &[ToolOption] = &[
+    ToolOption { name: "local-containers", ty: "boolean", description: "Override the worktree local-container preference for this run. Explicit false is supported.", required: false },
+    ToolOption { name: "offline", ty: "boolean", description: "Run Maven offline using dependencies already in the selected local repository.", required: false },
+    ToolOption { name: "local-repository", ty: "string", description: "Use Maven's default, a cache in this worktree, or a fresh isolated local repository.", required: false },
+    ToolOption { name: "managed-it", ty: "boolean", description: "Manage integration test services for this verification and clean up resources started for this run.", required: false },
+];
+
+const SCOPE_OPTIONS: &[ToolOption] = &[
+    ToolOption {
+        name: "files",
+        ty: "array",
+        description: "Explicit worktree source file paths for scoped formatting.",
+        required: false,
+    },
+    ToolOption {
+        name: "scope",
+        ty: "string",
+        description: "Use changed-file scope for formatting.",
+        required: false,
+    },
+    ToolOption {
+        name: "comparison",
+        ty: "string",
+        description: "Explicit Git comparison mode.",
+        required: false,
+    },
+    ToolOption {
+        name: "head",
+        ty: "string",
+        description: "Explicit local Git head commit reference.",
+        required: false,
+    },
+];
+
+const COMPARISON_MODES: &[&str] = &["direct", "merge_base", "staged", "worktree", "merge_result"];
+
+impl ToolSpec {
+    fn accepts_execution_option(&self, name: &str) -> bool {
+        let command = self.command.first().copied().unwrap_or_default();
+        if name == crate::run_options::MANAGED_IT {
+            crate::run_options::managed_it_command(command) || properties_for_workflow(self)
+        } else {
+            crate::run_options::maven_command(command) || properties_for_workflow(self)
+        }
+    }
+
+    fn accepts_scope_option(&self, name: &str) -> bool {
+        match name {
+            "files" | "scope" => self.name == "format",
+            "comparison" | "head" => matches!(
+                self.name,
+                "verify_changes" | "verify_changes_preview" | "coverage_changes" | "crap_changes"
+            ),
+            _ => false,
+        }
+    }
+
+    fn all_options(&self) -> impl Iterator<Item = &ToolOption> {
+        self.options
+            .iter()
+            .chain(
+                EXECUTION_OPTIONS
+                    .iter()
+                    .filter(|option| self.accepts_execution_option(option.name)),
+            )
+            .chain(
+                SCOPE_OPTIONS
+                    .iter()
+                    .filter(|option| self.accepts_scope_option(option.name)),
+            )
+    }
 }
 
 const COMMON_REPO: ToolOption = ToolOption {
@@ -1031,6 +1127,7 @@ const CLEAN_GENERATED_CONTRACT_TARGETS: ToolOption = ToolOption {
     required: false,
 };
 const TOOL_SPECS: &[ToolSpec] = &[
+    ToolSpec { name: "capabilities", description: "List installed MakeVN operations, typed options and write behavior. No repository is needed.", command: &["capabilities"], options: &[] },
     ToolSpec { name: "doctor", description: "Inspect a Java/Maven repository noninteractively. Run first for worktree setup and follow the initialization recommendation. Continue from the updated diagnosis returned by successful init or doctor_configure. Use format, checkstyle and test results for their outcomes. Rerun doctor when setup or prerequisites change, a setup token becomes stale, or a diagnostic calls for reassessment. When interactive_setup.required is true, ask the user the structured questions together, then submit their answers through doctor_configure with setupToken. Suggested values require user confirmation. Continue only after setup is ready; no interactive terminal is required.", command: &["doctor"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "doctor_configure", description: "Save user-confirmed setup answers and explicit worktree preferences without a terminal. Follow initialization first. Pass the latest setupToken and answers keyed by question or supported preference; never guess values. Validates all answers before changing config and returns an updated diagnosis. Stale or invalid submissions leave configuration unchanged.", command: &["doctor"], options: &[COMMON_REPO, ToolOption { name: "setupToken", ty: "string", description: "Token from the latest doctor's interactive_setup", required: true }, ToolOption { name: "answers", ty: "object", description: "User-confirmed setup answers and worktree preferences", required: true }] },
     ToolSpec { name: "init", description: "Initialize makevn in a repository. A successful non-dry-run returns an updated doctor diagnosis and any pending setup questions.", command: &["init"], options: &[COMMON_REPO, DRY_RUN, ToolOption { name: "force", ty: "boolean", description: "Force reinitialization", required: false }, COMPACT] },
@@ -1044,7 +1141,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "package", description: "Compile and package without running tests.", command: &["package"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "build", description: "Full Maven build (compile, test, package).", command: &["build"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "clean", description: "Clean Maven build output; first archive manifest-owned legacy focused JaCoCo HTML while preserving XML, CSV and snapshot evidence. For diagnosed stale generated-source compilation failures, set clean-generated-contract-targets=true, then retry the original test or verification without fast. If cleanup fails, inspect untrustedData and logPaths before retrying; do not move the cleanup flag to test or verification tools.", command: &["clean"], options: &[COMMON_REPO, CLEAN_GENERATED_CONTRACT_TARGETS, COMPACT] },
-    ToolSpec { name: "test", description: "Run tests with optional name filter. Named tests prefer an installed mvnd and fall back to project Maven. Pass comma-separated classes for batching by module and test engine. Read fresh XML test counts and Maven cache warnings in untrustedData.output. Use fast=true only after a successful compile or test run when sources have not changed.", command: &["test"], options: &[COMMON_REPO, ToolOption { name: "name", ty: "string", description: "Test class, package.Class, Class#method, Class$Nested#method, or comma-separated selectors; ambiguous simple names stop with candidate list", required: false }, ToolOption { name: "fast", ty: "boolean", description: "Skip compilation only after a successful compile or test run when sources have not changed. Do not use on the first test run.", required: false }, ToolOption { name: "mvnd", ty: "boolean", description: "Legacy flag. Executor selection is automatic. In parallel workflows use a separate worktree for a daemon step.", required: false }, ToolOption { name: "properties", ty: "object", description: "Explicit Maven user properties as string values, forwarded as -Dname=value. Do not infer skip values or copy flags from other workflows.", required: false }, COMPACT] },
+    ToolSpec { name: "test", description: "Run tests with optional name filter. Named tests prefer an installed mvnd and fall back to project Maven. Pass comma-separated classes for batching by module and test engine. Read fresh XML test counts and Maven cache warnings in untrustedData.output. Use fast=true only after a successful compile or test run when sources have not changed.", command: &["test"], options: &[COMMON_REPO, COMPOSE_FILE, ToolOption { name: "name", ty: "string", description: "Test class, package.Class, Class#method, Class$Nested#method, or comma-separated selectors; ambiguous simple names stop with candidate list", required: false }, ToolOption { name: "fast", ty: "boolean", description: "Skip compilation only after a successful compile or test run when sources have not changed. Do not use on the first test run.", required: false }, ToolOption { name: "mvnd", ty: "boolean", description: "Legacy flag. Executor selection is automatic. In parallel workflows use a separate worktree for a daemon step.", required: false }, ToolOption { name: "properties", ty: "object", description: "Explicit Maven user properties as string values, forwarded as -Dname=value. Do not infer skip values or copy flags from other workflows.", required: false }, COMPACT] },
     ToolSpec { name: "verify_ut", description: "Run unit-test-only verification.", command: &["verify-ut"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "verify_ut_coverage", description: "Run unit-test-only verification with coverage.", command: &["verify-ut-coverage"], options: &[COMMON_REPO, COMPACT] },
     ToolSpec { name: "verify_it", description: "Run integration-test-only verification. Checks required boot Compose readiness before Maven; call directly after setup.", command: &["verify-it"], options: &[COMMON_REPO, COMPACT, COMPOSE_FILE] },
@@ -1053,7 +1150,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "test_impact_preview", description: "Preview static Java dependencies without writes, Maven or tests. Run doctor/setup first; a preview is not verification evidence.", command: &["test-impact-preview"], options: &[COMMON_REPO, COMPACT, ToolOption { name: "graph", ty: "boolean", description: "Show a bounded test-impact graph", required: false }, ToolOption { name: "focus", ty: "string", description: "Class identity to explore; requires graph", required: false }, ToolOption { name: "depth", ty: "integer", description: "Positive hop depth; default 3; requires focus", required: false }, ToolOption { name: "limit", ty: "integer", description: "Positive items per category and hop; default 10; requires focus", required: false }, ToolOption { name: "all", ty: "boolean", description: "Show every relation within depth; overrides output limits; requires focus", required: false }] },
     ToolSpec { name: "test_impact_init", description: "Initialize a static test-impact map without Maven or tests. Normal test executions add conservative runtime dependencies. Run doctor/setup first. Set isolated=true explicitly for expensive full-suite and isolated-class capture; required container readiness applies only to execution. No verification gates are disabled.", command: &["test-impact-init"], options: &[COMMON_REPO, COMPACT, ISOLATED] },
     ToolSpec { name: "verify_changes_preview", description: "Read-only changed-code plan; success does not establish Docker readiness. Before execution, inspect doctor/config/profile or the approved workflow for Docker prerequisites. If boot services are required, first run docker_ps_required without wait-seconds in the same repository and reuse healthy services. If readiness fails only because services are missing or stopped, with no probe errors or ownership conflict, use volume-preserving docker_up within existing startup authorization, without asking again; rerun docker_ps_required before verify_changes. Reserve docker_reset for a diagnosed need and explicit volume-deletion authorization. Focused by default; use focused=false explicitly for exhaustive suites in both preview and verify_changes. Explain scope; unknown impact stops instead of silently expanding. Inspect preparation versus owner verification phases; a large preparation reactor does not mean its suites run. Preserve required full gates.", command: &["verify-changes-preview"], options: &[ToolOption { name: "diagram", ty: "boolean", description: "Return a small Mermaid summary to embed in a PR; no tests run", required: false }, COMMON_REPO, COMPACT, CHANGES_BASE, FOCUSED, CHANGED_TESTS, RECORD_TEST_IMPACT, DEFER_GLOBAL_COVERAGE, ToolOption { name: "explain", ty: "boolean", description: "Explain actual test and suite selection without execution", required: false }] },
-    ToolSpec { name: "verify_changes", description: "Execute changed-code verification only after doctor/setup and any required Docker readiness gate. If boot services are required by doctor/config/profile or the approved workflow, first run docker_ps_required without wait-seconds in the same repository; reuse healthy services without docker_up. On readiness failure, inspect diagnostics. Missing or stopped services without probe errors or ownership conflicts can be started with volume-preserving docker_up under existing startup authorization, without asking again. Unhealthy services require diagnosis; docker_reset requires explicit volume-deletion authorization. Rerun docker_ps_required successfully before verification. A preview does not replace this prerequisite. Use the SAME mode as preview. Focused defaults to true; false explicitly selects exhaustive suites. Unknown focused impact stops. Focused=true packages without UT/IT, then verifies complete selected module/dependency suites together with -am in multimodule reactors; single-module projects retain selected tests or complete owner suites. Inspect the preview and require fresh reports. Focused success publishes fresh UT/IT and bytecode evidence for coverage_changes and crap_changes without repeating tests. It is not full integration or global coverage verification; report its scope and retain full gates.", command: &["verify-changes"], options: &[COMMON_REPO, COMPACT, CHANGES_BASE, FOCUSED, CHANGED_TESTS, RECORD_TEST_IMPACT, DEFER_GLOBAL_COVERAGE] },
+    ToolSpec { name: "verify_changes", description: "Execute changed-code verification only after doctor/setup and any required Docker readiness gate. If boot services are required by doctor/config/profile or the approved workflow, first run docker_ps_required without wait-seconds in the same repository; reuse healthy services without docker_up. On readiness failure, inspect diagnostics. Missing or stopped services without probe errors or ownership conflicts can be started with volume-preserving docker_up under existing startup authorization, without asking again. Unhealthy services require diagnosis; docker_reset requires explicit volume-deletion authorization. Rerun docker_ps_required successfully before verification. A preview does not replace this prerequisite. Use the SAME mode as preview. Focused defaults to true; false explicitly selects exhaustive suites. Unknown focused impact stops. Focused=true packages without UT/IT, then verifies complete selected module/dependency suites together with -am in multimodule reactors; single-module projects retain selected tests or complete owner suites. Inspect the preview and require fresh reports. Focused success publishes fresh UT/IT and bytecode evidence for coverage_changes and crap_changes without repeating tests. It is not full integration or global coverage verification; report its scope and retain full gates.", command: &["verify-changes"], options: &[COMMON_REPO, COMPACT, COMPOSE_FILE, CHANGES_BASE, FOCUSED, CHANGED_TESTS, RECORD_TEST_IMPACT, DEFER_GLOBAL_COVERAGE] },
     ToolSpec { name: "coverage", description: "Check the latest JaCoCo aggregate coverage report.", command: &["coverage"], options: &[COMMON_REPO, ToolOption { name: "threshold", ty: "number", description: "Coverage threshold percentage", required: false }, COMPACT] },
     ToolSpec { name: "jacoco_inspect", description: "Inspect JaCoCo bindings using the effective Maven model. Pass base to check changed production classes for configured exclusions. With base and jacoco-xml, also compare those classes with the supplied report. Runs Maven without tests. Use after doctor/setup.", command: &["jacoco-inspect"], options: &[COMMON_REPO, COMPACT, CHANGES_BASE, ToolOption { name: "jacoco-xml", ty: "string", description: "Existing JaCoCo XML report path; requires base", required: false }] },
     ToolSpec { name: "coverage_changes", description: "Check incremental and per-module coverage. After focused verify_changes, generates a changed-class report from the fresh UT/IT snapshot without tests, shared with crap_changes; does not evaluate global coverage. Missing/stale evidence stops, never silently reruns full suites.", command: &["coverage-changes"], options: &[COMMON_REPO, CHANGES_BASE, ToolOption { name: "threshold", ty: "number", description: "Per-module coverage threshold", required: false }, ToolOption { name: "overall-threshold", ty: "number", description: "Overall coverage threshold", required: false }, VERBOSE, COMPACT] },
@@ -1085,6 +1182,64 @@ const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "composite_run", description: "Execute a sequence of makevn commands. Each step uses tool and optional arguments (NEVER args); all steps are validated before any execution. For user-requested faster local feedback, explain focused scope, inspect verify_changes_preview with focused=true separately, then use verify_changes with arguments.focused=true. Determine Docker prerequisites from doctor/config/profile or the approved workflow. If boot services are required, first run docker_ps_required separately with wait-seconds: 30 in the same repository; reuse healthy services without docker_up. On failure, inspect diagnostics. For missing or stopped services without probe errors or ownership conflicts, use volume-preserving docker_up under existing startup authorization without asking again. Reserve docker_reset for an explicitly authorized destructive reset; rerun docker_ps_required successfully before the verification/coverage/CRAP composite. Do not put an unconditional docker_up in that composite. Do not add clean automatically. Use fail-fast=true for dependent verification/coverage/CRAP gates; focused success does not produce a global coverage gate. Ask when intended scope is unclear.", command: &[], options: &[COMMON_REPO, ToolOption { name: "steps", ty: "array", description: "JSON array of command steps. Each step: {\"tool\":\"verify_ut\",\"arguments\":{\"compact\":true}}. Run steps sequentially; validate all steps before execution.", required: true }, ToolOption { name: "fail-fast", ty: "boolean", description: "Stop on first non-zero step (default: true)", required: false }] },
     ToolSpec { name: "parallel_run", description: "Execute independent makevn commands in parallel. Each step runs in a separate thread. Returns JSON with per-step results. Use for independent operations like parallel UT+IT.", command: &[], options: &[COMMON_REPO, ToolOption { name: "steps", ty: "array", description: "JSON array of command steps. Each step: {\"tool\":\"verify_ut\",\"arguments\":{\"compact\":true}}. Use only independent operations; validate all steps before execution.", required: true }] },
 ];
+
+pub(crate) fn capabilities() -> Value {
+    let operations: Vec<_> = TOOL_SPECS
+        .iter()
+        .map(|spec| {
+            let options: Vec<_> = spec.all_options().map(|option| option.name).collect();
+            let option_types: BTreeMap<_, _> = spec
+                .all_options()
+                .map(|option| (option.name, option.ty))
+                .collect();
+            let kind = if properties_for_workflow(spec) {
+                "depends_on_steps"
+            } else if crate::mcp_execution::inspection(spec.name) || spec.name == "capabilities" {
+                "read_only"
+            } else {
+                "may_write"
+            };
+            json!({
+                "tool": spec.name,
+                "command": spec.command,
+                "options": options,
+                "optionTypes": option_types,
+                "worktreeEffects": kind,
+                "executionEffects": operation_effects(spec),
+            })
+        })
+        .collect();
+    json!({
+        "version": crate::makevn_version(),
+        "operations": operations,
+        "comparisonModes": COMPARISON_MODES,
+        "localRepositoryModes": crate::run_options::REPOSITORIES,
+        "formatScopes": ["project", "module", "files", "changed"],
+        "logStreams": ["stdout", "stderr", "supervisor", "maven"],
+        "nestedWorkflows": false
+    })
+}
+
+fn operation_effects(spec: &ToolSpec) -> Value {
+    if properties_for_workflow(spec) {
+        return json!({"dependsOnSteps": true});
+    }
+    let command = spec.command.first().copied().unwrap_or_default();
+    let maven = crate::run_options::maven_command(command) || command == "jacoco-inspect";
+    json!({
+        "repositoryIntegrationInstall": spec.name == "init",
+        "mavenPackage": match command {
+            "build" | "package" => "runs",
+            "release-prepare-dry-run" | "verify-ut" | "verify-ut-coverage"
+                | "verify-it" | "verify-it-coverage" | "verify" | "verify-changes"
+                | "pr-verify" | "karate-all" | "test-impact-init" | "mutation" => "may_run",
+            _ => "none",
+        },
+        "dependencyResolution": if maven { "may_resolve" } else { "none" },
+        "dependencyNetwork": if maven { "may_access" } else if spec.name == "doctor" || spec.name == "init" { "may_inspect_parent_metadata" } else { "none" },
+        "mavenLocalRepository": if maven { "may_write" } else { "none" },
+    })
+}
 
 pub(crate) fn tools_list() -> Vec<Value> {
     let mut tools: Vec<_> = TOOL_SPECS.iter().map(tool).collect();
@@ -1132,7 +1287,7 @@ fn tool(spec: &ToolSpec) -> Value {
     properties.insert("pr".into(), json!({"type":"string", "description":"Optional HTTP(S) /owner/repository/pull/number URL. Prevents conflicting executions for the same PR across worktrees and MCP sessions. Inherited by workflow steps; never forwarded to Maven."}));
     let mut required = Vec::new();
 
-    for option in spec.options {
+    for option in spec.all_options() {
         properties.insert(
             option.name.into(),
             json!({
@@ -1299,6 +1454,17 @@ pub(crate) fn handle_tool_call(
         .ok_or_else(|| String::from("missing tool name"))?;
     let args = params["arguments"].as_object().cloned().unwrap_or_default();
 
+    if tool_name == "capabilities" {
+        return Ok(ToolCallResult {
+            output: capabilities().to_string(),
+            exit_code: 0,
+            duration_ms: 0,
+            doctor_snapshot: None,
+            next_suggestion: None,
+            test_failures: None,
+        });
+    }
+
     if matches!(tool_name, "composite_run" | "parallel_run") {
         let start = Instant::now();
         let output = if tool_name == "composite_run" {
@@ -1347,9 +1513,18 @@ pub(crate) fn handle_tool_call(
         None
     };
     let start = Instant::now();
+    let mut repositories = CompositeRepositories::new();
+    let isolated = isolated_step_repository(
+        args.get("repo")
+            .and_then(Value::as_str)
+            .filter(|repo| !repo.is_empty()),
+        &args,
+        Some(&mut repositories),
+    )?;
     let output: ToolOutput = {
         let mut command = Command::new(makevn_bin);
         configure_suggestion_output(&mut command, &log_suggestion, tool_name);
+        configure_isolated_repository(&mut command, isolated);
         configure_test_failure_file(&mut command, test_failures.as_ref());
         command.env_remove("MAKEVN_MCP_DOCTOR_METADATA_OUT");
         command.env_remove("MAKEVN_MCP_DOCTOR_ANSWERS");
@@ -1669,10 +1844,32 @@ fn parse_steps(args: &Map<String, Value>) -> Result<Vec<Value>, String> {
     if steps_array.is_empty() {
         return Err(String::from("steps must not be empty"));
     }
-    for (index, step) in steps_array.iter().enumerate() {
+    let mut steps = steps_array.clone();
+    for (index, step) in steps.iter_mut().enumerate() {
         validate_workflow_step(step).map_err(|error| format!("step {}: {error}", index + 1))?;
+        inherit_execution_options(step, args);
     }
-    Ok(steps_array.clone())
+    Ok(steps)
+}
+
+fn inherit_execution_options(step: &mut Value, args: &Map<String, Value>) {
+    let Some(spec) = TOOL_SPECS.iter().find(|spec| step["tool"] == spec.name) else {
+        return;
+    };
+    for option in EXECUTION_OPTIONS {
+        if spec.accepts_execution_option(option.name) {
+            if let Some(value) = args.get(option.name) {
+                if step["arguments"].is_null() {
+                    step["arguments"] = json!({});
+                }
+                step["arguments"]
+                    .as_object_mut()
+                    .unwrap()
+                    .entry(option.name)
+                    .or_insert_with(|| value.clone());
+            }
+        }
+    }
 }
 
 fn properties_for_workflow(spec: &ToolSpec) -> bool {
@@ -1738,6 +1935,7 @@ fn validate_step_arguments(
     if let Some(properties) = arguments.get("properties").filter(|_| spec.name == "test") {
         push_maven_properties(&mut Vec::new(), properties)?;
     }
+    validate_tool_arguments(spec, arguments)?;
     validate_changed_tests_arguments(arguments)
 }
 
@@ -1772,8 +1970,7 @@ fn step_option_type<'a>(spec: &'a ToolSpec, key: &str) -> Result<&'a str, CallVa
     if key == "pr" {
         return Ok("string");
     }
-    spec.options
-        .iter()
+    spec.all_options()
         .find(|option| option.name == key)
         .map(|option| option.ty)
         .ok_or_else(|| CallValidationError::UnknownArgument {
@@ -1794,11 +1991,35 @@ pub(crate) fn option_value_matches(ty: &str, value: &Value) -> bool {
     }
 }
 
+type CompositeRepositories = BTreeMap<PathBuf, crate::run_options::IsolatedRepository>;
+
+fn isolated_step_repository<'a>(
+    repo: Option<&str>,
+    args: &Map<String, Value>,
+    repositories: Option<&'a mut CompositeRepositories>,
+) -> Result<Option<&'a Path>, String> {
+    let Some(repositories) = repositories
+        .filter(|_| args.get("local-repository").and_then(Value::as_str) == Some("isolated"))
+    else {
+        return Ok(None);
+    };
+    let repo = crate::resolve_repo_root(repo.map(Into::into))?;
+    let repository = match repositories.entry(repo) {
+        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            let repository = crate::run_options::IsolatedRepository::create(entry.key())?;
+            entry.insert(repository)
+        }
+    };
+    Ok(Some(repository.path()))
+}
+
 fn execute_single_step(
     makevn_bin: &Path,
     step: &Value,
     global_repo: Option<&str>,
     global_trace: bool,
+    repositories: Option<&mut CompositeRepositories>,
 ) -> Result<ToolCallResult, String> {
     let step_tool = step["tool"]
         .as_str()
@@ -1822,6 +2043,12 @@ fn execute_single_step(
     let cmd_args = workflow_step_command(spec, repo, &step_args)?;
     let start = Instant::now();
     let test_failures = test_failure_file(step_tool)?;
+    let mut local_repositories = CompositeRepositories::new();
+    let isolated = isolated_step_repository(
+        repo,
+        &step_args,
+        Some(repositories.unwrap_or(&mut local_repositories)),
+    )?;
     let (output, next_suggestion) = execute_tool_process(
         makevn_bin,
         &cmd_args,
@@ -1829,6 +2056,7 @@ fn execute_single_step(
         step_tool,
         mvnd_repo(&step_args),
         test_failures.as_ref(),
+        isolated,
     )?;
     let duration_ms = start.elapsed().as_millis();
 
@@ -1927,11 +2155,13 @@ fn execute_tool_process(
     tool: &str,
     daemon_repo: Option<&str>,
     test_failures: Option<&crate::BackendDetailFile>,
+    isolated: Option<&Path>,
 ) -> Result<(ToolOutput, Option<String>), String> {
     let log_suggestion = crate::BackendDetailFile::new()?;
     let mut command = Command::new(makevn_bin);
     configure_suggestion_output(&mut command, &log_suggestion, tool);
     configure_test_failure_file(&mut command, test_failures);
+    configure_isolated_repository(&mut command, isolated);
     command
         .args(cmd_args)
         .env("MAKEVN_TRACE_OUTPUT", trace)
@@ -1945,6 +2175,13 @@ fn execute_tool_process(
             .map_err(|error| format!("failed to execute makevn: {error}"))?
             .into();
     Ok((output, read_backend_suggestion(&log_suggestion, tool)))
+}
+
+fn configure_isolated_repository(command: &mut Command, isolated: Option<&Path>) {
+    command.env_remove(crate::run_options::COMPOSITE_REPOSITORY);
+    if let Some(path) = isolated {
+        command.env(crate::run_options::COMPOSITE_REPOSITORY, path);
+    }
 }
 
 fn mvnd_repo(args: &Map<String, Value>) -> Option<&str> {
@@ -1976,16 +2213,22 @@ fn execute_workflow_step(
     step: &Value,
     global_repo: Option<&str>,
     global_trace: bool,
+    repositories: &mut CompositeRepositories,
 ) -> ToolCallResult {
-    execute_single_step(makevn_bin, step, global_repo, global_trace).unwrap_or_else(|error| {
-        ToolCallResult {
-            output: error,
-            exit_code: -1,
-            duration_ms: 0,
-            doctor_snapshot: None,
-            next_suggestion: None,
-            test_failures: None,
-        }
+    execute_single_step(
+        makevn_bin,
+        step,
+        global_repo,
+        global_trace,
+        Some(repositories),
+    )
+    .unwrap_or_else(|error| ToolCallResult {
+        output: error,
+        exit_code: -1,
+        duration_ms: 0,
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
     })
 }
 
@@ -2003,6 +2246,7 @@ fn handle_composite_run(makevn_bin: &Path, args: &Map<String, Value>) -> Result<
     let mut results = Vec::new();
     let mut overall_exit_code = 0;
     let mut setup_pending = false;
+    let mut repositories = CompositeRepositories::new();
 
     for (i, step) in steps.iter().enumerate() {
         if crate::mcp_supervisor::cancelled() {
@@ -2013,8 +2257,13 @@ fn handle_composite_run(makevn_bin: &Path, args: &Map<String, Value>) -> Result<
             .as_str()
             .expect("parse_steps validates the tool name");
 
-        let result =
-            execute_workflow_step(makevn_bin, step, global_repo, trace_output(args) == "1");
+        let result = execute_workflow_step(
+            makevn_bin,
+            step,
+            global_repo,
+            trace_output(args) == "1",
+            &mut repositories,
+        );
         let exit_code = result.exit_code;
         let step_result = workflow_step_result(i, step_tool, &result, step);
         setup_pending = step_result["interactive_setup"]["required"] == true;
@@ -2099,7 +2348,7 @@ fn spawn_parallel_steps(
         let repo = global_repo.clone();
         handles.push(thread::spawn(move || {
             let step_tool = step["tool"].as_str().unwrap_or("unknown");
-            match execute_single_step(&bin, &step, repo.as_deref(), global_trace) {
+            match execute_single_step(&bin, &step, repo.as_deref(), global_trace, None) {
                 Ok(result) => workflow_step_result(i, step_tool, &result, &step),
                 Err(err) => step_result(i, step_tool, &err, -1, 0),
             }
@@ -2131,7 +2380,7 @@ fn push_tool_flags(
     args: &Map<String, Value>,
 ) -> Result<(), String> {
     validate_tool_arguments(spec, args)?;
-    for option in spec.options {
+    for option in spec.all_options() {
         if matches!(option.name, "repo" | "compact") {
             continue;
         }
@@ -2170,12 +2419,45 @@ fn decorate_option_schema(
     if option.name == "properties" {
         properties[option.name]["additionalProperties"] = json!({"type": "string"});
     }
-    if option.name == "focused" {
-        properties[option.name]["default"] = json!(true);
+    match option.name {
+        "focused" => properties[option.name]["default"] = json!(true),
+        "local-repository" => {
+            properties[option.name]["enum"] = json!(crate::run_options::REPOSITORIES)
+        }
+        "comparison" => properties[option.name]["enum"] = json!(COMPARISON_MODES),
+        "scope" => properties[option.name]["enum"] = json!(["changed"]),
+        "files" => {
+            properties[option.name]["items"] = json!({"type": "string", "minLength": 1});
+            properties[option.name]["minItems"] = json!(1);
+        }
+        _ => {}
     }
 }
 
 fn validate_tool_arguments(spec: &ToolSpec, args: &Map<String, Value>) -> Result<(), String> {
+    for (name, choices) in [
+        ("local-repository", crate::run_options::REPOSITORIES),
+        ("comparison", COMPARISON_MODES),
+        ("scope", &["changed"][..]),
+    ] {
+        if args
+            .get(name)
+            .is_some_and(|value| value.as_str().is_none_or(|value| !choices.contains(&value)))
+        {
+            return Err(format!("{name} must be one of: {}", choices.join(", ")));
+        }
+    }
+    if let Some(files) = args.get("files") {
+        if files.as_array().is_none_or(|items| {
+            items.is_empty()
+                || items.iter().any(|item| {
+                    item.as_str()
+                        .is_none_or(|path| path.is_empty() || path.contains('\0'))
+                })
+        }) {
+            return Err("files must be a nonempty array of file paths".into());
+        }
+    }
     if spec.name == "format"
         && args
             .get("module")
@@ -2279,13 +2561,21 @@ fn push_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) -> Re
         | "isolated"
         | "record-test-impact"
         | "defer-global-coverage"
-        | "changed-tests" => push_boolean_option(cmd_args, name, value),
+        | "changed-tests"
+        | "offline"
+        | "managed-it" => push_boolean_option(cmd_args, name, value),
+        "local-containers" => push_value_option(
+            cmd_args,
+            name,
+            value.as_bool().map(|value| value.to_string()),
+        ),
         "focused" => push_focused_option(cmd_args, value)?,
         "tail" | "threshold" | "overall-threshold" | "max-warnings" | "wait-seconds" => {
             push_value_option(cmd_args, name, value.as_f64().map(format_number))
         }
         "since" | "contains" | "service" | "recreate-service" | "base" | "compose"
-        | "compose-file" | "jacoco-xml" | "module" | "name" | "tag" | "focus" | "app-timezone" => {
+        | "compose-file" | "jacoco-xml" | "module" | "name" | "tag" | "focus" | "app-timezone"
+        | "local-repository" | "comparison" | "head" | "scope" => {
             push_value_option(cmd_args, name, nonempty_option_text(value))
         }
         _ => {
@@ -2297,6 +2587,11 @@ fn push_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) -> Re
 
 fn push_additional_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) {
     match name {
+        "files" => {
+            for file in value.as_array().into_iter().flatten() {
+                push_value_option(cmd_args, name, nonempty_option_text(file));
+            }
+        }
         "services" => {
             for service in value.as_array().into_iter().flatten() {
                 push_value_option(cmd_args, "service", nonempty_option_text(service));

@@ -78,6 +78,11 @@ than discarding all results or assuming all steps succeeded.
 `logPaths` contains unique paths in encounter order, including workflow-step
 paths. Paths are relative to the target repository when reported that way.
 An empty array means no log header was reported, not that no logs exist.
+On a classified failure, `errorCode` identifies the category and
+`diagnosticStream` points to the relevant retained stream. Use the result's
+`nextSuggestion` to choose the next check. In a composite, read these fields on
+the failed step. Read a bounded excerpt from that stream when the result
+leaves a specific question unresolved.
 Standalone log headers move into this field. Without `trace`, redundant success
 timings are omitted; `trace: true` retains command echoes and timings. Diagnostics
 and meaningful results remain available with either setting. CLI output and

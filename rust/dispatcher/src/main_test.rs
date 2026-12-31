@@ -4,11 +4,11 @@ use super::{
     format_resource_sample_cpu, format_resource_sample_ram, insert_backend_option, install_root,
     install_root_with_override, parse_invocation, parse_mcp_invocation, print_command_help,
     print_final_dashboard, read_backend_metadata, read_failure_hint, register_signal_flag,
-    spinner_hint, spinner_resource_suffix, split_command_segments, strip_frontend_tail_flag,
-    strip_jsonc_comments, summary_from_backend_metadata, tail_command_help, tail_status_lines,
-    validate_maven_passthrough_args, Action, BackendDetailFile, BackendInvocation, BackendMetadata,
-    CommandSummary, InputEvent, McpAction, ResourceHistory, ResourceSample, ResourceSampler,
-    SpinnerRenderer, TtyModeGuard,
+    run_options, spinner_hint, spinner_resource_suffix, split_command_segments,
+    strip_frontend_tail_flag, strip_jsonc_comments, summary_from_backend_metadata,
+    tail_command_help, tail_status_lines, validate_maven_passthrough_args, Action,
+    BackendDetailFile, BackendInvocation, BackendMetadata, CommandSummary, InputEvent, McpAction,
+    ResourceHistory, ResourceSample, ResourceSampler, SpinnerRenderer, TtyModeGuard,
 };
 use std::env;
 use std::ffi::OsString;
@@ -1010,6 +1010,7 @@ fn normalizes_repo_for_doctor_dispatch() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("doctor"),
                 OsString::from("--repo"),
@@ -1089,6 +1090,7 @@ fn parses_command_sequence_for_backend_dispatch() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1099,6 +1101,7 @@ fn parses_command_sequence_for_backend_dispatch() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1126,6 +1129,7 @@ fn parses_global_tail_prefix_for_command_sequence() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1136,6 +1140,7 @@ fn parses_global_tail_prefix_for_command_sequence() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1163,6 +1168,7 @@ fn parses_global_compact_prefix_for_command_sequence() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1174,6 +1180,7 @@ fn parses_global_compact_prefix_for_command_sequence() {
                 compact: true,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1191,6 +1198,7 @@ fn parses_global_compact_prefix_for_command_sequence() {
 #[test]
 fn compact_keeps_final_report_brief() {
     let invocations = vec![BackendInvocation {
+        run_options: run_options::RunOptions::default(),
         args: vec![OsString::from("compile")],
         frontend_loader: true,
         tail: false,
@@ -1217,6 +1225,7 @@ fn parses_command_sequence_with_options_per_command() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1227,6 +1236,7 @@ fn parses_command_sequence_with_options_per_command() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1265,6 +1275,7 @@ fn keeps_karate_tag_value_with_karate_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("karate-test"),
                 OsString::from("--repo"),
@@ -1293,6 +1304,7 @@ fn keeps_intermediate_tail_local_to_its_command() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1303,6 +1315,7 @@ fn keeps_intermediate_tail_local_to_its_command() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1395,6 +1408,7 @@ fn parses_verify_coverage_then_crap_with_ordered_loader_steps() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-ut-coverage"),
                     OsString::from("--repo"),
@@ -1405,6 +1419,7 @@ fn parses_verify_coverage_then_crap_with_ordered_loader_steps() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![OsString::from("crap"), OsString::from("--repo"), repo_root,],
                 frontend_loader: true,
                 tail: false,
@@ -1423,6 +1438,7 @@ fn parses_run_app_tail_as_frontend_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("run-app"),
                 OsString::from("--repo"),
@@ -1514,6 +1530,7 @@ fn parses_karate_all_as_frontend_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("karate-all"),
                 OsString::from("--repo"),
@@ -1534,6 +1551,7 @@ fn parses_test_compile_command_for_backend_dispatch() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("test-compile"),
                 OsString::from("--repo"),
@@ -1559,6 +1577,7 @@ fn parses_format_apply_as_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("format"),
                 OsString::from("--repo"),
@@ -1587,6 +1606,7 @@ fn parses_checkstyle_module_verbose_as_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("checkstyle"),
                 OsString::from("--repo"),

@@ -255,6 +255,28 @@ fn describe_registration(owner: &Manifest, desired: &Inventory, version: &str) -
     "current (six skills; client loading unverified)".into()
 }
 
+pub fn legacy_skill_warnings<'a>(
+    target: &'a Path,
+    legacy: &'a Path,
+) -> impl Iterator<Item = String> + 'a {
+    NAMES.into_iter().filter_map(move |name| {
+        let old = legacy.join(name);
+        let canonical = target.join(name);
+        if !old.join("SKILL.md").is_file()
+            || old
+                .canonicalize()
+                .is_ok_and(|resolved| canonical.canonicalize().is_ok_and(|path| path == resolved))
+        {
+            return None;
+        }
+        Some(format!(
+            "Potential duplicate MakeVN skill at {}. Use {} as the canonical location. Compare the copies and move the legacy directory outside the skill search paths after preserving any local changes.",
+            old.display(),
+            canonical.display()
+        ))
+    })
+}
+
 pub fn source(root: &Path) -> PathBuf {
     root.join("share/makevn/skills")
 }

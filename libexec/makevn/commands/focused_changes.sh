@@ -20,6 +20,19 @@ makevn_collect_focused_plan() {
   MAKEVN_VERIFY_CHANGES_SELECTED_PLAN="$(printf '%s\n' "${changed_paths}" | MAKEVN_CHANGES_EXPLAIN=false python3 "${SCRIPT_DIR}/common/changes_scope.py" "${git_root}" "${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}" "${comparison_base}" --selected-plan)" || return $?
 }
 
+makevn_read_comparison_option() {
+  [[ $# -ge 2 && -n "$2" ]] || makevn_die "$1 requires a value"
+  case "$1" in
+    --comparison)
+      case "$2" in
+        merge_base|direct|staged|worktree|merge_result) MAKEVN_CHANGES_COMPARISON="$2" ;;
+        *) makevn_die "Unknown change comparison: $2" ;;
+      esac
+      ;;
+    --head) MAKEVN_CHANGES_HEAD="$2" ;;
+  esac
+}
+
 makevn_changes_mode() {
   local explicit_mode=''
   MAKEVN_CHANGES_BASE=''
@@ -31,6 +44,12 @@ makevn_changes_mode() {
   MAKEVN_DEFER_GLOBAL_COVERAGE=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --comparison|--head)
+        makevn_read_comparison_option "$@" || return $?
+        MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((MAKEVN_VERIFY_CHANGES_MODE_ARGS + 2))
+        shift 2
+        continue
+        ;;
       --base)
         [[ $# -ge 2 && -n "$2" ]] || makevn_die "--base requires a commit reference"
         MAKEVN_CHANGES_BASE="$2"
@@ -64,7 +83,8 @@ makevn_run_changed_tests_stage() (
   local base="${MAKEVN_VERIFY_CHANGES_MAVEN_BASE_PATH}"
   local -a reactor=(-pl "${MAKEVN_VERIFY_CHANGES_MODULE_SELECTION}" -am)
   makevn_validate_focused_flags ${cli_flags[@]+"${cli_flags[@]}"} ${prop_flags[@]+"${prop_flags[@]}"}
-  if makevn_verify_requires_boot_docker "${repo_root}"; then
+  if [[ "${MAKEVN_RUN_MANAGED_IT:-}" != true && -z "${MAKEVN_EXECUTION_COMPOSE_FILE:-}" ]] &&
+    makevn_verify_requires_boot_docker "${repo_root}"; then
     cmd_docker_ps_required "${repo_root}" || return $?
   fi
   while IFS=$'\t' read -r owner tests; do

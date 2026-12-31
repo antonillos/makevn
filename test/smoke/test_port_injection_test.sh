@@ -18,7 +18,22 @@ export MAVEN_ARGS="--settings '${tmp}/settings.xml' --global-settings '${tmp}/se
 printf 'package example;\n' > "${tmp}/src/test/java/example/OwnersIT.java"
 cat > "${tmp}/runtime" <<'EOF'
 #!/usr/bin/env bash
-printf 'MONGODB_HOST_PORT=53974\nKAFKA_HOST_PORT=53975\n'
+case "$1" in
+  --makevn-runtime-config)
+    source "$3/.makevn/config"
+    value="${MAKEVN_RUN_LOCAL_CONTAINERS-${LOCAL_CONTAINERS-${MAKEVN_LOCAL_CONTAINERS-}}}"
+    if [[ "$2" == local-containers-env ]]; then
+      printf 'LOCAL_CONTAINERS=%s\n' "${value}"
+    else
+      printf '%s\n' "${value}"
+    fi
+    ;;
+  --makevn-maven-run-options)
+    shift
+    printf '%s\0' "$@"
+    ;;
+  *) printf 'MONGODB_HOST_PORT=53974\nKAFKA_HOST_PORT=53975\n' ;;
+esac
 EOF
 chmod +x "${tmp}/runtime"
 touch "${tmp}/compose.yml"
@@ -65,6 +80,11 @@ grep -Fxq 'isolated_ports: MONGODB_HOST_PORT=53974 KAFKA_HOST_PORT=53975' "${tmp
 [[ "$(cat "${tmp}/port")" == 53974 ]]
 [[ "$(cat "${tmp}/local-containers")" == FALSE ]]
 grep -Fxq 'local_containers: false' "${tmp}/.makevn/logs/test-OwnersIT.log"
+
+(LOCAL_CONTAINERS=FALSE MAKEVN_RUN_LOCAL_CONTAINERS=true cmd_test "${tmp}" --name OwnersIT) > "${tmp}/output"
+[[ "$(cat "${tmp}/local-containers")" == true ]]
+(LOCAL_CONTAINERS=FALSE MAKEVN_RUN_LOCAL_CONTAINERS= cmd_test "${tmp}" --name OwnersIT) > "${tmp}/output"
+[[ -z "$(cat "${tmp}/local-containers")" ]]
 
 (makevn_load_config "${tmp}"; cmd_verify_it "${tmp}") > "${tmp}/output"
 [[ "$(cat "${tmp}/port")" == 53974 ]]

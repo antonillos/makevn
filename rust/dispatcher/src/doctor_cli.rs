@@ -761,6 +761,35 @@ fn full_lines(snapshot: &Value) -> Vec<String> {
             lines.push(item(label, &report_value(snapshot, key)));
         }
     }
+    if let Some(runtime) = snapshot.get("runtime") {
+        let containers = &runtime["localContainers"];
+        let value = match containers["value"].as_str() {
+            Some("") => "empty",
+            Some(value) => value,
+            None if containers["status"] == "invalid" => "invalid",
+            None => "unset",
+        };
+        let source = containers["source"].as_str().unwrap_or("unavailable");
+        let conflict = if containers["conflict"] == true {
+            ", conflicting inputs"
+        } else {
+            ""
+        };
+        lines.push(item(
+            "Effective LOCAL_CONTAINERS",
+            &format!("{value} ({source}{conflict})"),
+        ));
+        let readiness = &runtime["readiness"];
+        if let Some(status) = readiness["status"].as_str() {
+            let description = match status {
+                "check_required" => "run makevn docker-ps-required --compose boot in this worktree",
+                "disabled" => "Compose disabled",
+                "unselected" => "no boot Compose file selected",
+                _ => readiness["diagnostic"].as_str().unwrap_or(status),
+            };
+            lines.push(item("Docker readiness", description));
+        }
+    }
     lines.extend(java_details(snapshot));
     if analysis["mutation_available"].as_str() == Some("yes") {
         let goal = value(analysis, "mutation_goal");

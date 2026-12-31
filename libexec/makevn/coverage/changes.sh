@@ -241,7 +241,10 @@ first_parent_added_line_numbers() {
 # Detect changed production Java files and deduplicate
 # Use the same logic as verify-changes: combine base diff + local modifications
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
-if [ "$CURRENT_BRANCH" = "develop" ] || [ "$CURRENT_BRANCH" = "main" ]; then
+if [ -n "${MAKEVN_EXACT_COMPARISON_BASE:-}" ]; then
+  CHANGED_PROD_FILES=$(printf '%s\n' "$MAKEVN_EXACT_COMPARISON_PATHS" | grep "^$BASE_PATH_PREFIX" | grep -E '(^|/)src/main/java/.*\.java$' || true)
+  CHANGED_TEST_FILES=""
+elif [ "$CURRENT_BRANCH" = "develop" ] || [ "$CURRENT_BRANCH" = "main" ]; then
   if [ "$COVERAGE_VERBOSE" = true ]; then
     echo "ℹ  On base branch, checking for modified files (staged + unstaged, not untracked)..." 1>&2
   fi
@@ -270,7 +273,7 @@ fi
 
 # If no changes detected, check recent commits for test additions
 # But ONLY if we're comparing against a base branch (not on develop/main)
-if [ -z "$CHANGED_PROD_FILES" ] && [ -z "$CHANGED_TEST_FILES" ]; then
+if [ -z "${MAKEVN_EXACT_COMPARISON_BASE:-}" ] && [ -z "$CHANGED_PROD_FILES" ] && [ -z "$CHANGED_TEST_FILES" ]; then
   CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "develop")
 
   # Only look for recent commits if we're on a feature branch
@@ -441,7 +444,10 @@ while IFS= read -r FILE; do
     continue
   fi
 
-  if [ -n "$HAS_LOCAL_CHANGES" ]; then
+  if [ -n "${MAKEVN_EXACT_COMPARISON_BASE:-}" ]; then
+    CHANGED_LINES=$("${MAKEVN_RUST_RUNTIME}" --makevn-change-comparison lines "$PWD" "$MAKEVN_CHANGES_COMPARISON" "$BASE_REF" "$FILE") || exit 1
+    DIFF_OUTPUT=$(printf '%s\n' "$CHANGED_LINES" | sed '/^$/d' | wc -l | xargs)
+  elif [ -n "$HAS_LOCAL_CHANGES" ]; then
     DIFF_OUTPUT=$(git diff HEAD -- "$FILE" | grep "^+" | grep -v "^+++" | wc -l | xargs)
     CHANGED_LINES=$(extract_added_line_numbers "$FILE" HEAD || true)
   elif [ "$BASE_REF" != "HEAD" ]; then

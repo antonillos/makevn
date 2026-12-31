@@ -937,6 +937,9 @@ impl DoctorDiagnosis {
             "compose_project_scope": self.compose_project_scope,
             "compose_worktree_ports": compose_worktree_ports,
             "compose_env_file": self.compose_env_file,
+            "runtime": crate::runtime_config::doctor(
+                &self.repo_root, &self.compose_file, &self.compose_env_file,
+            ),
             "command": "doctor",
             "test_processes": json!({
                 "processes": [],

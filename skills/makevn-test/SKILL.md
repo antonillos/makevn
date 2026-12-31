@@ -180,3 +180,13 @@ query PR metadata. Ambiguous inference requires an explicit local reference.
 The base does not enable exhaustive mode or relax safety rules. Metric commands
 reuse only compatible successful evidence; changed merge bases require new
 verification. Equivalent references sharing the merge base remain compatible.
+
+Use the same `comparison`, `base` and optional `head` between preview,
+verification and changed-code metrics. CLI options use `--comparison`, `--base`
+and `--head`. `merge_base` is the default. Exact `direct` requires a local base
+commit. `worktree` compares tracked worktree contents to `HEAD`. `staged`
+compares the index to the supplied base or `HEAD`, and execution requires the
+tracked worktree to match the index. `merge_result` uses `MERGE_HEAD` for a
+merge in progress or an explicit verified merge parent. Exact modes reject
+unresolved conflicts and a supplied `head` must match checkout `HEAD`. Exact
+coverage and CRAP use matching focused evidence.

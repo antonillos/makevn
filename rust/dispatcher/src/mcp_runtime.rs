@@ -391,6 +391,12 @@ impl McpSession {
             return self
                 .write_tool_response(mcp_server::tool_validation_response(id, &params, error));
         }
+        if params["name"] == "capabilities" {
+            let result = mcp_server::handle_tool_call(&self.backend, &params)
+                .unwrap_or_else(ToolCallResult::failure);
+            let result = mcp_server::standard_tool_result(&result, &params);
+            return self.write_tool_response(json!({"jsonrpc":"2.0", "id":id, "result":result}));
+        }
         match self.launch(id.clone(), params.clone()) {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -716,10 +722,19 @@ fn suggest_execution_logs(result: &mut Value, record: &ExecutionRecord) {
     if record.state != "failed" {
         return;
     }
-    let args = json!({"executionId": record.execution_id});
+    let stream = result["structuredContent"]["diagnosticStream"]
+        .as_str()
+        .unwrap_or(
+            if matches!(record.command.as_str(), "composite_run" | "parallel_run") {
+                "supervisor"
+            } else {
+                "maven"
+            },
+        );
+    let args = json!({"executionId": record.execution_id, "stream": stream});
     let next = &mut result["structuredContent"]["nextSuggestion"];
     let existing = next.as_str().unwrap_or_default();
-    *next = json!(format!("{existing} Inspect captured logs with MCP execution_logs {args} or CLI makevn execution-logs {}.", record.execution_id));
+    *next = json!(format!("{existing} Inspect captured logs with MCP execution_logs {args} or CLI makevn execution-logs {} --stream {}.", record.execution_id, args["stream"].as_str().unwrap_or_default()));
 }
 
 fn mirror_content(result: &mut Value) {
