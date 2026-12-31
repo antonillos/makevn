@@ -113,3 +113,78 @@ fn merge_result_resolves_an_actual_merge_parent() {
         (base, paths)
     );
 }
+
+#[test]
+fn command_writes_changed_java_ranges_and_dispatches_lines() {
+    let repo = Repository::new();
+    let path = "module/src/main/java/Main.java";
+    let test = "module/src/test/java/MainTest.java";
+    fs::create_dir_all(repo.0.join(path).parent().unwrap()).unwrap();
+    fs::create_dir_all(repo.0.join(test).parent().unwrap()).unwrap();
+    repo.write(path, "first\nsecond\nthird\n");
+    repo.write(test, "first\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "base"]);
+    let head = commit(&repo.0, "HEAD").unwrap();
+    repo.write(path, "FIRST\nthird\n");
+    repo.write(test, "FIRST\n");
+    let output = repo.0.join("changes.json");
+    run(&[
+        "crap".into(),
+        repo.0.as_os_str().into(),
+        "worktree".into(),
+        head.clone().into(),
+        output.as_os_str().into(),
+    ])
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"base": head, "merge_base": head, "files": { (path): [[1, 1]] }}),
+    );
+    run(&[
+        "lines".into(),
+        repo.0.as_os_str().into(),
+        "worktree".into(),
+        head.into(),
+        path.into(),
+    ])
+    .unwrap();
+    run(&[
+        repo.0.as_os_str().into(),
+        "worktree".into(),
+        "".into(),
+        "".into(),
+        "preview".into(),
+    ])
+    .unwrap();
+    assert!(run(&[]).is_err());
+}
+
+#[test]
+fn invalid_hunk_coordinates_are_ignored() {
+    for line in ["noise", "@@ -1", "@@ -1 +2", "@@ -1 +x @@", "@@ -1 +1,x @@"] {
+        assert_eq!(hunk_range(line, false), None);
+    }
+    assert_eq!(hunk_range("@@ -1 +0,0 @@", true), Some(1..=1));
+    let overflow = format!("@@ -1 +{},2 @@", usize::MAX);
+    assert_eq!(hunk_range(&overflow, true), None);
+}
+
+#[test]
+fn comparison_validates_mode_path_and_head() {
+    let repo = Repository::new();
+    repo.git(&["commit", "--allow-empty", "-qm", "initial"]);
+    let root = commit(&repo.0, "HEAD").unwrap();
+    repo.git(&["commit", "--allow-empty", "-qm", "second"]);
+    assert!(compare(&repo.0, "direct", &root, &root, false).is_err());
+    assert!(compare(&repo.0, "direct", "", "", false).is_err());
+    assert!(compare(&repo.0, "worktree", &root, "", false).is_err());
+    assert!(compare(&repo.0, "wrong", "", "", false).is_err());
+    assert!(compare(&repo.0, "merge_result", &root, "", false).is_err());
+    assert_eq!(
+        compare(&repo.0, "staged", &root, "", false).unwrap(),
+        (root, Vec::new()),
+    );
+    assert!(collect_paths("bad\tpath\0").is_err());
+}

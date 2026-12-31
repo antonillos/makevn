@@ -630,6 +630,30 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
 }
 
 #[test]
+fn capabilities_report_workflow_and_command_effects() {
+    let result =
+        super::handle_tool_call(Path::new("/bin/echo"), &json!({"name": "capabilities"})).unwrap();
+    let catalog: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let operations = catalog["operations"].as_array().unwrap();
+    let effects = |tool: &str| {
+        &operations
+            .iter()
+            .find(|operation| operation["tool"] == tool)
+            .unwrap()["executionEffects"]
+    };
+    assert_eq!(effects("composite_run"), &json!({"dependsOnSteps": true}));
+    assert_eq!(effects("build")["mavenPackage"], "runs");
+    assert_eq!(effects("verify")["mavenPackage"], "may_run");
+    assert_eq!(effects("jacoco_inspect")["dependencyNetwork"], "may_access");
+    assert_eq!(effects("init")["repositoryIntegrationInstall"], true);
+    assert_eq!(
+        effects("doctor")["dependencyNetwork"],
+        "may_inspect_parent_metadata"
+    );
+    assert_eq!(effects("capabilities")["dependencyNetwork"], "none");
+}
+
+#[test]
 fn tool_call_reports_success_and_unknown_tool_errors() {
     let result = super::handle_tool_call(
         Path::new("/bin/echo"),

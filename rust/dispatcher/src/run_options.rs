@@ -106,32 +106,30 @@ impl RunOptions {
             .split_once('=')
             .map_or((arg, None), |(key, value)| (key, Some(value)));
         let name = flag.strip_prefix("--").unwrap_or_default();
-        let supported = match name {
-            MANAGED_IT => managed_it_command(command),
-            option if COMMON_OPTIONS.contains(&option) => maven_command(command),
-            _ => return Ok(false),
-        };
-        if !supported {
-            return Err(format!("{flag} is unsupported for {command}"));
+        if !supports_option(command, flag, name)? {
+            return Ok(false);
         }
+        self.set_option(name, flag, inline, args).map(|()| true)
+    }
+
+    fn set_option(
+        &mut self,
+        name: &str,
+        flag: &str,
+        inline: Option<&str>,
+        args: &mut impl Iterator<Item = OsString>,
+    ) -> Result<(), String> {
         match name {
-            "offline" => self.offline = boolean(flag, inline.unwrap_or("true"))?,
-            MANAGED_IT => self.managed_it = boolean(flag, inline.unwrap_or("true"))?,
-            "local-containers" => {
-                let value = option_value(inline, args);
-                self.local_containers = Some(boolean(flag, &value)?);
+            "offline" => boolean(flag, inline.unwrap_or("true")).map(|value| self.offline = value),
+            MANAGED_IT => {
+                boolean(flag, inline.unwrap_or("true")).map(|value| self.managed_it = value)
             }
-            "local-repository" => {
-                self.local_repository = match option_value(inline, args).as_str() {
-                    "default" => LocalRepository::Default,
-                    "worktree" => LocalRepository::Worktree,
-                    "isolated" => LocalRepository::Isolated,
-                    _ => return Err(format!("{flag} requires default, worktree or isolated")),
-                };
-            }
+            "local-containers" => boolean(flag, &option_value(inline, args))
+                .map(|value| self.local_containers = Some(value)),
+            "local-repository" => parse_repository(flag, &option_value(inline, args))
+                .map(|value| self.local_repository = value),
             _ => unreachable!(),
         }
-        Ok(true)
     }
 
     pub(crate) fn configure(
@@ -140,6 +138,25 @@ impl RunOptions {
         repo: &Path,
         scoped_format: bool,
     ) -> Result<Option<IsolatedRepository>, String> {
+        self.configure_environment(command);
+        match self.local_repository {
+            LocalRepository::Default => {
+                if let Some(repository) = scoped_format.then(scoped_format_repository).flatten() {
+                    command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository);
+                }
+                Ok(None)
+            }
+            LocalRepository::Worktree => {
+                let repository = repo.join(".makevn/maven-repository");
+                prepare_repository(&repository)?;
+                command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository);
+                Ok(None)
+            }
+            LocalRepository::Isolated => configure_isolated_repository(command, repo),
+        }
+    }
+
+    fn configure_environment(self, command: &mut Command) {
         for name in [
             "MAKEVN_RUN_LOCAL_CONTAINERS",
             "MAKEVN_RUN_OFFLINE",
@@ -160,28 +177,40 @@ impl RunOptions {
         if self.managed_it {
             command.env("MAKEVN_RUN_MANAGED_IT", "true");
         }
-        if scoped_format && self.local_repository == LocalRepository::Default {
-            if let Some(repository) = scoped_format_repository() {
-                command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository);
-            }
-        }
-        let repository = match self.local_repository {
-            LocalRepository::Default => return Ok(None),
-            LocalRepository::Worktree => repo.join(".makevn/maven-repository"),
-            LocalRepository::Isolated => {
-                if let Some(repository) = composite_repository(repo) {
-                    command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository);
-                    return Ok(None);
-                }
-                let repository = IsolatedRepository::create(repo)?;
-                command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository.path());
-                return Ok(Some(repository));
-            }
-        };
-        prepare_repository(&repository)?;
-        command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository);
-        Ok(None)
     }
+}
+
+fn supports_option(command: &str, flag: &str, name: &str) -> Result<bool, String> {
+    let supported = match name {
+        MANAGED_IT => managed_it_command(command),
+        option if COMMON_OPTIONS.contains(&option) => maven_command(command),
+        _ => return Ok(false),
+    };
+    supported
+        .then_some(true)
+        .ok_or_else(|| format!("{flag} is unsupported for {command}"))
+}
+
+fn parse_repository(flag: &str, value: &str) -> Result<LocalRepository, String> {
+    match value {
+        "default" => Ok(LocalRepository::Default),
+        "worktree" => Ok(LocalRepository::Worktree),
+        "isolated" => Ok(LocalRepository::Isolated),
+        _ => Err(format!("{flag} requires default, worktree or isolated")),
+    }
+}
+
+fn configure_isolated_repository(
+    command: &mut Command,
+    repo: &Path,
+) -> Result<Option<IsolatedRepository>, String> {
+    if let Some(repository) = composite_repository(repo) {
+        command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository);
+        return Ok(None);
+    }
+    let repository = IsolatedRepository::create(repo)?;
+    command.env("MAKEVN_RUN_MAVEN_REPOSITORY", repository.path());
+    Ok(Some(repository))
 }
 
 pub(crate) struct IsolatedRepository(PathBuf);
@@ -208,14 +237,14 @@ fn is_real_directory(path: &Path) -> bool {
 }
 
 fn validated_isolated_repository(repo: &Path, path: PathBuf) -> Option<PathBuf> {
-    let name = path.file_name()?.to_str()?;
-    if path.parent()? != isolated_parent(repo)
-        || crate::mcp_execution::validate_id(name).is_err()
-        || !is_real_directory(&path)
+    let name = path.file_name().and_then(|name| name.to_str())?;
+    if path.parent() == Some(isolated_parent(repo).as_path())
+        && crate::mcp_execution::validate_id(name).is_ok()
+        && is_real_directory(&path)
     {
-        return None;
+        return Some(path);
     }
-    Some(path)
+    None
 }
 
 impl IsolatedRepository {
@@ -270,25 +299,7 @@ fn apply_maven_arguments(
         .iter()
         .position(|arg| arg == "--")
         .map_or(args.len(), |index| executable_end + index);
-    let mut result = Vec::new();
-    if let Some(containers) = containers {
-        let mut assignment = OsString::from("LOCAL_CONTAINERS=");
-        assignment.push(containers);
-        let executable_index = executable_end - 1;
-        result.push("env".into());
-        if executable_index > 0 {
-            result.extend(
-                args[1..executable_index]
-                    .iter()
-                    .filter(|arg| !arg.as_encoded_bytes().starts_with(b"LOCAL_CONTAINERS="))
-                    .cloned(),
-            );
-        }
-        result.push(assignment);
-        result.extend_from_slice(&args[executable_index..option_end]);
-    } else {
-        result.extend_from_slice(&args[..option_end]);
-    }
+    let mut result = maven_prefix(&args[..option_end], executable_end - 1, containers);
     if offline {
         result.push("--offline".into());
     }
@@ -298,6 +309,30 @@ fn apply_maven_arguments(
         result.push(property);
     }
     result.extend_from_slice(&args[option_end..]);
+    result
+}
+
+fn maven_prefix(
+    args: &[OsString],
+    executable_index: usize,
+    containers: Option<OsString>,
+) -> Vec<OsString> {
+    let Some(containers) = containers else {
+        return args.to_vec();
+    };
+    let mut assignment = OsString::from("LOCAL_CONTAINERS=");
+    assignment.push(containers);
+    let mut result = vec!["env".into()];
+    if executable_index > 0 {
+        result.extend(
+            args[1..executable_index]
+                .iter()
+                .filter(|arg| !arg.as_encoded_bytes().starts_with(b"LOCAL_CONTAINERS="))
+                .cloned(),
+        );
+    }
+    result.push(assignment);
+    result.extend_from_slice(&args[executable_index..]);
     result
 }
 

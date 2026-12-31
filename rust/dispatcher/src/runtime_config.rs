@@ -1,6 +1,7 @@
 use crate::doctor_config::{read_assignments, Assignment};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,6 +102,24 @@ const READINESS_INPUTS: &[&str] = &[
 ];
 
 fn fingerprint(repo: &Path, compose: &Path, docker_env: &Path) -> Result<String, String> {
+    let (files, keys) = readiness_inputs(repo, compose, docker_env)?;
+    let mut digest = Sha256::new();
+    update_digest(&mut digest, repo.as_os_str().as_encoded_bytes());
+    update_digest(&mut digest, compose.as_os_str().as_encoded_bytes());
+    for path in files {
+        digest_file(&mut digest, &path)?;
+    }
+    for key in keys {
+        digest_environment(&mut digest, &key);
+    }
+    Ok(hex_digest(digest))
+}
+
+fn readiness_inputs(
+    repo: &Path,
+    compose: &Path,
+    docker_env: &Path,
+) -> Result<(Vec<PathBuf>, BTreeSet<String>), String> {
     let selected = compose
         .is_file()
         .then(|| compose.canonicalize())
@@ -110,7 +129,7 @@ fn fingerprint(repo: &Path, compose: &Path, docker_env: &Path) -> Result<String,
         .iter()
         .map(|name| repo.join(name))
         .collect::<Vec<_>>();
-    let mut keys = std::collections::BTreeSet::from([
+    let mut keys = BTreeSet::from([
         "DOCKER_HOST".to_owned(),
         "DOCKER_CONTEXT".to_owned(),
         "DOCKER_CONFIG".to_owned(),
@@ -123,47 +142,57 @@ fn fingerprint(repo: &Path, compose: &Path, docker_env: &Path) -> Result<String,
         "MAKEVN_RUN_LOCAL_CONTAINERS".to_owned(),
     ]);
     if let Some(selected) = &selected {
-        let directory = selected.parent().ok_or("Compose file has no parent")?;
-        let over = directory.join("docker-compose.override.yml");
-        keys.extend(compose_environment_keys(selected)?);
-        if over.is_file() {
-            keys.extend(compose_environment_keys(&over)?);
-        }
-        files.extend([
-            selected.clone(),
-            over,
-            directory.join(".env"),
-            crate::compose_docker::worktree_port_file(repo, selected),
-        ]);
+        add_compose_inputs(repo, selected, &mut files, &mut keys)?;
     }
     if !docker_env.as_os_str().is_empty() {
         files.push(repo.join(docker_env));
     }
-    let mut digest = Sha256::new();
-    update_digest(&mut digest, repo.as_os_str().as_encoded_bytes());
-    update_digest(&mut digest, compose.as_os_str().as_encoded_bytes());
-    for path in files {
-        update_digest(&mut digest, path.as_os_str().as_encoded_bytes());
-        match fs::read(&path) {
-            Ok(content) => {
-                digest.update([1]);
-                update_digest(&mut digest, &content);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => digest.update([0]),
-            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
-        }
+    Ok((files, keys))
+}
+
+fn add_compose_inputs(
+    repo: &Path,
+    selected: &Path,
+    files: &mut Vec<PathBuf>,
+    keys: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let directory = selected.parent().ok_or("Compose file has no parent")?;
+    let over = directory.join("docker-compose.override.yml");
+    keys.extend(compose_environment_keys(selected)?);
+    if over.is_file() {
+        keys.extend(compose_environment_keys(&over)?);
     }
-    for key in keys {
-        update_digest(&mut digest, key.as_bytes());
-        match std::env::var_os(key) {
-            Some(value) => {
-                digest.update([1]);
-                update_digest(&mut digest, value.as_encoded_bytes());
-            }
-            None => digest.update([0]),
+    files.extend([
+        selected.to_path_buf(),
+        over,
+        directory.join(".env"),
+        crate::compose_docker::worktree_port_file(repo, selected),
+    ]);
+    Ok(())
+}
+
+fn digest_file(digest: &mut Sha256, path: &Path) -> Result<(), String> {
+    update_digest(digest, path.as_os_str().as_encoded_bytes());
+    match fs::read(path) {
+        Ok(content) => {
+            digest.update([1]);
+            update_digest(digest, &content);
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => digest.update([0]),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
     }
-    Ok(hex_digest(digest))
+    Ok(())
+}
+
+fn digest_environment(digest: &mut Sha256, key: &str) {
+    update_digest(digest, key.as_bytes());
+    match std::env::var_os(key) {
+        Some(value) => {
+            digest.update([1]);
+            update_digest(digest, value.as_encoded_bytes());
+        }
+        None => digest.update([0]),
+    }
 }
 
 fn compose_environment_keys(path: &Path) -> Result<Vec<String>, String> {
@@ -215,43 +244,46 @@ pub(crate) fn doctor(repo: &Path, compose: &str, docker_env: &str) -> Value {
 }
 
 pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
-    match args {
-        [mode, repo] if mode == "local-containers" || mode == "local-containers-env" => {
-            if let Some(value) = EffectiveContainers::load(Path::new(repo))?.value {
-                if container_intent(&value).is_none() {
-                    return Err(
-                        "Invalid LOCAL_CONTAINERS setting. Use true, false or an empty value."
-                            .into(),
-                    );
-                }
-                if mode == "local-containers-env" {
-                    println!("LOCAL_CONTAINERS={value}");
-                } else {
-                    println!("{value}");
-                }
-            }
+    let [mode, rest @ ..] = args else {
+        return Err("Invalid internal runtime-config arguments".into());
+    };
+    dispatch(mode.to_str(), rest)
+}
+
+fn dispatch(mode: Option<&str>, args: &[OsString]) -> Result<(), String> {
+    match (mode, args) {
+        (Some("local-containers" | "local-containers-env"), [repo]) => {
+            print_local_containers(Path::new(repo), mode == Some("local-containers-env"))
         }
-        [mode, rest @ ..] if mode == "managed-it" => {
-            std::process::exit(managed_it::run(rest)?);
-        }
-        [mode, fd] if mode == "lock" => crate::worktree_ports::lock(fd)?,
-        [mode, repo] if mode == "stack-key" => {
+        (Some("managed-it"), rest) => managed_it::run(rest).map(|code| std::process::exit(code)),
+        (Some("lock"), [fd]) => crate::worktree_ports::lock(fd),
+        (Some("stack-key"), [repo]) => {
             let mut digest = Sha256::new();
             update_digest(&mut digest, Path::new(repo).as_os_str().as_encoded_bytes());
             println!("{}", hex_digest(digest));
+            Ok(())
         }
-        [mode, repo, compose, docker_env] if mode == "fingerprint" => {
-            println!(
-                "{}",
-                fingerprint(
-                    Path::new(repo),
-                    &PathBuf::from(compose),
-                    Path::new(docker_env)
-                )?
-            );
+        (Some("fingerprint"), [repo, compose, docker_env]) => {
+            fingerprint(Path::new(repo), Path::new(compose), Path::new(docker_env))
+                .map(|value| println!("{value}"))
         }
-        _ => return Err("Invalid internal runtime-config arguments".into()),
+        _ => Err("Invalid internal runtime-config arguments".into()),
     }
+}
+
+fn print_local_containers(repo: &Path, print_assignment: bool) -> Result<(), String> {
+    let Some(value) = EffectiveContainers::load(repo)?.value else {
+        return Ok(());
+    };
+    if container_intent(&value).is_none() {
+        return Err("Invalid LOCAL_CONTAINERS setting. Use true, false or an empty value.".into());
+    }
+    let prefix = if print_assignment {
+        "LOCAL_CONTAINERS="
+    } else {
+        ""
+    };
+    println!("{prefix}{value}");
     Ok(())
 }
 

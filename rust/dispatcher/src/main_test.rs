@@ -8,7 +8,7 @@ use super::{
     strip_frontend_tail_flag, strip_jsonc_comments, summary_from_backend_metadata,
     tail_command_help, tail_status_lines, validate_maven_passthrough_args, Action,
     BackendDetailFile, BackendInvocation, BackendMetadata, CommandSummary, InputEvent, McpAction,
-    ResourceHistory, ResourceSample, ResourceSampler, SpinnerRenderer, TtyModeGuard,
+    ResourceHistory, ResourceSample, ResourceSampler, SpinnerRenderer,
 };
 use std::env;
 use std::ffi::OsString;
@@ -26,6 +26,23 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn internal_runtime_selects_only_known_flags() {
+    use std::os::unix::ffi::OsStringExt;
+
+    for flag in [
+        "--makevn-runtime-config",
+        "--makevn-change-comparison",
+        "--makevn-scoped-format",
+        "--makevn-maven-run-options",
+    ] {
+        assert!(super::internal_runtime_handler(flag).is_some());
+    }
+    assert!(super::internal_runtime(&[]).is_none());
+    assert!(super::internal_runtime(&["build".into()]).is_none());
+    assert!(super::internal_runtime(&[OsString::from_vec(vec![0xff])]).is_none());
+}
 
 #[test]
 fn maven_plan_dispatches_and_serializes_arguments() {
@@ -201,24 +218,8 @@ fn spinner_renderer_handles_tty_input_and_dashboard_lifecycle() {
     assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
     let mut master = unsafe { File::from_raw_fd(master_fd) };
     let tty = unsafe { File::from_raw_fd(slave_fd) };
-    let tty_guard = TtyModeGuard::new(&tty).unwrap();
-    let mut renderer = SpinnerRenderer {
-        tty,
-        tty_guard: Some(tty_guard),
-        paused: false,
-        frame: 0,
-        frame_interval: Duration::ZERO,
-        next_frame_at: Instant::now(),
-        second_escape_deadline: None,
-        input_sequence: super::SpinnerInputSequence::Ground,
-        resource_sampler: ResourceSampler::new(),
-        resource_history: ResourceHistory::new(),
-        resource_history_revision: 0,
-        cpu_visual_load: 0.0,
-        ram_visual_load: 0.0,
-        resource_visual_load: 0.0,
-        rendered_block_line_widths: Vec::new(),
-    };
+    let mut renderer = SpinnerRenderer::from_tty(tty).unwrap();
+    renderer.frame_interval = Duration::ZERO;
 
     renderer.configure_resource_source(
         "docker-up",
@@ -317,6 +318,17 @@ fn spinner_renderer_handles_tty_input_and_dashboard_lifecycle() {
 #[test]
 fn known_command_help_can_be_printed() {
     print_command_help("verify");
+}
+
+#[test]
+fn tail_frame_replaces_previous_rows_and_leaves_cursor_on_footer() {
+    let mut output = Vec::new();
+    super::write_tail_frame(&mut output, 0, &["first".into(), "footer".into()]).unwrap();
+    assert_eq!(output, b"\r\x1b[2Kfirst\n\r\x1b[2Kfooter");
+
+    output.clear();
+    super::write_tail_frame(&mut output, 1, &["updated".into()]).unwrap();
+    assert_eq!(output, b"\r\x1b[2K\r\x1b[2Kupdated");
 }
 
 #[test]

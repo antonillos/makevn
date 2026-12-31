@@ -151,3 +151,71 @@ esac
     assert_eq!(code, 7);
     fs::remove_dir_all(repo).unwrap();
 }
+
+#[test]
+fn managed_run_respects_readiness_before_startup() {
+    let repo = std::env::temp_dir().join(crate::mcp_execution::new_id().unwrap());
+    fs::create_dir(&repo).unwrap();
+    let compose = repo.join("compose.yml");
+    let backend = repo.join("backend.sh");
+    fs::write(&compose, "services: {}\n").unwrap();
+    fs::write(
+        &backend,
+        r#"
+case "$1" in
+  docker-ps-required)
+    [[ "$6" != "--wait-seconds" ]] || exit 0
+    code="$(cat "$3/diagnosis")"
+    [[ "$code" != ready ]] || exit 0
+    printf 'Docker diagnosis: {"code":"%s"}\n' "$code"
+    exit 1
+    ;;
+  test) exit 7 ;;
+  *) exit 98 ;;
+esac
+"#,
+    )
+    .unwrap();
+    let _runner = compose_docker::chain_fixtures::Scoped::install(|_, argv| {
+        assert!(matches!(argv, ["docker", "context", "inspect", ..]));
+        Some(Output {
+            status: ExitStatus::from_raw(0),
+            stdout: b"unix:///fake/docker.sock\n".to_vec(),
+            stderr: Vec::new(),
+        })
+    });
+    let args = [
+        repo.clone().into_os_string(),
+        compose.into_os_string(),
+        "shared".into(),
+        backend.into_os_string(),
+        "test".into(),
+    ];
+    let interrupted = AtomicBool::new(false);
+    for diagnosis in ["ready", "services_starting"] {
+        fs::write(repo.join("diagnosis"), diagnosis).unwrap();
+        assert_eq!(execute(&args, &interrupted), Ok(7));
+    }
+    fs::write(repo.join("diagnosis"), "probe_failed").unwrap();
+    assert!(execute(&args, &interrupted)
+        .unwrap_err()
+        .contains("readiness failed"));
+    fs::write(repo.join("diagnosis"), "startup_needed").unwrap();
+    assert!(execute(&args, &interrupted)
+        .unwrap_err()
+        .contains("worktree Compose scope"));
+    fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
+fn cleanup_failure_preserves_verification_failure() {
+    assert_eq!(report_verification(Ok(7), Err("cleanup".into())), Ok(7));
+    assert_eq!(
+        report_verification(Ok(0), Err("cleanup".into())),
+        Err("cleanup".into())
+    );
+    assert_eq!(
+        report_verification(Err("verification".into()), Err("cleanup".into())),
+        Err("verification\ncleanup".into())
+    );
+}

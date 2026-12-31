@@ -92,16 +92,27 @@ fn maven_plan(args: &[OsString], output: &mut impl Write) -> Option<Result<(), S
 
 fn internal_runtime(args: &[OsString]) -> Option<Result<(), String>> {
     let (flag, args) = args.split_first()?;
-    match flag.to_str()? {
-        "--makevn-runtime-config" => Some(runtime_config::run(args)),
-        "--makevn-change-comparison" => Some(change_comparison::run(args)),
-        "--makevn-scoped-format" => Some(scoped_format::run(args)),
-        "--makevn-maven-run-options" => Some(write_maven_plan(
-            &run_options::maven_arguments(args),
-            &mut io::stdout().lock(),
-        )),
+    let run = internal_runtime_handler(flag.to_str()?)?;
+    Some(run(args))
+}
+
+type InternalRuntimeHandler = fn(&[OsString]) -> Result<(), String>;
+
+fn internal_runtime_handler(flag: &str) -> Option<InternalRuntimeHandler> {
+    match flag {
+        "--makevn-runtime-config" => Some(runtime_config::run),
+        "--makevn-change-comparison" => Some(change_comparison::run),
+        "--makevn-scoped-format" => Some(scoped_format::run),
+        "--makevn-maven-run-options" => Some(write_maven_run_options),
         _ => None,
     }
+}
+
+fn write_maven_run_options(args: &[OsString]) -> Result<(), String> {
+    write_maven_plan(
+        &run_options::maven_arguments(args),
+        &mut io::stdout().lock(),
+    )
 }
 
 fn main() {
@@ -1355,7 +1366,7 @@ fn dispatch_backend_invocations(
                 && backend_invocation.args.iter().any(|arg| arg == "refresh"));
         // Keep the live block across commands, including metadata startup waits.
         if use_frontend_loader && renderer.is_none() {
-            renderer = SpinnerRenderer::new_with_input(true).ok();
+            renderer = SpinnerRenderer::new().ok();
         }
         let captured_stdout =
             if use_frontend_loader && (state_command || backend_invocation.compact) {
@@ -3083,19 +3094,7 @@ impl LogTailWindow {
         let render_width = terminal_width().max(8);
         let output_lines = self.rendered_output_lines(render_width, visible_capacity);
         let previous_rows = physical_rows_for_width(&self.rendered_line_widths, render_width);
-        if previous_rows > 0 {
-            clear_tail_rows(&mut io::stdout(), previous_rows)?;
-        }
-        // Keep the cursor on the footer, like the dashboard: a final newline
-        // would create a blank terminal row below the telemetry.
-        for (index, line) in output_lines.iter().enumerate() {
-            if index > 0 {
-                write!(io::stdout(), "\n")?;
-            }
-            write!(io::stdout(), "\r\u{1b}[2K{line}")?;
-        }
-
-        io::stdout().flush()?;
+        write_tail_frame(&mut io::stdout(), previous_rows, &output_lines)?;
         self.rendered_lines = output_lines.len();
         self.rendered_width = render_width;
         self.rendered_line_widths = output_lines
@@ -3138,6 +3137,24 @@ impl LogTailWindow {
         self.rendered_line_widths.clear();
         Ok(())
     }
+}
+
+fn write_tail_frame(
+    output: &mut impl Write,
+    previous_rows: usize,
+    lines: &[String],
+) -> io::Result<()> {
+    if previous_rows > 0 {
+        clear_tail_rows(output, previous_rows)?;
+    }
+    // Keep the cursor on the footer without adding a blank row below it.
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            writeln!(output)?;
+        }
+        write!(output, "\r\u{1b}[2K{line}")?;
+    }
+    output.flush()
 }
 
 fn clear_tail_rows(writer: &mut impl Write, rows: usize) -> io::Result<()> {
@@ -3349,19 +3366,22 @@ enum InputEvent {
     DecreaseLines,
 }
 
-impl SpinnerRenderer {
-    fn new_with_input(interactive_input: bool) -> io::Result<Self> {
-        let tty = File::options().read(true).write(true).open("/dev/tty")?;
-        let tty_guard = if interactive_input {
-            Some(TtyModeGuard::new(&tty)?)
-        } else {
-            None
-        };
+fn hide_spinner_cursor() -> io::Result<()> {
+    if use_color() {
+        write!(io::stdout(), "\u{1b}[?25l")?;
+        io::stdout().flush()?;
+    }
+    Ok(())
+}
 
-        if use_color() {
-            write!(io::stdout(), "\u{1b}[?25l")?;
-            io::stdout().flush()?;
-        }
+impl SpinnerRenderer {
+    fn new() -> io::Result<Self> {
+        Self::from_tty(File::options().read(true).write(true).open("/dev/tty")?)
+    }
+
+    fn from_tty(tty: File) -> io::Result<Self> {
+        let tty_guard = Some(TtyModeGuard::new(&tty)?);
+        hide_spinner_cursor()?;
 
         Ok(Self {
             tty,
@@ -3405,11 +3425,7 @@ impl SpinnerRenderer {
         self.tty_guard = Some(TtyModeGuard::new(&self.tty)?);
         self.paused = false;
         self.next_frame_at = Instant::now();
-        if use_color() {
-            write!(io::stdout(), "\u{1b}[?25l")?;
-            io::stdout().flush()?;
-        }
-        Ok(())
+        hide_spinner_cursor()
     }
 
     fn poll_input(&mut self) -> io::Result<InputEvent> {

@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn inherited_isolated_repository_requires_a_real_directory_with_a_run_id() {
+    use std::os::unix::fs::symlink;
+
+    let temp = std::env::temp_dir().join(crate::mcp_execution::new_id().unwrap());
+    let repository = IsolatedRepository::create(&temp).unwrap();
+    let path = repository.path().to_path_buf();
+    let outside = temp.join(path.file_name().unwrap());
+    fs::create_dir(&outside).unwrap();
+    let invalid_id = isolated_parent(&temp).join("invalid");
+    fs::create_dir(&invalid_id).unwrap();
+    let link = isolated_parent(&temp).join(crate::mcp_execution::new_id().unwrap());
+    symlink(&path, &link).unwrap();
+
+    assert_eq!(
+        validated_isolated_repository(&temp, path.clone()),
+        Some(path.clone())
+    );
+    for candidate in [outside, invalid_id, link, PathBuf::from("/")] {
+        assert!(validated_isolated_repository(&temp, candidate).is_none());
+    }
+    drop(repository);
+    assert!(validated_isolated_repository(&temp, path).is_none());
+    fs::remove_dir_all(&temp).unwrap();
+}
+
+#[test]
+fn default_repository_clears_run_environment_and_preserves_explicit_false() {
+    let (options, _) = RunOptions::extract(
+        "verify",
+        args(&["--local-containers=false", "--offline", "--managed-it"]),
+    )
+    .unwrap();
+    let mut command = Command::new("mvn");
+    command.env(COMPOSITE_REPOSITORY, "stale");
+    assert!(options
+        .configure(&mut command, Path::new("."), false)
+        .unwrap()
+        .is_none());
+    let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    for (name, value) in [
+        ("MAKEVN_RUN_LOCAL_CONTAINERS", Some("false")),
+        ("MAKEVN_RUN_OFFLINE", Some("true")),
+        ("MAKEVN_RUN_MANAGED_IT", Some("true")),
+        ("MAKEVN_RUN_MAVEN_REPOSITORY", None),
+        (COMPOSITE_REPOSITORY, None),
+    ] {
+        assert_eq!(
+            env[std::ffi::OsStr::new(name)],
+            value.map(std::ffi::OsStr::new)
+        );
+    }
+}
+
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }

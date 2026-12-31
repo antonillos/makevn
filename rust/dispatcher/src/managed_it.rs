@@ -34,76 +34,115 @@ fn execute(args: &[OsString], interrupted: &AtomicBool) -> Result<i32, String> {
     };
     let _lock = reserve(repo)?;
     compose_docker::require_local_socket(repo)?;
-    let run_tests = || {
-        let mut process = stack.backend_command(command);
+    let request = Verification { command, rest };
+    verify(&stack, scope, &request, interrupted)
+}
+
+struct Verification<'a> {
+    command: &'a OsString,
+    rest: &'a [OsString],
+}
+
+impl Verification<'_> {
+    fn run(&self, stack: &Stack<'_>) -> Result<i32, String> {
+        let mut process = stack.backend_command(self.command);
         if let Some(metadata) = std::env::var_os("MAKEVN_BACKEND_METADATA_OUT") {
             process.arg("--metadata-out").arg(metadata);
         }
         process
-            .args(rest)
+            .args(self.rest)
             .status()
             .map(exit_code)
             .map_err(|error| format!("Could not run verification: {error}"))
-    };
+    }
+}
 
+fn verify(
+    stack: &Stack<'_>,
+    scope: &OsString,
+    request: &Verification<'_>,
+    interrupted: &AtomicBool,
+) -> Result<i32, String> {
     let first_check = stack.readiness(None)?;
     match startup_needed(&first_check) {
-        Readiness::Ready => return run_tests(),
-        Readiness::Starting => {
-            require_ready(stack.readiness(Some(WAIT_SECONDS))?)?;
-            return run_tests();
+        Readiness::Ready => request.run(stack),
+        Readiness::Starting => wait_ready(stack).and_then(|()| request.run(stack)),
+        Readiness::Blocked => require_ready(first_check).map(|()| 0),
+        Readiness::StartupNeeded => {
+            relay(&first_check)?;
+            start_and_verify(stack, scope, request, interrupted)
         }
-        Readiness::Blocked => return require_ready(first_check).map(|()| 0),
-        Readiness::StartupNeeded => relay(&first_check)?,
     }
+}
 
+fn wait_ready(stack: &Stack<'_>) -> Result<(), String> {
+    stack.readiness(Some(WAIT_SECONDS)).and_then(require_ready)
+}
+
+fn start_and_verify(
+    stack: &Stack<'_>,
+    scope: &OsString,
+    request: &Verification<'_>,
+    interrupted: &AtomicBool,
+) -> Result<i32, String> {
     if scope != "worktree" {
         return Err("Managed IT starts services only in worktree Compose scope. Set MAKEVN_COMPOSE_PROJECT_SCOPE=worktree, or start and validate the approved shared stack explicitly.".into());
     }
-    let project_args = compose_docker::project_args_for_scope(repo, &compose, "worktree");
-    let project = &project_args[1];
-    let baseline = stack.snapshot(project)?;
-    let startup = stack.backend_command("docker-up").status();
-    let after_startup = stack.snapshot(project).map_err(|error| {
-        format!("Managed startup was attempted and automatic cleanup could not verify ownership: {error}")
-    })?;
-    let cleanup = Cleanup::between(&baseline, &after_startup);
+    let project_args =
+        compose_docker::project_args_for_scope(stack.repo, stack.compose, "worktree");
+    let (startup, cleanup) = stack.start(&project_args[1])?;
+    let result = verify_after_start(stack, request, interrupted, startup);
+    report_verification(result, stack.cleanup(&cleanup))
+}
 
-    let result = match startup {
-        _ if interrupted.load(Ordering::Relaxed) => Ok(130),
-        Ok(status) if status.success() => stack
-            .readiness(Some(WAIT_SECONDS))
-            .and_then(require_ready)
-            .and_then(|()| {
-                if interrupted.load(Ordering::Relaxed) {
-                    Ok(130)
-                } else {
-                    run_tests()
-                }
-            }),
+fn verify_after_start(
+    stack: &Stack<'_>,
+    request: &Verification<'_>,
+    interrupted: &AtomicBool,
+    startup: io::Result<ExitStatus>,
+) -> Result<i32, String> {
+    if interrupted.load(Ordering::Relaxed) {
+        return Ok(130);
+    }
+    match startup {
+        Ok(status) if status.success() => wait_ready(stack).and_then(|()| {
+            if interrupted.load(Ordering::Relaxed) {
+                Ok(130)
+            } else {
+                request.run(stack)
+            }
+        }),
         Ok(status) => Ok(exit_code(status)),
         Err(error) => Err(format!("Could not start managed IT services: {error}")),
+    }
+}
+
+fn report_verification(
+    result: Result<i32, String>,
+    cleanup: Result<(), String>,
+) -> Result<i32, String> {
+    let Err(cleanup_error) = cleanup else {
+        return result;
     };
-    let cleanup_result = stack.cleanup(&cleanup);
-    match (result, cleanup_result) {
-        (Ok(code), Ok(())) => Ok(code),
-        (Ok(code), Err(error)) if code != 0 => {
-            eprintln!("{error}");
+    match result {
+        Ok(0) => Err(cleanup_error),
+        Ok(code) => {
+            eprintln!("{cleanup_error}");
             Ok(code)
         }
-        (Ok(_), Err(error)) => Err(error),
-        (Err(error), Ok(())) => Err(error),
-        (Err(error), Err(cleanup_error)) => Err(format!("{error}\n{cleanup_error}")),
+        Err(error) => Err(format!("{error}\n{cleanup_error}")),
     }
 }
 
 fn interruption_flag() -> Result<Arc<AtomicBool>, String> {
     let interrupted = Arc::new(AtomicBool::new(false));
-    for signal in [libc::SIGINT, libc::SIGTERM] {
-        signal_hook::flag::register(signal, Arc::clone(&interrupted))
-            .map_err(|error| format!("Could not install managed IT interrupt handling: {error}"))?;
-    }
-    Ok(interrupted)
+    [libc::SIGINT, libc::SIGTERM]
+        .into_iter()
+        .try_for_each(|signal| {
+            signal_hook::flag::register(signal, Arc::clone(&interrupted)).map(|_| ())
+        })
+        .map_err(|error| format!("Could not install managed IT interrupt handling: {error}"))
+        .map(|()| interrupted)
 }
 
 fn reserve(repo: &Path) -> Result<File, String> {
@@ -152,6 +191,15 @@ impl Stack<'_> {
             .map_err(|error| format!("Could not check managed IT readiness: {error}"))
     }
 
+    fn start(&self, project: &str) -> Result<(io::Result<ExitStatus>, Cleanup), String> {
+        let baseline = self.snapshot(project)?;
+        let startup = self.backend_command("docker-up").status();
+        let after_startup = self.snapshot(project).map_err(|error| {
+            format!("Managed startup was attempted and automatic cleanup could not verify ownership: {error}")
+        })?;
+        Ok((startup, Cleanup::between(&baseline, &after_startup)))
+    }
+
     fn snapshot(&self, project: &str) -> Result<Containers, String> {
         let output = self.docker(&[
             "ps",
@@ -165,22 +213,17 @@ impl Stack<'_> {
         if ids.is_empty() {
             return Ok(Containers::new());
         }
+        self.inspect(&ids, project)
+    }
+
+    fn inspect(&self, ids: &[&str], project: &str) -> Result<Containers, String> {
         if ids.iter().any(|id| !container_id(id)) {
             return Err("Docker returned an invalid container identity.".into());
         }
         let mut inspect = vec!["inspect", "--"];
-        inspect.extend(&ids);
+        inspect.extend_from_slice(ids);
         let result = self.docker(&inspect)?;
-        let records: Vec<Value> = serde_json::from_slice(&result.stdout)
-            .map_err(|error| format!("Invalid container inspection data: {error}"))?;
-        let containers = records
-            .iter()
-            .map(|record| owned_record(record, project, self.compose))
-            .collect::<Result<Containers, _>>()?;
-        if containers.len() != ids.len() || ids.iter().any(|id| !containers.contains_key(*id)) {
-            return Err("Could not verify every container in the managed Compose project.".into());
-        }
-        Ok(containers)
+        checked_records(&result.stdout, ids, project, self.compose)
     }
 
     fn cleanup(&self, cleanup: &Cleanup) -> Result<(), String> {
@@ -219,6 +262,24 @@ impl Stack<'_> {
 }
 
 type Containers = BTreeMap<String, bool>;
+
+fn checked_records(
+    stdout: &[u8],
+    ids: &[&str],
+    project: &str,
+    compose: &Path,
+) -> Result<Containers, String> {
+    let records: Vec<Value> = serde_json::from_slice(stdout)
+        .map_err(|error| format!("Invalid container inspection data: {error}"))?;
+    let containers = records
+        .iter()
+        .map(|record| owned_record(record, project, compose))
+        .collect::<Result<Containers, _>>()?;
+    if containers.len() != ids.len() || ids.iter().any(|id| !containers.contains_key(*id)) {
+        return Err("Could not verify every container in the managed Compose project.".into());
+    }
+    Ok(containers)
+}
 
 fn container_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())

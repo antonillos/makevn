@@ -399,11 +399,34 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
         "untrustedData": {"output": if workflow.is_some() { "" } else { &output }, "workflow": workflow},
         "nextSuggestion": result_guidance(tool, result)
     });
+    attach_result_status(&mut structured, tool, result, failed, workflow.is_some());
+    crate::mcp_diagram::attach(&mut structured, diagram);
+    attach_test_failures(&mut structured["untrustedData"], result);
+    attach_format_paths(&mut structured["untrustedData"], tool, result, params);
+    attach_karate_reset_readiness(&mut structured["untrustedData"], tool, &output);
+    attach_docker_logs(&mut structured, tool, &output);
+    attach_docker_diagnosis(&mut structured, tool, &output, failed);
+    attach_worktree_ports(&mut structured["untrustedData"], &output);
+    attach_graph_preview(&mut structured, tool, params, &output);
+    attach_approval_request(&mut structured, result);
+    attach_doctor_snapshot(&mut structured, tool, result);
+    attach_release_preview(&mut structured, tool, failed, &output);
+    json!({"content": [{"type": "text", "text": structured.to_string()}],
+        "structuredContent": structured, "isError": failed})
+}
+
+fn attach_result_status(
+    structured: &mut Value,
+    tool: &str,
+    result: &ToolCallResult,
+    failed: bool,
+    has_workflow: bool,
+) {
     if tool == "capabilities" && !failed {
         structured["capabilities"] = capabilities();
     }
-    if failed && workflow.is_none() {
-        attach_failure_hint(&mut structured, &result.output);
+    if failed && !has_workflow {
+        attach_failure_hint(structured, &result.output);
     }
     if structured["untrustedData"]["workflow"]["setupPending"] == true {
         structured["message"] = json!("Workflow stopped for pending doctor configuration.");
@@ -412,17 +435,16 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
             crate::mcp_doctor::PENDING_GUIDANCE
         ));
     }
-    crate::mcp_diagram::attach(&mut structured, diagram);
-    attach_test_failures(&mut structured["untrustedData"], result);
-    attach_format_paths(&mut structured["untrustedData"], tool, result, params);
-    attach_karate_reset_readiness(&mut structured["untrustedData"], tool, &output);
-    attach_docker_logs(&mut structured, tool, &output);
-    attach_docker_diagnosis(&mut structured, tool, &output, failed);
-    attach_worktree_ports(&mut structured["untrustedData"], &output);
-    if let Some(graph_result) = graph_preview_result(tool, params, &output) {
+}
+
+fn attach_graph_preview(structured: &mut Value, tool: &str, params: &Value, output: &str) {
+    if let Some(graph_result) = graph_preview_result(tool, params, output) {
         structured["graph"] = graph_result["graph"].clone();
         structured["untrustedData"]["output"] = graph_result["text"].clone();
     }
+}
+
+fn attach_approval_request(structured: &mut Value, result: &ToolCallResult) {
     if let Some(request) = result
         .next_suggestion
         .as_deref()
@@ -430,10 +452,6 @@ pub(crate) fn standard_tool_result(result: &ToolCallResult, params: &Value) -> V
     {
         structured["approvalRequest"] = request;
     }
-    attach_doctor_snapshot(&mut structured, tool, result);
-    attach_release_preview(&mut structured, tool, failed, &output);
-    json!({"content": [{"type": "text", "text": structured.to_string()}],
-        "structuredContent": structured, "isError": failed})
 }
 
 fn attach_failure_hint(result: &mut Value, output: &str) {
@@ -1454,142 +1472,105 @@ pub(crate) fn handle_tool_call(
         .ok_or_else(|| String::from("missing tool name"))?;
     let args = params["arguments"].as_object().cloned().unwrap_or_default();
 
-    if tool_name == "capabilities" {
-        return Ok(ToolCallResult {
+    match tool_name {
+        "capabilities" => Ok(ToolCallResult {
             output: capabilities().to_string(),
             exit_code: 0,
             duration_ms: 0,
             doctor_snapshot: None,
             next_suggestion: None,
             test_failures: None,
-        });
+        }),
+        "composite_run" | "parallel_run" => execute_workflow_call(makevn_bin, tool_name, &args),
+        "doctor" | "doctor_configure" | "init" => handle_native_doctor(tool_name, &args),
+        _ => execute_direct_call(makevn_bin, tool_name, &args),
     }
+}
 
-    if matches!(tool_name, "composite_run" | "parallel_run") {
-        let start = Instant::now();
-        let output = if tool_name == "composite_run" {
-            handle_composite_run(makevn_bin, &args)?
-        } else {
-            handle_parallel_run(makevn_bin, &args)?
-        };
-        let summary: Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
-        return Ok(ToolCallResult {
-            output,
-            exit_code: summary["exitCode"].as_i64().unwrap_or(-1) as i32,
-            duration_ms: start.elapsed().as_millis(),
-            doctor_snapshot: None,
-            next_suggestion: None,
-            test_failures: None,
-        });
-    }
+fn execute_workflow_call(
+    makevn_bin: &Path,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<ToolCallResult, String> {
+    let start = Instant::now();
+    let output = if tool_name == "composite_run" {
+        handle_composite_run(makevn_bin, args)?
+    } else {
+        handle_parallel_run(makevn_bin, args)?
+    };
+    let summary: Value = serde_json::from_str(&output).map_err(|error| error.to_string())?;
+    Ok(ToolCallResult {
+        output,
+        exit_code: summary["exitCode"].as_i64().unwrap_or(-1) as i32,
+        duration_ms: start.elapsed().as_millis(),
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
+    })
+}
 
-    if matches!(tool_name, "doctor" | "doctor_configure" | "init") {
-        return handle_native_doctor(tool_name, &args);
-    }
-
+fn execute_direct_call(
+    makevn_bin: &Path,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<ToolCallResult, String> {
     let spec = TOOL_SPECS
         .iter()
         .find(|spec| spec.name == tool_name)
         .ok_or_else(|| format!("unknown makevn tool: {tool_name}"))?;
-
-    let mut cmd_args: Vec<String> = Vec::new();
-    if let Some(repo) = args
+    let repo = args
         .get("repo")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        cmd_args.push("--repo".into());
-        cmd_args.push(repo.into());
-    }
-    cmd_args.push("--compact".into());
-    cmd_args.extend(spec.command.iter().map(|part| (*part).to_owned()));
-    push_tool_flags(&mut cmd_args, spec, &args)?;
-
+        .and_then(Value::as_str)
+        .filter(|repo| !repo.is_empty());
+    let cmd_args = workflow_step_command(spec, repo, args)?;
     let log_suggestion = crate::BackendDetailFile::new()?;
     let test_failures = test_failure_file(tool_name)?;
-    let doctor_metadata = if matches!(tool_name, "doctor" | "doctor_configure" | "init") {
-        Some(crate::BackendDetailFile::new()?)
-    } else {
-        None
-    };
     let start = Instant::now();
     let mut repositories = CompositeRepositories::new();
-    let isolated = isolated_step_repository(
-        args.get("repo")
-            .and_then(Value::as_str)
-            .filter(|repo| !repo.is_empty()),
-        &args,
-        Some(&mut repositories),
-    )?;
-    let output: ToolOutput = {
-        let mut command = Command::new(makevn_bin);
-        configure_suggestion_output(&mut command, &log_suggestion, tool_name);
-        configure_isolated_repository(&mut command, isolated);
-        configure_test_failure_file(&mut command, test_failures.as_ref());
-        command.env_remove("MAKEVN_MCP_DOCTOR_METADATA_OUT");
-        command.env_remove("MAKEVN_MCP_DOCTOR_ANSWERS");
-        if tool_name == "doctor_configure" {
-            crate::mcp_doctor::validate_arguments(&Value::Object(args.clone()))?;
-            command.env(
-                "MAKEVN_MCP_DOCTOR_ANSWERS",
-                json!({"answers": args["answers"], "setupToken": args["setupToken"]}).to_string(),
-            );
-        }
-        if let Some(metadata) = &doctor_metadata {
-            command.env("MAKEVN_MCP_DOCTOR_METADATA_OUT", metadata.path());
-        }
-        command
-            .args(&cmd_args)
-            .env("MAKEVN_TRACE_OUTPUT", trace_output(&args))
-            .env("NO_COLOR", "1")
-            .env("MAKEVN_COMPACT_OUTPUT", "1")
-            .env("MAKEVN_AGENT_OUTPUT", "1")
-            .env("CI", "1");
-        configure_inspection(&mut command, tool_name);
-        crate::mcp_supervisor::command_output(
-            &mut command,
-            detached_tool(tool_name),
-            mvnd_repo(&args),
-        )
-        .map_err(|error| format!("failed to execute makevn: {error}"))?
-        .into()
-    };
+    let isolated = isolated_step_repository(repo, args, Some(&mut repositories))?;
+    let trace = trace_output(args);
+    let mut command = Command::new(makevn_bin);
+    configure_suggestion_output(&mut command, &log_suggestion, tool_name);
+    configure_isolated_repository(&mut command, isolated);
+    configure_test_failure_file(&mut command, test_failures.as_ref());
+    command
+        .env_remove("MAKEVN_MCP_DOCTOR_METADATA_OUT")
+        .env_remove("MAKEVN_MCP_DOCTOR_ANSWERS")
+        .args(&cmd_args)
+        .env("MAKEVN_TRACE_OUTPUT", trace)
+        .env("NO_COLOR", "1")
+        .env("MAKEVN_COMPACT_OUTPUT", "1")
+        .env("MAKEVN_AGENT_OUTPUT", "1")
+        .env("CI", "1");
+    configure_inspection(&mut command, tool_name);
+    let output = crate::mcp_supervisor::command_output(
+        &mut command,
+        detached_tool(tool_name),
+        mvnd_repo(args),
+    )
+    .map_err(|error| format!("failed to execute makevn: {error}"))?
+    .into();
     let duration_ms = start.elapsed().as_millis();
-
-    let mut result = String::new();
-    if !output.stdout.is_empty() {
-        result.push_str(String::from_utf8_lossy(&output.stdout).trim());
-    }
-    if !output.stderr.is_empty() {
-        if !result.is_empty() {
-            result.push('\n');
-        }
-        result.push_str(String::from_utf8_lossy(&output.stderr).trim());
-    }
-    if !output.status.success() {
-        if !result.is_empty() {
-            result.push('\n');
-        }
-        result.push_str(&format!("exit code {}", output.status.code().unwrap_or(-1)));
-    }
-
-    let exit_code = output.status.code().unwrap_or(-1);
-    let doctor_snapshot = doctor_metadata.as_ref().and_then(|metadata| {
-        serde_json::from_str::<Value>(&std::fs::read_to_string(metadata.path()).ok()?).ok()
-    });
-    let next_suggestion = doctor_snapshot
-        .as_ref()
-        .and_then(doctor_next_suggestion)
-        .map(str::to_owned)
-        .or_else(|| read_backend_suggestion(&log_suggestion, tool_name));
+    let (result, exit_code) = format_direct_output(&output);
     Ok(ToolCallResult {
-        output: suppress_success_timings(result, trace_output(&args)),
+        output: suppress_success_timings(result, trace),
         exit_code,
         duration_ms,
-        doctor_snapshot,
-        next_suggestion,
+        doctor_snapshot: None,
+        next_suggestion: read_backend_suggestion(&log_suggestion, tool_name),
         test_failures: read_test_failures(test_failures.as_ref(), exit_code),
     })
+}
+
+fn format_direct_output(output: &ToolOutput) -> (String, i32) {
+    let (mut text, exit_code) = format_tool_output(output);
+    if !output.status.success() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("exit code {exit_code}"));
+    }
+    (text, exit_code)
 }
 
 /// Run the MCP doctor tools through the native Rust core instead of the
@@ -2412,34 +2393,54 @@ fn decorate_option_schema(
     option: &ToolOption,
     properties: &mut Map<String, Value>,
 ) {
-    if spec.name == "docker_logs" && option.name == "services" {
-        properties[option.name]["items"] = json!({"type": "string", "minLength": 1});
-        properties[option.name]["minItems"] = json!(1);
-    }
-    if option.name == "properties" {
-        properties[option.name]["additionalProperties"] = json!({"type": "string"});
-    }
-    match option.name {
-        "focused" => properties[option.name]["default"] = json!(true),
-        "local-repository" => {
-            properties[option.name]["enum"] = json!(crate::run_options::REPOSITORIES)
+    let property = &mut properties[option.name];
+    match (spec.name, option.name) {
+        (_, "files") | ("docker_logs", "services") => {
+            property["items"] = json!({"type": "string", "minLength": 1});
+            property["minItems"] = json!(1);
         }
-        "comparison" => properties[option.name]["enum"] = json!(COMPARISON_MODES),
-        "scope" => properties[option.name]["enum"] = json!(["changed"]),
-        "files" => {
-            properties[option.name]["items"] = json!({"type": "string", "minLength": 1});
-            properties[option.name]["minItems"] = json!(1);
+        (_, "properties") => property["additionalProperties"] = json!({"type": "string"}),
+        (_, "focused") => property["default"] = json!(true),
+        (_, name) => {
+            if let Some(choices) = option_choices(name) {
+                property["enum"] = json!(choices);
+            }
         }
-        _ => {}
     }
 }
 
+const CHOICE_OPTIONS: &[(&str, &[&str])] = &[
+    ("local-repository", crate::run_options::REPOSITORIES),
+    ("comparison", COMPARISON_MODES),
+    ("scope", &["changed"]),
+];
+
+fn option_choices(name: &str) -> Option<&'static [&'static str]> {
+    CHOICE_OPTIONS
+        .iter()
+        .find_map(|&(option, choices)| (option == name).then_some(choices))
+}
+
 fn validate_tool_arguments(spec: &ToolSpec, args: &Map<String, Value>) -> Result<(), String> {
-    for (name, choices) in [
-        ("local-repository", crate::run_options::REPOSITORIES),
-        ("comparison", COMPARISON_MODES),
-        ("scope", &["changed"][..]),
-    ] {
+    validate_choice_options(args)?;
+    validate_file_options(spec, args)?;
+    validate_nonempty_option(
+        args,
+        "recreate-service",
+        "recreate-service requires a nonempty Compose service name",
+    )?;
+    if spec.name == "docker_logs" {
+        validate_docker_log_arguments(args)?;
+    }
+    validate_nonempty_option(
+        args,
+        "app-timezone",
+        "app-timezone must be a nonempty string",
+    )
+}
+
+fn validate_choice_options(args: &Map<String, Value>) -> Result<(), String> {
+    for &(name, choices) in CHOICE_OPTIONS {
         if args
             .get(name)
             .is_some_and(|value| value.as_str().is_none_or(|value| !choices.contains(&value)))
@@ -2447,16 +2448,15 @@ fn validate_tool_arguments(spec: &ToolSpec, args: &Map<String, Value>) -> Result
             return Err(format!("{name} must be one of: {}", choices.join(", ")));
         }
     }
-    if let Some(files) = args.get("files") {
-        if files.as_array().is_none_or(|items| {
-            items.is_empty()
-                || items.iter().any(|item| {
-                    item.as_str()
-                        .is_none_or(|path| path.is_empty() || path.contains('\0'))
-                })
-        }) {
-            return Err("files must be a nonempty array of file paths".into());
-        }
+    Ok(())
+}
+
+fn validate_file_options(spec: &ToolSpec, args: &Map<String, Value>) -> Result<(), String> {
+    if args
+        .get("files")
+        .is_some_and(|files| !valid_file_paths(files))
+    {
+        return Err("files must be a nonempty array of file paths".into());
     }
     if spec.name == "format"
         && args
@@ -2465,20 +2465,29 @@ fn validate_tool_arguments(spec: &ToolSpec, args: &Map<String, Value>) -> Result
     {
         return Err("format module must be a nonempty reactor selector".into());
     }
+    Ok(())
+}
+
+fn valid_file_paths(files: &Value) -> bool {
+    files.as_array().is_some_and(|items| {
+        !items.is_empty()
+            && items.iter().all(|item| {
+                item.as_str()
+                    .is_some_and(|path| !path.is_empty() && !path.contains('\0'))
+            })
+    })
+}
+
+fn validate_nonempty_option(
+    args: &Map<String, Value>,
+    name: &str,
+    message: &str,
+) -> Result<(), String> {
     if args
-        .get("recreate-service")
+        .get(name)
         .is_some_and(|value| nonempty_option_text(value).is_none())
     {
-        return Err("recreate-service requires a nonempty Compose service name".into());
-    }
-    if spec.name == "docker_logs" {
-        validate_docker_log_arguments(args)?;
-    }
-    if args
-        .get("app-timezone")
-        .is_some_and(|value| nonempty_option_text(value).is_none())
-    {
-        return Err("app-timezone must be a nonempty string".into());
+        return Err(message.into());
     }
     Ok(())
 }
@@ -2587,30 +2596,33 @@ fn push_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) -> Re
 
 fn push_additional_tool_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) {
     match name {
-        "files" => {
-            for file in value.as_array().into_iter().flatten() {
-                push_value_option(cmd_args, name, nonempty_option_text(file));
-            }
-        }
-        "services" => {
-            for service in value.as_array().into_iter().flatten() {
-                push_value_option(cmd_args, "service", nonempty_option_text(service));
-            }
-        }
-        "graph" => {
-            if value.as_bool().unwrap_or(false) {
-                cmd_args.extend(["--graph".into(), "--graph-json".into()]);
-            }
-        }
+        "files" => push_repeated_option(cmd_args, name, value),
+        "services" => push_repeated_option(cmd_args, "service", value),
+        "graph" => push_graph_options(cmd_args, value),
         "depth" | "limit" => push_value_option(
             cmd_args,
             name,
             value.as_i64().map(|value| value.to_string()),
         ),
-        "all" | "owned-only" | "list-tags" | "changed-tags" => {
-            push_boolean_option(cmd_args, name, value)
-        }
-        _ => {}
+        _ => push_additional_boolean_option(cmd_args, name, value),
+    }
+}
+
+fn push_repeated_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) {
+    for entry in value.as_array().into_iter().flatten() {
+        push_value_option(cmd_args, name, nonempty_option_text(entry));
+    }
+}
+
+fn push_graph_options(cmd_args: &mut Vec<String>, value: &Value) {
+    if value.as_bool().unwrap_or(false) {
+        cmd_args.extend(["--graph".into(), "--graph-json".into()]);
+    }
+}
+
+fn push_additional_boolean_option(cmd_args: &mut Vec<String>, name: &str, value: &Value) {
+    if ["all", "owned-only", "list-tags", "changed-tags"].contains(&name) {
+        push_boolean_option(cmd_args, name, value);
     }
 }
 

@@ -21,7 +21,12 @@ makevn_collect_focused_plan() {
 }
 
 makevn_read_comparison_option() {
-  [[ $# -ge 2 && -n "$2" ]] || makevn_die "$1 requires a value"
+  if [[ "$1" == --base ]]; then
+    [[ -n "${2:-}" ]] || makevn_die "--base requires a commit reference"
+    MAKEVN_CHANGES_BASE="$2"
+    return
+  fi
+  [[ -n "${2:-}" ]] || makevn_die "$1 requires a value"
   case "$1" in
     --comparison)
       case "$2" in
@@ -34,7 +39,7 @@ makevn_read_comparison_option() {
 }
 
 makevn_changes_mode() {
-  local explicit_mode=''
+  local explicit_mode='' original_arg_count=$#
   MAKEVN_CHANGES_BASE=''
   MAKEVN_VERIFY_CHANGES_MODE=focused
   MAKEVN_VERIFY_CHANGES_MODE_ARGS=0
@@ -44,37 +49,31 @@ makevn_changes_mode() {
   MAKEVN_DEFER_GLOBAL_COVERAGE=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --comparison|--head)
+      --comparison|--head|--base)
         makevn_read_comparison_option "$@" || return $?
-        MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((MAKEVN_VERIFY_CHANGES_MODE_ARGS + 2))
-        shift 2
-        continue
-        ;;
-      --base)
-        [[ $# -ge 2 && -n "$2" ]] || makevn_die "--base requires a commit reference"
-        MAKEVN_CHANGES_BASE="$2"
-        MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((MAKEVN_VERIFY_CHANGES_MODE_ARGS + 2))
-        shift 2
-        continue
+        shift
         ;;
       --explain) MAKEVN_CHANGES_EXPLAIN=true ;;
       --diagram) MAKEVN_CHANGES_DIAGRAM=true ;;
       --record-test-impact) MAKEVN_TEST_IMPACT_CAPTURE=true ;;
       --defer-global-coverage) MAKEVN_DEFER_GLOBAL_COVERAGE=true ;;
       --focused|--exhaustive|--changed-tests)
-        if [[ -n "${explicit_mode}" && "${explicit_mode}" != "$1" &&
-              "${explicit_mode} $1" == *--changed-tests* ]]; then
-          makevn_die "--changed-tests cannot be combined with --focused or --exhaustive"
-        fi
+        case "${explicit_mode}:$1" in
+          --changed-tests:--focused|--changed-tests:--exhaustive|--focused:--changed-tests|--exhaustive:--changed-tests)
+            makevn_die "--changed-tests cannot be combined with --focused or --exhaustive"
+            ;;
+        esac
         explicit_mode="$1"
         MAKEVN_VERIFY_CHANGES_MODE="${1#--}"
         ;;
       *) break ;;
     esac
-    MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((MAKEVN_VERIFY_CHANGES_MODE_ARGS + 1))
     shift
   done
-  [[ "${MAKEVN_TEST_IMPACT_CAPTURE}" != true || "${MAKEVN_VERIFY_CHANGES_MODE}" == focused ]] || makevn_die "--record-test-impact requires focused mode"
+  MAKEVN_VERIFY_CHANGES_MODE_ARGS=$((original_arg_count - $#))
+  case "${MAKEVN_TEST_IMPACT_CAPTURE}:${MAKEVN_VERIFY_CHANGES_MODE}" in
+    true:changed-tests|true:exhaustive) makevn_die "--record-test-impact requires focused mode" ;;
+  esac
   makevn_validate_deferred_global_coverage
 }
 
