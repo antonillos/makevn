@@ -830,6 +830,13 @@ pub(crate) fn render(snapshot: &Value, compact: bool, impact: Option<String>) ->
     let mut lines = vec![header("makevn doctor")];
     lines.extend(impact);
     lines.extend(doctor_build_line(snapshot));
+    if let Some(copies) = snapshot["projectSkillCopies"].as_array() {
+        lines.extend(copies.iter().filter_map(|copy| {
+            let warning = copy["warning"].as_str()?;
+            let path = copy["path"].as_str()?;
+            Some(item("Skill warning", &format!("{path}: {warning}")))
+        }));
+    }
     lines.extend(summary_lines(snapshot));
     lines.push(item(
         "Compose environment file",

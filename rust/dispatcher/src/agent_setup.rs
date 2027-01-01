@@ -142,6 +142,12 @@ fn execute(
     );
     report_legacy_skills(scope, &target, repo, codex_home);
     if request.status {
+        for warning in agent_skills::status_copies(repo, source, home)
+            .iter()
+            .filter_map(|copy| copy.warning_line())
+        {
+            eprintln!("Warning: {warning}");
+        }
         println!(
             "Skills status: {}",
             agent_skills::status(&source, &target, crate::makevn_version())

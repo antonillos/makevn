@@ -2,6 +2,90 @@ use super::*;
 use crate::agent_test_fixture::Fixture;
 
 #[test]
+fn detects_project_skill_shadowing_and_reconciles_managed_copies() {
+    let fixture = Fixture::new();
+    let source = fixture.bundle();
+    let home = fixture.0.join("home");
+    let global = home.join(".agents/skills");
+    let repo = fixture.0.join("repo");
+    let project = repo.join(".agents/skills");
+    agent_transaction::apply(prepare(&source, &project, "1").unwrap()).unwrap();
+    let legacy = repo.join(".opencode/skills/makevn");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("SKILL.md"), "project override").unwrap();
+
+    // A changed reference must invalidate a bundle even if SKILL.md does not change.
+    let old = identity(Some(&inventory(&source, true).unwrap()));
+    fs::write(source.join("makevn/workflow.md"), "revised").unwrap();
+    let new = identity(Some(&inventory(&source, true).unwrap()));
+    assert_ne!(old["skillsFingerprint"], new["skillsFingerprint"]);
+    assert!(identity(None)["skillsFingerprint"].is_null());
+    agent_transaction::apply(prepare(&source, &global, "2").unwrap()).unwrap();
+
+    let copies = serde_json::to_value(status_copies(&repo, &source, &home)).unwrap();
+    assert_eq!(copies[0]["name"], "makevn");
+    assert_eq!(copies[0]["provenance"], "managed");
+    assert_ne!(
+        copies[0]["fingerprint"],
+        copies[0]["distributedFingerprint"]
+    );
+    assert_eq!(
+        copies[0]["distributedFingerprint"],
+        copies[0]["globalFingerprint"]
+    );
+    assert!(copies[0]["warning"]
+        .as_str()
+        .unwrap()
+        .contains("makevn agent upgrade --scope project"));
+    assert_eq!(copies[6]["provenance"], "unmanaged");
+    assert!(copies[6]["warning"]
+        .as_str()
+        .unwrap()
+        .contains("preserve customizations"));
+    assert!(!project.join("makevn/workflow.md").exists());
+
+    agent_transaction::apply(prepare(&source, &project, "2").unwrap()).unwrap();
+    let copies = serde_json::to_value(status_copies(&repo, &source, &home)).unwrap();
+    assert!(copies[0]["warning"].is_null());
+    assert_eq!(
+        fs::read_to_string(legacy.join("SKILL.md")).unwrap(),
+        "project override"
+    );
+}
+
+#[test]
+fn compares_independent_project_skills_with_global_when_distribution_is_unavailable() {
+    let fixture = Fixture::new();
+    let source = fixture.bundle();
+    let home = fixture.0.join("home");
+    let global = home.join(".agents/skills");
+    let repo = fixture.0.join("repo");
+    let project = repo.join(".agents/skills");
+    agent_transaction::apply(prepare(&source, &global, "1").unwrap()).unwrap();
+    agent_transaction::apply(prepare(&source, &project, "1").unwrap()).unwrap();
+    fs::write(project.join("makevn/SKILL.md"), "edited").unwrap();
+    let legacy = repo.join(".codex/skills");
+    fs::create_dir_all(&legacy).unwrap();
+    std::os::unix::fs::symlink(project.join("makevn"), legacy.join("makevn")).unwrap();
+
+    let copies =
+        serde_json::to_value(status_copies(&repo, &source.join("missing"), &home)).unwrap();
+    assert_eq!(copies[0]["provenance"], "modified");
+    assert!(copies[0]["distributedFingerprint"].is_null());
+    assert_ne!(copies[0]["fingerprint"], copies[0]["globalFingerprint"]);
+    assert!(copies[0]["warning"]
+        .as_str()
+        .unwrap()
+        .contains("preserve customizations"));
+    assert_eq!(copies[6]["provenance"], "unreadable");
+    assert!(copies[6]["fingerprint"].is_null());
+    assert_eq!(
+        fs::read_to_string(project.join("makevn/SKILL.md")).unwrap(),
+        "edited"
+    );
+}
+
+#[test]
 fn upgrades_existing_five_skill_registration_with_product_testing() {
     let fixture = Fixture::new();
     let source = fixture.bundle();

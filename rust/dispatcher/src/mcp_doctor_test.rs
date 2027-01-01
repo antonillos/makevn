@@ -63,7 +63,9 @@ fn doctor_exposes_questions_and_configure_in_the_mcp_contract() {
 
 #[test]
 fn doctor_snapshot_survives_result_serialization() {
-    let snapshot = json!({"interactive_setup": {"required": true, "status": "pending", "questions": [], "setupToken": "current"}, "suggested_next_step": {"next": "makevn init"}});
+    let mut snapshot = json!({"interactive_setup": {"required": true, "status": "pending", "questions": [], "setupToken": "current"}, "suggested_next_step": {"next": "makevn init"}});
+    snapshot["runtimeIdentity"] = crate::mcp_server::capabilities()["runtimeIdentity"].clone();
+    snapshot["projectSkillCopies"] = json!([{"name": "makevn", "provenance": "modified"}]);
     let result = crate::mcp_server::ToolCallResult {
         output: "diagnostic".into(),
         exit_code: 0,
@@ -82,6 +84,30 @@ fn doctor_snapshot_survives_result_serialization() {
         response["structuredContent"]["suggested_next_step"],
         snapshot["suggested_next_step"]
     );
+    for field in ["runtimeIdentity", "projectSkillCopies"] {
+        assert_eq!(response["structuredContent"][field], snapshot[field]);
+    }
+}
+
+#[test]
+fn capabilities_exposes_the_identity_returned_by_the_server() {
+    let capabilities = crate::mcp_server::capabilities();
+    let result = crate::mcp_server::ToolCallResult {
+        output: capabilities.to_string(),
+        exit_code: 0,
+        duration_ms: 0,
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
+    };
+    let response =
+        crate::mcp_server::standard_tool_result(&result, &json!({"name": "capabilities"}));
+    let identity = &response["structuredContent"]["runtimeIdentity"];
+    assert_eq!(identity, &capabilities["runtimeIdentity"]);
+    assert_eq!(identity["version"], crate::makevn_version());
+    assert_eq!(identity["capabilitiesVersion"], 1);
+    assert!(identity.get("revision").is_some());
+    assert!(identity.get("skillsFingerprint").is_some());
 }
 
 #[test]

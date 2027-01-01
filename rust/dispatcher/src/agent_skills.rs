@@ -7,6 +7,54 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "agent_skill_diagnostics.rs"]
+mod diagnostics;
+
+const CAPABILITIES_VERSION: u32 = 1;
+
+pub(crate) fn runtime_identity() -> serde_json::Value {
+    identity(distributed_inventory().as_ref())
+}
+
+pub(crate) fn doctor_fields(repo: &Path) -> (serde_json::Value, Vec<diagnostics::SkillCopy>) {
+    let distributed = distributed_inventory();
+    let identity = identity(distributed.as_ref());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    (identity, project_copies(repo, distributed, home.as_deref()))
+}
+
+fn distributed_inventory() -> Option<Inventory> {
+    let exe = std::env::current_exe().ok()?;
+    let root = crate::install_root(&exe).ok()?;
+    inventory(&source(&root), true).ok()
+}
+
+fn identity(distributed: Option<&Inventory>) -> serde_json::Value {
+    serde_json::json!({
+        "version": crate::makevn_version(),
+        "revision": option_env!("MAKEVN_BUILD_REVISION").filter(|revision| !revision.is_empty()),
+        "skillsFingerprint": distributed.map(diagnostics::fingerprint),
+        "capabilitiesVersion": CAPABILITIES_VERSION,
+    })
+}
+
+pub(crate) fn status_copies(
+    repo: &Path,
+    source: &Path,
+    home: &Path,
+) -> Vec<diagnostics::SkillCopy> {
+    project_copies(repo, inventory(source, true).ok(), Some(home))
+}
+
+fn project_copies(
+    repo: &Path,
+    distributed: Option<Inventory>,
+    home: Option<&Path>,
+) -> Vec<diagnostics::SkillCopy> {
+    let global = home.map(|path| path.join(".agents/skills"));
+    diagnostics::inspect(repo, distributed, global.as_deref())
+}
+
 pub const NAMES: [&str; 6] = [
     "makevn",
     "makevn-test",
@@ -106,16 +154,12 @@ fn reject_unmanaged_directories(target: &Path) -> Result<(), String> {
 fn hashes(files: &Inventory) -> BTreeMap<String, String> {
     files
         .iter()
-        .map(|(name, bytes)| {
-            (
-                name.clone(),
-                Sha256::digest(bytes)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
-            )
-        })
+        .map(|(name, bytes)| (name.clone(), hex_digest(&Sha256::digest(bytes))))
         .collect()
+}
+
+fn hex_digest(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn manifest(root: &Path) -> Result<Option<Manifest>, String> {

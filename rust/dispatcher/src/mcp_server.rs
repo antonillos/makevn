@@ -104,8 +104,25 @@ fn result_properties(tool: &str) -> Value {
             }
         });
     }
+    if matches!(
+        tool,
+        "doctor" | "doctor_configure" | "init" | "capabilities"
+    ) {
+        properties["runtimeIdentity"] = json!({
+            "type": "object",
+            "required": ["version", "revision", "skillsFingerprint", "capabilitiesVersion"],
+            "properties": {
+                "version": {"type": "string"},
+                "revision": {"type": ["string", "null"]},
+                "skillsFingerprint": {"type": ["string", "null"]},
+                "capabilitiesVersion": {"type": "integer"},
+            }
+        });
+    }
     match tool {
         "doctor" | "doctor_configure" | "init" => {
+            properties["projectSkillCopies"] =
+                json!({"type": "array", "items": {"type": "object"}});
             properties["repository_analysis"] = json!({"type": "object"});
             properties["interactive_setup"] = crate::mcp_doctor::setup_schema();
             properties["compose_project_scope"] = json!({"type": "string"});
@@ -423,7 +440,10 @@ fn attach_result_status(
     has_workflow: bool,
 ) {
     if tool == "capabilities" && !failed {
-        structured["capabilities"] = capabilities();
+        if let Ok(capabilities) = serde_json::from_str::<Value>(&result.output) {
+            structured["runtimeIdentity"] = capabilities["runtimeIdentity"].clone();
+            structured["capabilities"] = capabilities;
+        }
     }
     if failed && !has_workflow {
         attach_failure_hint(structured, &result.output);
@@ -580,6 +600,8 @@ fn attach_doctor_snapshot(structured: &mut Value, tool: &str, result: &ToolCallR
         structured["suggested_next_step"] = snapshot["suggested_next_step"].clone();
         for field in [
             "repository_analysis",
+            "runtimeIdentity",
+            "projectSkillCopies",
             "mvnd",
             "doctor_build",
             "test_processes",
@@ -1229,6 +1251,7 @@ pub(crate) fn capabilities() -> Value {
         .collect();
     json!({
         "version": crate::makevn_version(),
+        "runtimeIdentity": crate::agent_skills::runtime_identity(),
         "operations": operations,
         "comparisonModes": COMPARISON_MODES,
         "localRepositoryModes": crate::run_options::REPOSITORIES,
