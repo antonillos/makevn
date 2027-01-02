@@ -72,17 +72,17 @@ fn replacing_the_executable_warns_existing_sessions_and_preserves_guidance() {
 }
 
 #[test]
-fn format_daemon_is_managed_directly_and_in_workflows() {
+fn missing_backend_falls_back_to_maven_directly_and_in_workflows() {
     let cwd = std::env::current_dir().unwrap();
     let repo = effective_repo(&Value::Null, cwd.to_str()).unwrap();
-    let expected = BTreeSet::from([repo.clone()]);
+    let expected = BTreeSet::new();
     let backend = Path::new("/unused/makevn");
     let mut direct = json!({"name":"format","arguments":{"apply":true,"mvnd":true}});
     assert_eq!(
         daemon_worktrees(&mut direct, &repo, backend).unwrap(),
         expected
     );
-    assert_eq!(direct["arguments"]["repo"], repo);
+    assert_eq!(direct["arguments"]["mvnd"], false);
     direct["arguments"]["mvnd"] = json!(false);
     assert!(daemon_worktrees(&mut direct, &repo, backend)
         .unwrap()
@@ -97,10 +97,11 @@ fn format_daemon_is_managed_directly_and_in_workflows() {
         expected
     );
     for step in workflow["arguments"]["steps"].as_array().unwrap() {
-        assert_eq!(step["arguments"]["repo"], repo);
+        assert_eq!(step["arguments"]["mvnd"], false);
     }
 
     workflow["name"] = json!("parallel_run");
+    workflow["arguments"]["steps"][0]["arguments"]["mvnd"] = json!(true);
     let error = daemon_worktrees(&mut workflow, &repo, backend).unwrap_err();
     assert!(error.contains("Maven Daemon format shares worktree"));
 }
@@ -211,6 +212,23 @@ fn failed_execution_suggests_the_registered_log_query_and_preserves_guidance() {
     let guidance = result["structuredContent"]["nextSuggestion"]
         .as_str()
         .unwrap();
-    assert!(guidance.contains(&format!("execution_logs {}", json!({"executionId":id}))));
+    assert!(guidance.contains(&format!(
+        "execution_logs {}",
+        json!({"executionId":id, "stream":"maven"})
+    )));
     assert!(guidance.starts_with("Check the compiler error."));
+
+    let mut result = json!({"structuredContent":{
+        "nextSuggestion":"Check the supervisor.",
+        "diagnosticStream":"supervisor"
+    }});
+    suggest_execution_logs(&mut result, &record);
+    let guidance = result["structuredContent"]["nextSuggestion"]
+        .as_str()
+        .unwrap();
+    assert!(guidance.contains(&format!(
+        "execution_logs {}",
+        json!({"executionId":id, "stream":"supervisor"})
+    )));
+    assert!(guidance.contains(&format!("execution-logs {id} --stream supervisor")));
 }

@@ -258,6 +258,23 @@ representative workflow requests without explicitly naming skills using the
 [client validation checklist](agent-skills-validation.md). A model can choose not
 to load an available skill; installation cannot guarantee implicit selection.
 
+## Project skill shadowing
+
+`makevn doctor --compact` and `makevn agent status <opencode|codex> --scope project`
+warn about differing project copies in `.agents/skills`, `.codex/skills`,
+`.opencode/skills`, `.opencode/skill`, and `.claude/skills`. Global agent status
+also checks the current project. The installed bundle is the primary reference.
+When it is unavailable, the comparison can use the copy under `~/.agents/skills`.
+These checks are read-only and warn without changing doctor setup or blocking
+the requested workflow.
+
+For a stale MakeVN-managed project copy, run `makevn agent upgrade --scope project`
+from the affected checkout, then reload the client and confirm which skill it
+loads. This explicit upgrade also refreshes registered project MCP entries.
+Review a modified, unmanaged, linked, or unreadable copy before moving it or
+applying an update. Preserve local customizations outside the skill search
+paths when retiring a copy.
+
 ## Upgrade existing agent integration
 
 After upgrading MakeVN through its installation channel, synchronize the existing

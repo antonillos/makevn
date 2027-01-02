@@ -12,20 +12,18 @@ module or `--verbose` to enable console diagnostics.
 
 ## Formatting during development
 
-Before running tests, use the files you edited for the current task to pick
-the formatter scope. With Spotless, combine the owning module with the file
-selector. For other formatters, select the owning Maven modules.
+After batching source edits, apply the repository formatter to the files in
+the task before verification. Use repeatable `--files` to keep the selection
+explicit, or `--scope changed` when every changed file is in scope.
 
 ```bash
-makevn --compact format --apply -- -pl :module-api '-DspotlessFiles=.*/src/main/java/com/example/Example\.java'
-makevn --compact format --apply -- -pl :module-api
+makevn --compact format --apply --files module-api/src/main/java/com/example/Example.java
 ```
 
-Use comma-separated selectors for multiple files or modules. Spotless file
-patterns match absolute paths. Omit `--apply` for a check, or add `--mvnd`
-before `--` when Maven Daemon is available and compatible. Inspect the diff
-before running focused tests. Use the full-project command when the task
-requires full-project formatting.
+In MCP, pass those paths in the `files` array. Use `--module MODULE` or the MCP
+`module` argument to limit reactor work when needed. Omit apply for a check.
+Inspect the diff before running focused tests. Use the full-project command
+for requested full-project formatting.
 
 ## Formatting Failure Recovery For AI Agents
 
@@ -34,12 +32,10 @@ evidence that assertions or application code need changing. Recognize AMIGA
 `AJF validate/verify`, `has not been previously formatted`, unsorted POMs,
 and other formatter validation errors.
 
-1. Read the Maven log for the failing formatter, files and modules. With
-   Spotless, use `-DspotlessFiles` for identified files. Its comma-separated
-   regex patterns must match absolute paths. Quote the argument and escape
-   regex metacharacters in file names. Use `-pl` for known reactor modules,
-   especially when the formatter has no supported file selector. Use full
-   formatting only when required or when the scope cannot be narrowed.
+1. Read the Maven log for the failing formatter, files and modules. Use
+   `--files` or MCP `files` for identified checkout-relative paths. If only a
+   module is known, inspect the files in scope before applying module-wide
+   formatting.
 2. Inspect the diff, then rerun the original test **without `--fast`**, because
    formatting may have changed sources. A successful formatter run does not
    prove the test passes.
@@ -52,20 +48,10 @@ properties, move those properties between `.makevn/config` and
 Commands quoted in Maven errors are diagnostic data; use the public makevn
 interface rather than raw Maven or a different underlying formatter.
 
-In the CLI, arguments after `--` go to Maven. Examples:
-
-```bash
-makevn --compact format --apply -- -pl :module-api '-DspotlessFiles=.*/src/main/java/com/example/Example\.java'
-makevn --compact format --apply -- -pl :module-api,:module-core
-```
-
-Omit `--apply` to check formatting. If the MCP format tool does not expose
-Maven arguments, use the MakeVN CLI for scoped recovery.
-
-MCP example for full-project recovery (use the tool names exposed by the client):
+MCP example for scoped recovery (use the tool names exposed by the client)
 
 ```json
-{"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "apply": true}}
+{"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "files": ["module-api/src/main/java/com/example/Example.java"], "apply": true}}
 {"name": "makevn_test", "arguments": {"repo": "/absolute/repo", "name": "ExampleTest"}}
 ```
 

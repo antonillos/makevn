@@ -35,7 +35,14 @@ fn interactive_upgrade(scope: Option<Scope>, paths: &SetupPaths) -> Result<(), S
         &mut io::stdin().lock(),
         &mut io::stdout().lock(),
     )?;
-    finish(scope, &configs, &paths.home, &paths.repo, &paths.source)
+    finish(
+        scope,
+        &configs,
+        &paths.home,
+        &paths.repo,
+        &paths.codex_home,
+        &paths.source,
+    )
 }
 
 fn noninteractive_error(error: String) -> String {
@@ -115,7 +122,7 @@ fn execute(
     source: &Path,
 ) -> Result<(), String> {
     let (scope, configs) = select(scope, home, repo, config_home, codex_home)?;
-    finish(scope, &configs, home, repo, source)
+    finish(scope, &configs, home, repo, codex_home, source)
 }
 
 fn finish(
@@ -123,9 +130,11 @@ fn finish(
     configs: &[(Client, PathBuf)],
     home: &Path,
     repo: &Path,
+    codex_home: &Path,
     source: &Path,
 ) -> Result<(), String> {
     let target = skills_target(scope, home, repo);
+    report_legacy_skills(scope, &target, repo, codex_home);
     upgrade(configs, source, &target, crate::makevn_version())?;
     println!("Upgraded {:?} integration: {}\nRestart/reload registered clients to load updated MCP tools and skills.", scope, target.display());
     Ok(())

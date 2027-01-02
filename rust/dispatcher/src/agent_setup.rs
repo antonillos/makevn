@@ -140,7 +140,14 @@ fn execute(
         target.display(),
         source.display()
     );
+    report_legacy_skills(scope, &target, repo, codex_home);
     if request.status {
+        for warning in agent_skills::status_copies(repo, source, home)
+            .iter()
+            .filter_map(|copy| copy.warning_line())
+        {
+            eprintln!("Warning: {warning}");
+        }
         println!(
             "Skills status: {}",
             agent_skills::status(&source, &target, crate::makevn_version())
@@ -175,6 +182,16 @@ fn skills_target(scope: Scope, home: &Path, repo: &Path) -> PathBuf {
     match scope {
         Scope::Global => home.join(".agents/skills"),
         Scope::Project => repo.join(".agents/skills"),
+    }
+}
+
+fn report_legacy_skills(scope: Scope, target: &Path, repo: &Path, codex_home: &Path) {
+    let legacy = match scope {
+        Scope::Global => codex_home.join("skills"),
+        Scope::Project => repo.join(".codex/skills"),
+    };
+    for warning in agent_skills::legacy_skill_warnings(target, &legacy) {
+        eprintln!("Warning: {warning}");
     }
 }
 

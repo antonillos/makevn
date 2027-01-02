@@ -23,7 +23,11 @@ use signal_hook::consts::signal::{SIGINT, SIGTERM};
 
 #[cfg(test)]
 mod agent_test_fixture;
+mod change_comparison;
 mod cli_help;
+mod run_options;
+mod runtime_config;
+mod scoped_format;
 #[cfg(test)]
 use cli_help::{command_help, maven_command_help, tail_command_help};
 use cli_help::{print_command_help, print_help, print_mcp_help};
@@ -46,6 +50,7 @@ mod doctor_setup;
 mod doctor_setup_cli;
 mod execution_logs;
 mod execution_retention;
+mod failure_hints;
 mod jdk_engine;
 mod karate_workflow;
 mod mcp_diagram;
@@ -59,9 +64,82 @@ mod state_commands;
 #[cfg(test)]
 #[path = "state_commands_test.rs"]
 mod state_commands_test;
+mod test_plan;
+mod verify_it_plan;
 mod worktree_ports;
 
+fn write_maven_plan(args: &[OsString], output: &mut impl Write) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    for arg in args {
+        output
+            .write_all(arg.as_bytes())
+            .and_then(|()| output.write_all(&[0]))
+            .map_err(|error| error.to_string())?;
+    }
+    output.flush().map_err(|error| error.to_string())
+}
+
+fn maven_plan(args: &[OsString], output: &mut impl Write) -> Option<Result<(), String>> {
+    let (command, args) = args.split_first()?;
+    let plan = match command.to_str()? {
+        "--makevn-test-plan" => test_plan::plan as fn(&[OsString]) -> Result<Vec<OsString>, String>,
+        "--makevn-verify-it-plan" => verify_it_plan::plan,
+        _ => return None,
+    };
+    Some(plan(args).and_then(|argv| write_maven_plan(&argv, output)))
+}
+
+fn internal_runtime(args: &[OsString]) -> Option<Result<(), String>> {
+    let (flag, args) = args.split_first()?;
+    let run = internal_runtime_handler(flag.to_str()?)?;
+    Some(run(args))
+}
+
+type InternalRuntimeHandler = fn(&[OsString]) -> Result<(), String>;
+
+fn internal_runtime_handler(flag: &str) -> Option<InternalRuntimeHandler> {
+    match flag {
+        "--makevn-runtime-config" => Some(runtime_config::run),
+        "--makevn-change-comparison" => Some(change_comparison::run),
+        "--makevn-scoped-format" => Some(scoped_format::run),
+        "--makevn-maven-run-options" => Some(write_maven_run_options),
+        _ => None,
+    }
+}
+
+fn write_maven_run_options(args: &[OsString]) -> Result<(), String> {
+    write_maven_plan(
+        &run_options::maven_arguments(args),
+        &mut io::stdout().lock(),
+    )
+}
+
 fn main() {
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    if matches!(args.as_slice(), [name] if name == "capabilities")
+        || matches!(args.as_slice(), [name, flag] if name == "capabilities" && flag == "--json")
+    {
+        println!("{}", mcp_server::capabilities());
+        return;
+    }
+    if matches!(args.as_slice(), [name, flag] if name == "capabilities" && (flag == "--help" || flag == "-h"))
+    {
+        print_command_help("capabilities");
+        return;
+    }
+    if let Some(result) = internal_runtime(&args) {
+        match result {
+            Ok(()) => return,
+            Err(error) => exit_with_error(error),
+        }
+    }
+    if let Some(result) = maven_plan(&args, &mut io::stdout().lock()) {
+        match result {
+            Ok(()) => return,
+            Err(error) => exit_with_error(error),
+        }
+    }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--makevn-worktree-ports")) {
         let args = env::args_os().skip(2).collect::<Vec<_>>();
         match worktree_ports::run(&args) {
@@ -275,6 +353,7 @@ enum McpAction {
 #[derive(Debug, Eq, PartialEq)]
 struct BackendInvocation {
     args: Vec<OsString>,
+    run_options: run_options::RunOptions,
     frontend_loader: bool,
     tail: bool,
     compact: bool,
@@ -511,7 +590,9 @@ fn parse_invocation(args: Vec<OsString>) -> Result<Action, String> {
         .map(|segment| segment.1.clone())
         .unwrap_or_default();
 
-    let command_validation = validate_command(&command, &trailing_args)?;
+    let (_, command_args) =
+        run_options::RunOptions::extract(&command.to_string_lossy(), trailing_args.clone())?;
+    let command_validation = validate_command(&command, &command_args)?;
 
     if trailing_args
         .iter()
@@ -885,10 +966,14 @@ fn command_local_option_takes_value(command: &OsString, arg: &OsString) -> bool 
             | ("karate-all", "--app-timezone")
             | ("test-impact-preview", "--focus" | "--depth" | "--limit")
             | (
-                "verify" | "verify-it" | "verify-it-coverage",
+                "test" | "verify" | "verify-it" | "verify-it-coverage" | "verify-changes",
                 "--compose-file"
             )
-            | ("verify-changes-preview" | "verify-changes", "--base")
+            | (
+                "verify-changes-preview" | "verify-changes",
+                "--base" | "--head" | "--comparison"
+            )
+            | ("format", "--files" | "--scope")
     )
 }
 
@@ -960,6 +1045,8 @@ fn build_backend_invocation(
     global_tail: bool,
     global_compact: bool,
 ) -> Result<BackendInvocation, String> {
+    let (run_options, trailing_args) =
+        run_options::RunOptions::extract(&command.to_string_lossy(), trailing_args)?;
     validate_command(&command, &trailing_args)?;
     let frontend_loader = command_supports_frontend_loader(&command);
     let (trailing_args, command_tail) = strip_frontend_tail_flag(&command, trailing_args)?;
@@ -981,6 +1068,7 @@ fn build_backend_invocation(
     backend_args.extend(trailing_args);
     Ok(BackendInvocation {
         args: backend_args,
+        run_options,
         frontend_loader,
         tail,
         compact: global_compact,
@@ -1061,6 +1149,12 @@ fn command_option_takes_value(arg: &OsString) -> bool {
             | "--module"
             | "--service"
             | "--recreate-service"
+            | "--local-containers"
+            | "--local-repository"
+            | "--comparison"
+            | "--head"
+            | "--files"
+            | "--scope"
             | "--since"
             | "--contains"
     )
@@ -1226,6 +1320,7 @@ fn dispatch_backend_invocations(
             command.arg(backend_path).args(&invocation.args);
             command.env("MAKEVN_BIN_PATH", current_exe);
             command.env("MAKEVN_RUST_RUNTIME", current_exe);
+            command.env("MAKEVN_NATIVE_MAVEN_PLANS", "1");
             command.env("MAKEVN_INSTALL_ROOT", install_root);
             command.env("MAKEVN_FRONTEND", "rust");
             command.env("MAKEVN_FRONTEND_VERSION", makevn_version());
@@ -1271,7 +1366,7 @@ fn dispatch_backend_invocations(
                 && backend_invocation.args.iter().any(|arg| arg == "refresh"));
         // Keep the live block across commands, including metadata startup waits.
         if use_frontend_loader && renderer.is_none() {
-            renderer = SpinnerRenderer::new_with_input(true).ok();
+            renderer = SpinnerRenderer::new().ok();
         }
         let captured_stdout =
             if use_frontend_loader && (state_command || backend_invocation.compact) {
@@ -1335,8 +1430,14 @@ fn dispatch_backend_invocations(
             command.env("MAKEVN_BACKEND_PHASE_DIR", &phases.0);
         }
         command.args(&backend_invocation.args);
+        let isolated_repository = backend_invocation.run_options.configure(
+            &mut command,
+            Path::new(&backend_invocation.args[2]),
+            fallback_title == "format",
+        )?;
         command.env("MAKEVN_BIN_PATH", current_exe);
         command.env("MAKEVN_RUST_RUNTIME", current_exe);
+        command.env("MAKEVN_NATIVE_MAVEN_PLANS", "1");
         command.env("MAKEVN_INSTALL_ROOT", install_root);
         command.env("MAKEVN_FRONTEND", "rust");
         command.env("MAKEVN_FRONTEND_VERSION", makevn_version());
@@ -1420,7 +1521,11 @@ fn dispatch_backend_invocations(
             result?
         } else {
             let elapsed_before = started_at.elapsed();
-            let exit_code = run_backend_command(command, backend_path)?;
+            let exit_code = if isolated_repository.is_some() {
+                run_isolated_backend_command(command)?
+            } else {
+                run_backend_command(command, backend_path)?
+            };
             let metadata = metadata_file
                 .as_ref()
                 .map(|metadata_file| read_backend_metadata(metadata_file.path()))
@@ -1457,7 +1562,9 @@ fn dispatch_backend_invocations(
         }
 
         last_exit_code = run_result.exit_code;
-        let failure_hint = read_failure_hint(run_result.summary.log_path.as_deref());
+        let failure_hint = (last_exit_code != 0 && last_exit_code != 130)
+            .then(|| read_failure_hint(run_result.summary.log_path.as_deref()))
+            .flatten();
         let mut summary = run_result.summary;
         summary.detail_lines = detail_lines;
         let mut phases = phase_files
@@ -1687,6 +1794,9 @@ fn docker_connection_failed(lower: &str) -> bool {
 
 fn read_failure_hint(log_path: Option<&str>) -> Option<String> {
     let content = fs::read_to_string(log_path?).ok()?;
+    if let Some(hint) = failure_hints::classify(&content) {
+        return Some(format!("[{}] {}", hint.code, hint.next));
+    }
     let lower = content.to_ascii_lowercase();
     if docker_connection_failed(&lower) {
         if let Some(hint) = content.lines().rev().find_map(|line| {
@@ -1715,6 +1825,57 @@ fn run_backend_command(mut command: process::Command, backend_path: &Path) -> Re
         )
     })?;
     Ok(exit_code_from_status(status, false))
+}
+
+fn run_isolated_backend_command(mut command: process::Command) -> Result<i32, String> {
+    use std::sync::atomic::AtomicUsize;
+
+    let pending = Arc::new(AtomicUsize::new(0));
+    let signals = [SIGINT, SIGTERM];
+    let mut handlers = Vec::new();
+    for signal in signals {
+        match signal_hook::flag::register_usize(signal, Arc::clone(&pending), signal as usize) {
+            Ok(handler) => handlers.push(handler),
+            Err(error) => {
+                for handler in handlers {
+                    signal_hook::low_level::unregister(handler);
+                }
+                return Err(format!(
+                    "Failed to register isolated Maven cancellation handler: {error}"
+                ));
+            }
+        }
+    }
+    let result = wait_isolated_backend(&mut command, &pending);
+    for handler in handlers {
+        signal_hook::low_level::unregister(handler);
+    }
+    result
+}
+
+fn wait_isolated_backend(
+    command: &mut process::Command,
+    pending: &std::sync::atomic::AtomicUsize,
+) -> Result<i32, String> {
+    let mut child = command
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("Failed to launch backend: {error}"))?;
+    let mut interrupted = false;
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("Failed to wait for backend: {error}"))?
+        {
+            return Ok(exit_code_from_status(status, interrupted));
+        }
+        let signal = pending.swap(0, Ordering::Relaxed);
+        if signal != 0 {
+            interrupted = true;
+            unsafe { libc::kill(-(child.id() as i32), signal as i32) };
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn run_backend_with_loader(
@@ -2933,19 +3094,7 @@ impl LogTailWindow {
         let render_width = terminal_width().max(8);
         let output_lines = self.rendered_output_lines(render_width, visible_capacity);
         let previous_rows = physical_rows_for_width(&self.rendered_line_widths, render_width);
-        if previous_rows > 0 {
-            clear_tail_rows(&mut io::stdout(), previous_rows)?;
-        }
-        // Keep the cursor on the footer, like the dashboard: a final newline
-        // would create a blank terminal row below the telemetry.
-        for (index, line) in output_lines.iter().enumerate() {
-            if index > 0 {
-                write!(io::stdout(), "\n")?;
-            }
-            write!(io::stdout(), "\r\u{1b}[2K{line}")?;
-        }
-
-        io::stdout().flush()?;
+        write_tail_frame(&mut io::stdout(), previous_rows, &output_lines)?;
         self.rendered_lines = output_lines.len();
         self.rendered_width = render_width;
         self.rendered_line_widths = output_lines
@@ -2988,6 +3137,24 @@ impl LogTailWindow {
         self.rendered_line_widths.clear();
         Ok(())
     }
+}
+
+fn write_tail_frame(
+    output: &mut impl Write,
+    previous_rows: usize,
+    lines: &[String],
+) -> io::Result<()> {
+    if previous_rows > 0 {
+        clear_tail_rows(output, previous_rows)?;
+    }
+    // Keep the cursor on the footer without adding a blank row below it.
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            writeln!(output)?;
+        }
+        write!(output, "\r\u{1b}[2K{line}")?;
+    }
+    output.flush()
 }
 
 fn clear_tail_rows(writer: &mut impl Write, rows: usize) -> io::Result<()> {
@@ -3199,19 +3366,22 @@ enum InputEvent {
     DecreaseLines,
 }
 
-impl SpinnerRenderer {
-    fn new_with_input(interactive_input: bool) -> io::Result<Self> {
-        let tty = File::options().read(true).write(true).open("/dev/tty")?;
-        let tty_guard = if interactive_input {
-            Some(TtyModeGuard::new(&tty)?)
-        } else {
-            None
-        };
+fn hide_spinner_cursor() -> io::Result<()> {
+    if use_color() {
+        write!(io::stdout(), "\u{1b}[?25l")?;
+        io::stdout().flush()?;
+    }
+    Ok(())
+}
 
-        if use_color() {
-            write!(io::stdout(), "\u{1b}[?25l")?;
-            io::stdout().flush()?;
-        }
+impl SpinnerRenderer {
+    fn new() -> io::Result<Self> {
+        Self::from_tty(File::options().read(true).write(true).open("/dev/tty")?)
+    }
+
+    fn from_tty(tty: File) -> io::Result<Self> {
+        let tty_guard = Some(TtyModeGuard::new(&tty)?);
+        hide_spinner_cursor()?;
 
         Ok(Self {
             tty,
@@ -3255,11 +3425,7 @@ impl SpinnerRenderer {
         self.tty_guard = Some(TtyModeGuard::new(&self.tty)?);
         self.paused = false;
         self.next_frame_at = Instant::now();
-        if use_color() {
-            write!(io::stdout(), "\u{1b}[?25l")?;
-            io::stdout().flush()?;
-        }
-        Ok(())
+        hide_spinner_cursor()
     }
 
     fn poll_input(&mut self) -> io::Result<InputEvent> {

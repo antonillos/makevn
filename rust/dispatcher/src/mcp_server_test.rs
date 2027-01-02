@@ -8,6 +8,22 @@ use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
+fn format_never_widens_an_empty_module_to_the_whole_reactor() {
+    let spec = TOOL_SPECS
+        .iter()
+        .find(|spec| spec.name == "format")
+        .unwrap();
+    let args = json!({"module": ":api,:core"});
+    let mut flags = Vec::new();
+    push_tool_flags(&mut flags, spec, args.as_object().unwrap()).unwrap();
+    assert_eq!(flags, ["--module", ":api,:core"]);
+    for value in [json!(" "), json!(null), json!(false)] {
+        let args = json!({"module": value, "apply": true});
+        assert!(push_tool_flags(&mut Vec::new(), spec, args.as_object().unwrap()).is_err());
+    }
+}
+
+#[test]
 fn successful_release_results_advertise_and_attach_preview_evidence() {
     let name = "release_prepare_dry_run";
     let schema = super::result_schema(name);
@@ -354,6 +370,55 @@ fn changed_code_tools_share_typed_base_and_forward_it_before_mode() {
 }
 
 #[test]
+fn composite_run_options_inherit_and_preserve_explicit_overrides() {
+    let args = json!({
+        "offline": true,
+        "local-containers": false,
+        "local-repository": "worktree",
+        "steps": [
+            {"tool":"compile"},
+            {"tool":"test", "arguments":{"offline":false,"local-containers":true}},
+        ],
+    });
+    let output =
+        super::handle_composite_run(Path::new("/bin/echo"), args.as_object().unwrap()).unwrap();
+    let summary: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let prepare = summary["steps"][0]["output"].as_str().unwrap();
+    let test = summary["steps"][1]["output"].as_str().unwrap();
+    assert!(prepare.contains("--offline"));
+    assert!(prepare.contains("--local-containers false"));
+    assert!(prepare.contains("--local-repository worktree"));
+    assert!(!test.contains("--offline"));
+    assert!(test.contains("--local-containers true"));
+    assert!(test.contains("--local-repository worktree"));
+}
+
+#[test]
+fn composite_isolated_repository_is_scoped_to_worktree_and_cleaned() {
+    let repo = native_doctor_repo("composite-repository")
+        .canonicalize()
+        .unwrap();
+    let isolated = json!({"local-repository": "isolated"});
+    let args = isolated.as_object().unwrap();
+    let mut repositories = super::CompositeRepositories::new();
+    let first = super::isolated_step_repository(repo.to_str(), args, Some(&mut repositories))
+        .unwrap()
+        .unwrap()
+        .to_path_buf();
+    let second = super::isolated_step_repository(repo.to_str(), args, Some(&mut repositories))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, second);
+    assert!(first.is_dir());
+    assert!(super::isolated_step_repository(repo.to_str(), args, None)
+        .unwrap()
+        .is_none());
+    drop(repositories);
+    assert!(!first.exists());
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
+#[test]
 fn changed_code_composite_preserves_each_steps_base_and_repository() {
     let args = json!({"repo":"/global", "steps":[
         {"tool":"verify_changes_preview", "arguments":{"repo":"/review", "base":"origin/develop"}},
@@ -386,13 +451,19 @@ fn changed_code_composite_preserves_each_steps_base_and_repository() {
 #[test]
 fn workflow_step_rejects_missing_or_unknown_tool_before_starting_process() {
     let missing_binary = Path::new("/missing-makevn-binary");
-    let error = super::execute_single_step(missing_binary, &json!({}), None, false)
+    let error = super::execute_single_step(missing_binary, &json!({}), None, false, None)
         .err()
         .unwrap();
     assert_eq!(error, "each step must have a 'tool' field");
-    let error = super::execute_single_step(missing_binary, &json!({"tool":"unknown"}), None, false)
-        .err()
-        .unwrap();
+    let error = super::execute_single_step(
+        missing_binary,
+        &json!({"tool":"unknown"}),
+        None,
+        false,
+        None,
+    )
+    .err()
+    .unwrap();
     assert_eq!(error, "unknown makevn tool in step: unknown");
 }
 
@@ -556,6 +627,30 @@ fn tool_call_forwards_arguments_and_reports_process_failure() {
 
     fs::remove_file(bin).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn capabilities_report_workflow_and_command_effects() {
+    let result =
+        super::handle_tool_call(Path::new("/bin/echo"), &json!({"name": "capabilities"})).unwrap();
+    let catalog: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+    let operations = catalog["operations"].as_array().unwrap();
+    let effects = |tool: &str| {
+        &operations
+            .iter()
+            .find(|operation| operation["tool"] == tool)
+            .unwrap()["executionEffects"]
+    };
+    assert_eq!(effects("composite_run"), &json!({"dependsOnSteps": true}));
+    assert_eq!(effects("build")["mavenPackage"], "runs");
+    assert_eq!(effects("verify")["mavenPackage"], "may_run");
+    assert_eq!(effects("jacoco_inspect")["dependencyNetwork"], "may_access");
+    assert_eq!(effects("init")["repositoryIntegrationInstall"], true);
+    assert_eq!(
+        effects("doctor")["dependencyNetwork"],
+        "may_inspect_parent_metadata"
+    );
+    assert_eq!(effects("capabilities")["dependencyNetwork"], "none");
 }
 
 #[test]
@@ -1095,6 +1190,107 @@ fn unknown_readiness_argument_returns_actionable_validation_error() {
         structured["untrustedData"]["output"],
         "argument 'wait-seconds' for docker_ps_required must be number"
     );
+
+    params["arguments"] = json!({"waitSeconds": 30});
+    let error = super::validate_call(&params).unwrap_err();
+    let response = super::tool_validation_response(json!(1), &params, error);
+    let data = &response["result"]["structuredContent"];
+    assert_eq!(data["errorCode"], "UNKNOWN_ARGUMENT");
+    assert_eq!(data["argument"], "waitSeconds");
+    assert!(data["nextSuggestion"]
+        .as_str()
+        .unwrap()
+        .contains("'wait-seconds'"));
+    assert_eq!(data["exitCode"], -1);
+}
+
+#[test]
+fn format_failure_guidance_preserves_module_scope() {
+    let mut result = super::ToolCallResult {
+        output: "File has not been previously formatted".into(),
+        exit_code: 1,
+        duration_ms: 0,
+        doctor_snapshot: None,
+        next_suggestion: None,
+        test_failures: None,
+    };
+    let params = json!({"name": "format", "arguments": {"module": "module-a"}});
+    let response = super::standard_tool_result(&result, &params);
+    let guidance = response["structuredContent"]["nextSuggestion"]
+        .as_str()
+        .unwrap();
+    assert!(guidance.contains("same module selector"));
+    assert!(guidance.contains("apply to the owning module only when that scope is authorized"));
+    result.exit_code = 0;
+    assert_ne!(super::result_guidance("format", &result), guidance);
+    result.exit_code = 1;
+    assert_ne!(super::result_guidance("test", &result), guidance);
+}
+
+#[test]
+fn format_check_reports_paths_in_direct_and_workflow_results() {
+    let output = concat!(
+        "[..] makevn format | log: /repo/.makevn/logs/format.log\n",
+        "[ERROR] File '/repo/api/src/test/java/With Space.java' has not been previously formatted.\n",
+        "[ERROR] File '/repo/api/src/test/java/With Space.java' has not been previously formatted.\n",
+        "[ERROR] Failed to execute goal com.diffplug.spotless:spotless-maven-plugin:2.39.0:check ",
+        "(default) on project api: The following files had format violations:\n",
+        "[ERROR]     src/main/java/Example.java\n",
+        "[ERROR]         +file/path/from/diff\n",
+        "[ERROR]     .gitignore\n",
+        "[ERROR] Run 'mvn spotless:apply' to fix these violations.\n",
+        "[ERROR]  > The following files had format violations:\n",
+        "[ERROR]  src\\main\\java\\Windows.java\n",
+        "[ERROR]    +diff line\n",
+        "[ERROR]  Run 'mvn spotless:apply' to fix these violations.\n"
+    );
+    let expected = json!([
+        "/repo/api/src/test/java/With Space.java",
+        "src/main/java/Example.java",
+        ".gitignore",
+        "src\\main\\java\\Windows.java"
+    ]);
+    let result = super::ToolCallResult {
+        exit_code: 7,
+        ..super::ToolCallResult::failure(output.into())
+    };
+    let params = json!({"name": "format", "arguments": {"module": ":api", "compact": true}});
+    let response = super::standard_tool_result(&result, &params);
+    let structured = &response["structuredContent"];
+    assert_eq!(response["isError"], true);
+    assert_eq!(structured["exitCode"], 7);
+    assert_eq!(
+        structured["logPaths"],
+        json!(["/repo/.makevn/logs/format.log"])
+    );
+    assert_eq!(structured["untrustedData"]["reportedFormatPaths"], expected);
+    let step = super::workflow_step_result(0, "format", &result, &params);
+    assert_eq!(step["reportedFormatPaths"], expected);
+    let schema = super::result_schema("format");
+    assert_eq!(
+        schema["properties"]["untrustedData"]["properties"]["reportedFormatPaths"]["maxItems"],
+        10
+    );
+
+    let params = json!({"name": "format", "arguments": {"apply": true}});
+    let response = super::standard_tool_result(&result, &params);
+    assert!(response["structuredContent"]["untrustedData"]
+        .get("reportedFormatPaths")
+        .is_none());
+    let step = super::workflow_step_result(0, "format", &result, &params);
+    assert!(step.get("reportedFormatPaths").is_none());
+}
+
+#[test]
+fn format_check_ignores_unrelated_diagnostics_and_bounds_paths() {
+    assert!(super::reported_format_paths("[ERROR] could not read src/Example.java").is_empty());
+    let output = (0..15)
+        .map(|i| format!("[ERROR] File 'File{i}.java' has not been previously formatted"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let paths = super::reported_format_paths(&output);
+    assert_eq!(paths.len(), 10);
+    assert_eq!(paths.last(), Some(&"File9.java"));
 }
 
 #[test]
@@ -1760,6 +1956,7 @@ fn valid_workflow_execution_errors_remain_failed_tool_results() {
         &json!({"tool":"clean"}),
         None,
         false,
+        &mut super::CompositeRepositories::new(),
     );
     assert_eq!(result.exit_code, -1);
     assert!(result.output.contains("failed to execute makevn"));

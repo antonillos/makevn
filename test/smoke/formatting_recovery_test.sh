@@ -3,6 +3,8 @@ set -euo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
+python_bin="$(python3 -c 'import os, sys; print(os.path.dirname(sys.executable))')"
+export PATH="${python_bin}:${PATH}" HOME="${tmp}"
 mkdir -p "${tmp}/.makevn" "${tmp}/jdk/bin" "${tmp}/src/test/java"
 cat > "${tmp}/pom.xml" <<'POM'
 <project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId><artifactId>format</artifactId><version>1</version><build><plugins><plugin><groupId>com.inditex.libamfmt</groupId><artifactId>amiga-javaformat-maven-plugin</artifactId></plugin></plugins></build></project>
@@ -22,11 +24,14 @@ echo "[ERROR] File '$PWD/src/test/java/ExampleIT.java' has not been previously f
 exit 7
 MVN
 chmod +x "${tmp}/mvnw"
+mkdir "${tmp}/fixture-bin"
+ln -s "${tmp}/mvnw" "${tmp}/fixture-bin/mvnd"
+export PATH="${tmp}/fixture-bin:${PATH}"
 for selection in all ExampleIT ExampleTest; do
   args=()
   [[ "${selection}" == all ]] || args=(--name "${selection}")
   set +e
-  bash "${ROOT}/libexec/makevn/cli.sh" --repo "${tmp}" --compact test "${args[@]}" >"${tmp}/output" 2>&1
+  bash "${ROOT}/libexec/makevn/cli.sh" --repo "${tmp}" --compact test ${args[@]+"${args[@]}"} >"${tmp}/output" 2>&1
   rc=$?
   set -e
   [[ "${rc}" == 7 ]] || { cat "${tmp}/output"; echo "expected exit 7, got ${rc}"; exit 1; }
@@ -47,7 +52,7 @@ printf '%s\n' "$@" > .mvnd-arguments
 MVND
 chmod +x "${tmp}/fake-bin/mvnd"
 for apply in check apply; do
-  args=(--mvnd)
+  args=(--module :api,:core)
   expected=validate
   if [[ "${apply}" == apply ]]; then
     args+=(--apply)
@@ -57,28 +62,42 @@ for apply in check apply; do
   PATH="${tmp}/fake-bin:${PATH}" bash "${ROOT}/libexec/makevn/cli.sh" --repo "${tmp}" --compact \
     format "${args[@]}" -- '-Dexample=two words' >"${tmp}/output" 2>&1
   grep -Eq "(^|:)${expected}$" "${tmp}/.mvnd-arguments"
+  grep -Fxq -- ':api,:core' "${tmp}/.mvnd-arguments"
   grep -Fxq -- '-Dexample=two words' "${tmp}/.mvnd-arguments"
   grep -Fq -- '-Dmvnd.daemonStorage=' "${tmp}/.mvnd-arguments"
 done
 printf 'MAKEVN_CODE_JAVA_HOME="%s/jdk"\n' "${tmp}" > "${tmp}/.makevn/config"
 
-if [[ -x "${ROOT}/target/release/makevn-mcp" ]]; then
-  PYTHONPATH="${ROOT}/test/smoke" python3 - "${ROOT}/target/release/makevn-mcp" "${tmp}" <<'MCP'
+mcp_bin="${MAKEVN_FORMAT_SMOKE_MCP_BIN:-${ROOT}/target/release/makevn-mcp}"
+if [[ -x "${mcp_bin}" ]]; then
+  PYTHONPATH="${ROOT}/test/smoke" python3 - "${mcp_bin}" "${tmp}" "${ROOT}" <<'MCP'
 import os, sys
 from mcp_client import request
-binary, repo = sys.argv[1:]
+binary, repo, root = sys.argv[1:]
 requests = [
     {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
     {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
      "params": {"name": "format", "arguments": {"repo": repo, "apply": True}}},
     {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
      "params": {"name": "test", "arguments": {"repo": repo, "name": "ExampleIT"}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+     "params": {"name": "format", "arguments": {"repo": repo, "compact": True}}},
 ]
-os.environ["MAKEVN_INSTALL_ROOT"] = os.path.dirname(os.path.dirname(os.path.dirname(binary)))
+os.environ["MAKEVN_INSTALL_ROOT"] = root
 responses = {message["id"]: request(binary, message) for message in requests}
 tools = responses[1]["result"]["tools"]
 formatter = next(t for t in tools if t["name"] == "format")
 assert "file" not in formatter["inputSchema"]["properties"]
+field = formatter["outputSchema"]["properties"]["untrustedData"]["properties"]["reportedFormatPaths"]
+assert field["maxItems"] == 10, field
+check = responses[4]["result"]
+assert check["isError"], check
+structured = check["structuredContent"]
+assert structured["exitCode"] == 7, structured
+assert [os.path.realpath(path) for path in structured["untrustedData"]["reportedFormatPaths"]] == [
+    os.path.realpath(os.path.join(repo, "src/test/java/ExampleIT.java"))
+], structured
+assert structured["logPaths"], structured
 assert not responses[2]["result"].get("isError", False), responses[2]
 text = "\n".join(c.get("text", "") for c in responses[3]["result"]["content"])
 assert "makevn format --apply -- -pl :artifactId" in text, text
@@ -103,7 +122,7 @@ for selection in all ExampleIT ExampleTest; do
   [[ "${selection}" == all ]] || args=(--name "${selection}")
   set +e
   bash "${ROOT}/libexec/makevn/backend.sh" test --repo "${tmp}" --compact \
-    --metadata-out "${tmp}/metadata" "${args[@]}" >"${tmp}/output" 2>&1
+    --metadata-out "${tmp}/metadata" ${args[@]+"${args[@]}"} >"${tmp}/output" 2>&1
   rc=$?
   set -e
   [[ "${rc}" == 7 ]] || { cat "${tmp}/output"; echo "expected exit 7, got ${rc}"; exit 1; }

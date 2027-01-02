@@ -23,20 +23,18 @@ without Compose the tests own container startup, so no `docker_up` is needed.
 | Complete UT suite | `makevn verify-ut` | `verify_ut` | UT results for requested scope |
 | Complete IT suite | `makevn verify-it` | `verify_it` | IT results after required readiness |
 | Whole project | `makevn verify` | `verify` | Full requested verification results |
+| Worktree Compose ports | IT `test`, `verify`, `verify-it` | `test`, `verify`, `verify_it` | Check `isolated_ports:` in the managed log |
 | Changed code | preview then `makevn verify-changes` | `verify_changes_preview`, `verify_changes` | Reviewed scope and fresh Surefire/Failsafe evidence |
 
-An MCP test call with named classes defaults to `mvnd` when it is on the server's PATH.
-For worktrees with a Maven declaration or wrapper, resolve Doctor's
-`use_mvnd` question before relying on the default. Doctor supplies installation
-instructions when the daemon is missing and automatic selection uses project
-Maven. Pass `mvnd: false` to use project Maven for one call. Daemon tests use
-their bundled Maven and honor project Enforcer rules.
-Pass comma-separated names to run several classes sequentially in a single
-`test` call with the same daemon. In `parallel_run`, arrange daemon tests and any other
-build-writing steps in distinct worktrees. An explicit daemon step conflicts
-with another build on the same worktree. When the flag is omitted in a shared
-worktree, the parallel workflow uses the project Maven. On the CLI, pass
-`--mvnd` explicitly.
+Without `--name` (`name` in MCP), `makevn test` runs Maven's `test` phase.
+Use `makevn verify-it` or `makevn verify` for the complete integration suite.
+
+Submit all requested selectors in a single comma-separated name. Adjacent
+classes in the same module and test engine share one Maven invocation.
+Methods and nested selectors run separately. Check fresh evidence per class.
+Formatting and named tests automatically use installed mvnd, otherwise project
+Maven. Omit mvnd and redundant cache flags. Keep build steps in the same
+worktree sequential. Admission-controlled tests require foreground Maven.
 
 MCP `test` accepts explicit Maven user properties through `properties`, for example
 `{"name":"ExampleTest","properties":{"skipEnforceSnapshots":"false"}}`.
@@ -47,13 +45,20 @@ Maven preflight inspect them. An unresolved property still blocks execution.
 
 Read the `Test evidence` summary in CLI output or MCP `untrustedData.output`
 (for composite runs, inspect each step output). It counts fresh XML testcases
-for each selection, with skipped cases counted separately. If evidence is
+for each Maven invocation, with skipped cases counted separately. Selected runs
+also list observed executed and skipped classes. XML summary discrepancies compare
+suite headers with all reported cases, independently of any selector; investigate
+a discrepancy before relying on the counts. If evidence is
 unavailable, report that limitation and consult `execution_logs` for diagnosis.
 An exit code of zero alone does not establish that tests ran. For a particular
 JUnit nested class use `ExampleTest$Nested#method` (single-quote it on the CLI).
-An unqualified method can match multiple classes. If MakeVN reports ambiguity,
-inspect the reported selectors and use the exact nested selector. When the Maven
-build-cache warning is present, use fresh evidence to assess test execution.
+An unqualified method can match multiple nested classes. Use an exact nested
+selector when needed. If a simple class name is ambiguous, MakeVN lists every
+candidate and stops, including in a multi-selector run. Re-run with a
+package-qualified selector such as `com.example.ExampleTest#method` or
+`com.example.ExampleTest$Nested#method` (single-quote selectors containing `$`).
+The same fully qualified class in multiple modules remains ambiguous. When the
+Maven build-cache warning is present, use fresh evidence to assess execution.
 
 Preview and execution must use the same repository and mode. Focused is the
 default; `--exhaustive` / `focused: false` selects complete owner/dependency suites.
@@ -175,3 +180,13 @@ query PR metadata. Ambiguous inference requires an explicit local reference.
 The base does not enable exhaustive mode or relax safety rules. Metric commands
 reuse only compatible successful evidence; changed merge bases require new
 verification. Equivalent references sharing the merge base remain compatible.
+
+Use the same `comparison`, `base` and optional `head` between preview,
+verification and changed-code metrics. CLI options use `--comparison`, `--base`
+and `--head`. `merge_base` is the default. Exact `direct` requires a local base
+commit. `worktree` compares tracked worktree contents to `HEAD`. `staged`
+compares the index to the supplied base or `HEAD`, and execution requires the
+tracked worktree to match the index. `merge_result` uses `MERGE_HEAD` for a
+merge in progress or an explicit verified merge parent. Exact modes reject
+unresolved conflicts and a supplied `head` must match checkout `HEAD`. Exact
+coverage and CRAP use matching focused evidence.

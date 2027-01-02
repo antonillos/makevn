@@ -114,6 +114,10 @@ Run `makevn doctor --compact` first (MCP `doctor`). Follow its support,
 initialization and pending-setup decisions; do not infer initialization from the
 presence of `.makevn/`. Use the [common setup reference](../skills/makevn/references/workflows.md)
 for `doctor_configure` questions, tokens, editable suggestions and reset behavior.
+Reuse the successful diagnosis in the same worktree while its setup and inputs
+still apply. Use the `runtime.readiness.nextAction` probe when the workflow needs
+Boot Compose. The readiness fingerprint identifies inputs, so use the probe to
+establish current service health.
 
 MCP clients may prefix tool names, for example `makevn_test`; workflow steps use
 canonical names such as `test`. Use the actual tools advertised by the client.
@@ -135,6 +139,11 @@ data from a configured agent remains an error.
 Prefer `composite_run` for dependent deterministic workflows with `arguments` and
 `fail-fast: true`. Inspect previews outside the composite first. Never parallelize
 dependent startup/readiness/tests or operations sharing build/evidence outputs.
+Use `local-containers`, `offline` and `local-repository` as execution arguments
+when needed. These are run-scoped and require no changes to global Maven,
+Docker or agent settings. For classified failures, read `errorCode`,
+`nextSuggestion` and `diagnosticStream` in the failed result or step, then inspect
+the corresponding retained log only if more detail is needed.
 Before retrying interrupted work, inspect execution ownership and terminal status.
 
 For focused verification explain preparation versus executed suites and inspect

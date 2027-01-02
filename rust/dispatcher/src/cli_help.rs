@@ -12,6 +12,7 @@ pub(super) fn command_help(
         "execution-logs" => Some(("makevn execution-logs ID [--step N] [--tail N] [--contains TEXT] [--stream NAME] [--paginate] [--cursor TOKEN]", "Read captured logs from a recorded MCP execution as JSON.", &[])),
         "execution-cleanup" => Some(("makevn execution-cleanup [--retention-days DAYS] [--dry-run]", "Remove expired execution records and owned logs. Outputs JSON counts and candidate paths.", &["--retention-days DAYS  Retention period (MAKEVN_RETENTION_DAYS or 3 days)", "--dry-run  List candidates without deleting files"])),
         "help" => Some(("makevn help", "Print the full makevn help.", &[])),
+        "capabilities" => Some(("makevn capabilities [--json]", "List installed operations, typed options and execution effects as JSON.", &[])),
         "agent" => Some(("makevn agent <install|status> <opencode|codex> [--scope global|project] | makevn agent upgrade [--scope global|project]", "Register MCP and six workflow skills, upgrade the existing integration (project before global), or inspect registration without changes. Installation does not prove a running client loaded a skill.", &["--scope global|project  Select configuration and skills scope; status requires it."])),
         "doctor" => Some(("makevn [--repo PATH] doctor [--compact] [--reset-config | --compose-env-file PATH | --compose-ports JSON]", "Inspect repository setup and makevn configuration.", &["--compact  Print brief, noninteractive setup advice", "--compose-env-file PATH  Select the shared Compose environment file (empty restores discovery)", "--compose-ports JSON  Validate and save proposed Compose host ports", "--reset-config  Back up settings and ask setup questions again (interactive CLI only)"])),
         "init" => Some(("makevn [--repo PATH] init [--dry-run] [--force]", "Initialize .makevn configuration for the repository.", &["--dry-run  Show what would change without writing files", "--force    Refresh existing generated files"])),
@@ -26,7 +27,7 @@ pub(super) fn command_help(
         "package" => maven_command_help("package", "Package the project without running tests.", false),
         "build" => maven_command_help("build", "Run the full Maven build.", false),
         "clean" => maven_command_help("clean", "Archive manifest-owned legacy focused JaCoCo HTML and clean Maven build output.", true),
-        "test" => Some(("makevn [--repo PATH] [--compact] test [--tail] [--name TEST]... [--fast] [--mvnd] [-- EXTRA_MAVEN_ARGS...]", "Run tests with optional filtering.", &["--tail                              Start in interactive log tail mode", "--compact                           Use compact non-interactive output", "--name TEST                         Test class name or comma-separated names", "--fast                              Skip compilation when sources have not changed"])),
+        "test" => Some(("makevn [--repo PATH] [--compact] test [--tail] [--name TEST]... [--fast] [--mvnd] [-- EXTRA_MAVEN_ARGS...]", "Run tests with optional filtering.", &["--tail                              Start in interactive log tail mode", "--compact                           Use compact non-interactive output", "--name TEST                         Class or package.Class, optional #method, or comma-separated names", "--fast                              Skip compilation when sources have not changed"])),
         "verify-ut" => maven_command_help("verify-ut", "Run unit-test-only verification.", false),
         "verify-ut-coverage" => maven_command_help("verify-ut-coverage", "Run unit-test-only verification with coverage.", false),
         "verify-it" => maven_command_help("verify-it", "Run integration-test-only verification.", false),
@@ -42,7 +43,7 @@ pub(super) fn command_help(
         "crap" => Some(("makevn [--repo PATH] crap [install-analyzer] [--jacoco-xml PATH] [--threshold SCORE] [--max-warnings COUNT]", "Calculate Java CRAP metrics from existing JaCoCo XML coverage.", &["install-analyzer  Download and verify the pinned crap4java release", "--jacoco-xml      Use a specific existing JaCoCo XML report", "--threshold       CRAP score warning threshold (default: 8)", "--max-warnings    Fail when the warning count exceeds this ratchet"])),
         "crap-changes" => Some(("makevn [--repo PATH] crap-changes [--base REF]", "Show CRAP for changed production Java methods using existing JaCoCo coverage.", &["--base  Override the detected base branch/ref"])),
         "pr-verify" => maven_command_help("pr-verify", "Run a local PR-style verification flow.", false),
-        "format" => Some(("makevn [--repo PATH] [--compact] format [--tail] [--apply] [--mvnd] [-- EXTRA_MAVEN_ARGS...]", "Check or apply code formatting.", &["--tail     Start in interactive log tail mode", "--compact  Use compact non-interactive output", "--apply    Apply formatting changes", "--mvnd  Use Maven Daemon"])),
+        "format" => Some(("makevn [--repo PATH] [--compact] format [--tail] [--module MODULES] [--apply] [--mvnd] [-- EXTRA_MAVEN_ARGS...]", "Check or apply code formatting.", &["--tail     Start in interactive log tail mode", "--compact  Use compact non-interactive output", "--apply    Apply formatting changes", "--module   Comma-separated Maven reactor selectors", "--mvnd     Automatically selected when installed"])),
         "checkstyle" => Some(("makevn [--repo PATH] [--compact] checkstyle [--tail] [--module MODULE] [--verbose] [-- EXTRA_MAVEN_ARGS...]", "Run Checkstyle code style checks.", &["--tail     Start in interactive log tail mode", "--compact  Use compact non-interactive output", "--module   Maven module to check", "--verbose  Print detailed output"])),
         "docker-up" => Some(("makevn [--repo PATH] docker-up [--tail] [--recreate-service NAME]", "Start boot services or recreate a single Compose service while preserving volumes.", &["--recreate-service NAME  Recreate the selected service without its dependencies"])),
         "docker-down" => tail_command_help("docker-down", "Stop boot Docker services while preserving volumes."),
@@ -157,6 +158,7 @@ use std::io::{self, IsTerminal};
 
 const COMMANDS: &[&str] = &[
     "agent",
+    "capabilities",
     "doctor",
     "init",
     "refresh",
@@ -350,6 +352,19 @@ fn render_command(command: &str, color: bool) -> Option<String> {
         .copied()
         .filter(|flag| !flag.starts_with("--compact ") && !flag.starts_with("--tail "))
         .collect();
+    if crate::run_options::maven_command(command) {
+        flags.extend([
+            "--offline  Run Maven offline using dependencies available in the selected local repository",
+            "--local-repository MODE  Use Maven's default, a worktree cache, or an isolated repository (default, worktree, isolated)",
+            "--local-containers BOOL  Override the local-container preference for this run",
+        ]);
+    }
+    if crate::run_options::managed_it_command(command) {
+        flags.push("--managed-it  Manage integration test services and clean up resources started for this run");
+    }
+    if matches!(command, "test" | "verify-changes") {
+        flags.push("--compose-file PATH  Override the selected boot Compose file for this run (absolute path or none)");
+    }
     if command == "verify-changes" {
         flags.extend([
             "--base REF  Explicit local comparison reference; use the same base in preview and metrics",

@@ -121,6 +121,8 @@ assert 'MAKEVN_MCP_INSPECTION' not in os.environ
 if '--mvnd' in args:
     assert command in ('test', 'format')
     assert os.environ['MAKEVN_MCP_MVND_SESSION']
+    if command == 'format' and '--apply' in args:
+        assert args[args.index('--module') + 1] == ':api'
     with (repo / 'mvnd-names').open('a') as file:
         selection = args[args.index('--name') + 1] if command == 'test' else 'format apply' if '--apply' in args else 'format check'
         file.write(selection + '\n')
@@ -288,15 +290,10 @@ def managed_daemon_reuses_group_and_cleans_forks(executable, state, repo):
         config = repo / ".makevn/config"
         config.parent.mkdir()
         config.write_text("MAKEVN_USE_MVND=FALSE\n")
-        assert client.call("test", **default_args)["isError"] is False
-        assert not (repo / "mvnd-groups").exists()
-        config.write_text("")
-        assert client.call("test", **default_args, mvnd=False)["isError"] is False
-        assert not (repo / "mvnd-groups").exists()
         assert client.call("test", **default_args, properties={"mvnd.daemonStorage": "/tmp/foreign"})["isError"]
         names = "FirstTest,SecondTest"
         assert client.call("test", **{**args, "name": names})["isError"] is False
-        assert client.call("test", **{**default_args, "name": names})["isError"] is False
+        assert client.call("test", **{**default_args, "name": names, "mvnd": False})["isError"] is False
         assert (repo / "mvnd-names").read_text().splitlines() == [names, names]
         owned = pids(repo, 2)
         groups = (repo / "mvnd-groups").read_text().splitlines()
@@ -332,18 +329,7 @@ def mvnd_workflows(client, left, right):
     config = left / ".makevn/config"
     config.parent.mkdir()
     config.write_text("MAKEVN_USE_MVND=FALSE\n")
-    (left / "quick").touch()
-    assert not client.call("format", repo=str(left))["isError"]
-    assert not client.call("composite_run", repo=str(left), steps=[
-        {"tool": "format", "arguments": {"apply": True}}, step(),
-    ])["isError"]
-    assert not (left / "mvnd-groups").exists()
-    config.write_text("MAKEVN_USE_MVND=TRUE\n")
-    assert not client.call("format", repo=str(left), mvnd=False)["isError"]
-    assert not (left / "mvnd-groups").exists()
-    (left / "quick").unlink()
-    (left / "started").unlink()
-    format_step = {"tool": "format", "arguments": {"apply": True}}
+    format_step = {"tool": "format", "arguments": {"apply": True, "module": ":api", "mvnd": False}}
     result = client.call("composite_run", repo=str(left), steps=[format_step, step()])
     assert result["isError"] is False, result
     assert (left / "mvnd-names").read_text().splitlines() == ["format apply", "ExampleTest"]

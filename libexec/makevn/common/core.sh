@@ -91,11 +91,15 @@ makevn_load_isolated_ports() {
   local repo="$1" compose="$2" mode="${3:-load}" values="" assignment=""
   shift 2
   [[ $# == 0 ]] || shift
+  MAKEVN_ISOLATED_PORTS_LOADED=""
   [[ "${MAKEVN_COMPOSE_PROJECT_SCOPE:-}" == worktree && -f "${compose}" ]] || return 0
   [[ -x "${MAKEVN_RUST_RUNTIME:-}" ]] || return 0
   values="$("${MAKEVN_RUST_RUNTIME}" --makevn-worktree-ports "${mode}" "${repo}" "${compose}" "$@")" || return $?
   while IFS= read -r assignment; do
-    [[ -z "${assignment}" ]] || export "${assignment}"
+    if [[ -n "${assignment}" ]]; then
+      export "${assignment}"
+      MAKEVN_ISOLATED_PORTS_LOADED+="${MAKEVN_ISOLATED_PORTS_LOADED:+ }${assignment}"
+    fi
   done <<< "${values}"
 }
 
@@ -169,13 +173,34 @@ makevn_effective_local_containers() {
   local repo_root="$1"
   local fallback="${2:-}"
 
+  if [[ -x "${MAKEVN_RUST_RUNTIME:-}" ]]; then
+    "${MAKEVN_RUST_RUNTIME}" --makevn-runtime-config local-containers "${repo_root}"
+    return $?
+  fi
   makevn_load_config "${repo_root}"
-  if [[ -n "${LOCAL_CONTAINERS+x}" ]]; then
+  if [[ -n "${MAKEVN_RUN_LOCAL_CONTAINERS+x}" ]]; then
+    printf '%s\n' "${MAKEVN_RUN_LOCAL_CONTAINERS}"
+  elif [[ -n "${LOCAL_CONTAINERS+x}" ]]; then
     printf '%s\n' "${LOCAL_CONTAINERS}"
   elif [[ -n "${MAKEVN_LOCAL_CONTAINERS+x}" ]]; then
     printf '%s\n' "${MAKEVN_LOCAL_CONTAINERS}"
   else
     printf '%s\n' "${fallback}"
+  fi
+}
+
+makevn_managed_it_requested() {
+  [[ "${MAKEVN_RUN_MANAGED_IT:-}" == true && "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true ]]
+}
+
+makevn_export_local_containers() {
+  local repo_root="$1" effective=""
+  [[ -x "${MAKEVN_RUST_RUNTIME:-}" ]] || return 0
+  effective="$("${MAKEVN_RUST_RUNTIME}" --makevn-runtime-config local-containers-env "${repo_root}")" || return $?
+  if [[ "${effective}" == LOCAL_CONTAINERS=* ]]; then
+    export "${effective}"
+  elif [[ -n "${effective}" ]]; then
+    makevn_die "Invalid effective LOCAL_CONTAINERS response from the MakeVN runtime"
   fi
 }
 

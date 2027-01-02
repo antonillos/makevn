@@ -1436,6 +1436,13 @@ printf 'JAVA_HOME=%s\n' "${JAVA_HOME:-}" >> .mvnw.log
 printf 'LOCAL_CONTAINERS=%s\n' "${LOCAL_CONTAINERS:-}" >> .mvnw.log
 for arg in "$@"; do
   case "${arg}" in
+    '-Dtest=com.example.UserRepositoryTest,com.example.OrderRepositoryTest')
+      mkdir -p module-a/target/surefire-reports
+      for class in UserRepositoryTest OrderRepositoryTest; do
+        printf '<testsuite><testcase classname="com.example.%s" name="lookup"/></testsuite>\n' "${class}" \
+          > "module-a/target/surefire-reports/TEST-com.example.${class}.xml"
+      done
+      ;;
     '-Dtest=com.example.UserRepositoryTest#lookup,com.example.UserRepositoryTest$*#lookup')
       mkdir -p module-a/target/surefire-reports
       printf '%s\n' '<testsuite><testcase classname="com.example.UserRepositoryTest" name="lookup[1]"/></testsuite>' \
@@ -1584,7 +1591,7 @@ EOF
   assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml com\.example\.format:custom-javaformat-maven-plugin:apply$'
   assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml -pl module-a org\.apache\.maven\.plugins:maven-checkstyle-plugin:check -Dcheckstyle\.consoleOutput=true$'
   assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml -pl module-a -am test -Dsurefire\.failIfNoSpecifiedTests=false -Dtest=com\.example\.UserRepositoryTest -Dfailsafe\.failIfNoSpecifiedTests=false -Dmaven\.build\.cache\.enabled=false -Dsurefire\.testFailureIgnore=false$'
-  assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml -pl module-a -am test -Dsurefire\.failIfNoSpecifiedTests=false -Dtest=com\.example\.OrderRepositoryTest -Dfailsafe\.failIfNoSpecifiedTests=false -Dmaven\.build\.cache\.enabled=false -Dsurefire\.testFailureIgnore=false$'
+  assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml -pl module-a -am test -Dsurefire\.failIfNoSpecifiedTests=false -Dtest=com\.example\.UserRepositoryTest,com\.example\.OrderRepositoryTest -Dfailsafe\.failIfNoSpecifiedTests=false -Dmaven\.build\.cache\.enabled=false -Dsurefire\.testFailureIgnore=false$'
   assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml -pl module-a -am surefire:test -Dsurefire\.failIfNoSpecifiedTests=false -Dtest=com\.example\.UserRepositoryTest -Dfailsafe\.failIfNoSpecifiedTests=false -Dmaven\.build\.cache\.enabled=false -Dsurefire\.testFailureIgnore=false$'
   assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml -pl module-a -am test-compile failsafe:integration-test -Dsurefire\.failIfNoSpecifiedTests=false -Dit\.test=com\.example\.UserFlowIT -Dfailsafe\.failIfNoSpecifiedTests=false -Dmaven\.build\.cache\.enabled=false$'
   assert_matches "${repo}/.mvnw.log" '^ARGS=-B -nsu -f .*/pom\.xml verify -DfailIfNoTests=false -Dmaven\.build\.cache\.enabled=false$'
@@ -2750,6 +2757,34 @@ EOF
   assert_contains "${repo}/.mvnw.log" " verify"
   assert_not_exists "${repo}/.docker-compose.log"
 
+  # Fresh profile generation must keep workflow expressions out of full verify.
+  mkdir -p "${repo}/.github/workflows"
+  cat > "${repo}/.github/workflows/verify.yml" <<'EOF'
+jobs:
+  verify:
+    steps:
+      - run: mvn -B verify -Damiga-javaformat.baseBranch=${{ github.base_ref }} -Dworkflow-safe=true
+EOF
+  ${CLI} --repo "${repo}" profile refresh >/dev/null
+  : > "${repo}/.mvnw.log"
+  PATH="${repo}/fake-bin:${PATH}" ${CLI} --repo "${repo}" verify >/dev/null
+  assert_contains "${repo}/.mvnw.log" ' verify'
+  assert_not_contains "${repo}/.mvnw.log" '-Damiga-javaformat.baseBranch='
+
+  # Existing installations may still have the fragments in a saved profile.
+  cat >> "${repo}/.makevn/profile.env" <<'EOF'
+MAKEVN_PROFILE_MAVEN_PROP_FLAGS='-Dglobal-safe=true -Dglobal-expression=${{'
+MAKEVN_PROFILE_VERIFY_PROP_FLAGS='-Dverify-safe=true -Damiga-javaformat.baseBranch=${{'
+EOF
+  : > "${repo}/.mvnw.log"
+  PATH="${repo}/fake-bin:${PATH}" ${CLI} --repo "${repo}" verify -- -Damiga-javaformat.baseBranch=release/1.x >/dev/null
+  assert_contains "${repo}/.mvnw.log" '-Dglobal-safe=true'
+  assert_contains "${repo}/.mvnw.log" '-Dverify-safe=true'
+  assert_contains "${repo}/.mvnw.log" '-Damiga-javaformat.baseBranch=release/1.x'
+  assert_not_contains "${repo}/.mvnw.log" '-Dglobal-expression='
+  assert_not_contains "${repo}/.mvnw.log" '${{'
+  assert_not_exists "${repo}/.docker-compose.log"
+
   ${CLI} --repo "${repo}" uninstall >/dev/null
 }
 
@@ -2945,6 +2980,26 @@ EOF
   assert_matches "${repo}/.mvnw.log" '^ARGS=-f .*/pom\.xml -B -nsu verify -Djacoco\.skip=false -Dcoverage\.profile=true -DskipUTs -Dskip\.unit\.tests=true -DfailIfNoTests=false -Dmaven\.test\.failure\.ignore=false -Dmaven\.build\.cache\.enabled=false$'
   assert_contains "${repo}/.mvnw.log" "JAVA_HOME=${java_home}"
   assert_contains "${repo}/.mvnw.log" "LOCAL_CONTAINERS=TRUE"
+
+  cat > "${repo}/.github/workflows/integration.yml" <<'EOF'
+jobs:
+  integration:
+    steps:
+      - run: mvn -B verify -DskipUTs -Damiga-javaformat.baseBranch=${{ github.base_ref }} -Dci-only=true
+EOF
+  ${CLI} --repo "${repo}" profile refresh >/dev/null
+  assert_not_contains "${repo}/.makevn/profile.env" '${{'
+  cat >> "${repo}/.makevn/profile.env" <<'EOF'
+MAKEVN_PROFILE_VERIFY_PROP_FLAGS='-Dkeep-local=true -Damiga-javaformat.baseBranch=${{'
+MAKEVN_PROFILE_COVERAGE_PROP_FLAGS='-Djacoco.skip=${{'
+EOF
+  : > "${repo}/.mvnw.log"
+  DOCKER_HOST= DOCKER_CONTEXT=testcontainers-fixture PATH="${repo}/fake-bin:${PATH}" ${CLI} --repo "${repo}" verify-it >/dev/null
+  assert_contains "${repo}/.mvnw.log" '-Dkeep-local=true'
+  assert_contains "${repo}/.mvnw.log" '-Djacoco.skip=false'
+  assert_not_contains "${repo}/.mvnw.log" '-Damiga-javaformat.baseBranch='
+  assert_not_contains "${repo}/.mvnw.log" '-Dci-only=true'
+  assert_not_contains "${repo}/.mvnw.log" '${{'
 
   ${CLI} --repo "${repo}" uninstall >/dev/null
 }
@@ -5186,6 +5241,7 @@ test_removed_exec_rejected() {
 source "${ROOT_DIR}/test/smoke/doctor_health_test.sh"
 
 bash "${ROOT_DIR}/test/smoke/multi_test_history_test.sh"
+bash "${ROOT_DIR}/test/smoke/test_port_injection_test.sh"
 python3 "${ROOT_DIR}/test/smoke/test_processes_test.py"
 python3 "${ROOT_DIR}/test/smoke/bind_mounts_test.py"
 bash "${ROOT_DIR}/test/smoke/doctor_pending_profiles_test.sh"
@@ -5198,9 +5254,11 @@ python3 "${ROOT_DIR}/test/smoke/install_build_test.py"
 bash "${ROOT_DIR}/test/smoke/reset_config_test.sh"
 bash "${ROOT_DIR}/test/smoke/log_reuse_test.sh"
 bash "${ROOT_DIR}/test/smoke/focused_changes_test.sh"
+bash "${ROOT_DIR}/test/smoke/change_mode_decisions_test.sh"
   bash "${ROOT_DIR}/test/smoke/changed_tests_stage_test.sh"
 bash "${ROOT_DIR}/test/smoke/focused_coverage_gate_test.sh"
 python3 "${ROOT_DIR}/test/smoke/selected_test_reports_test.py"
+python3 -B "${ROOT_DIR}/test/smoke/test_run_evidence_test.py"
 python3 "${ROOT_DIR}/test/smoke/changes_base_test.py"
 python3 "${ROOT_DIR}/test/smoke/changes_scope_test.py"
 python3 "${ROOT_DIR}/test/smoke/reactor_impact_test.py"

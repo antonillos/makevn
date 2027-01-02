@@ -175,6 +175,15 @@ only reset removes the selected Compose project's volumes. No lifecycle command
 prunes global volumes. Diagnose unhealthy services or mount failures before
 considering an explicitly authorized reset. Missing services alone do not require
 doctor, init or resetting doctor configuration.
+
+An `unassigned` worktree port status is normal before first isolated startup.
+Use the authorized startup path to allocate ports and recheck readiness. For
+supported Boot integration-test commands, `managed-it: true` (`--managed-it`)
+can combine readiness, startup and verification within existing authorization.
+It reuses a ready stack, waits for starting services and starts missing or
+stopped services only with worktree Compose scope. It cleans up resources
+attributed to that startup. Follow the returned diagnostics for probe failures
+or ownership conflicts.
 After a failed `docker_up`, `karate_docker_up` or `docker_ps_required`, read
 `nextSuggestion` and any `untrustedData.dockerDiagnosis` in the same MCP result.
 Use the suggested log query when MakeVN supplies one. Use MCP docker_logs with the same repo and compose and

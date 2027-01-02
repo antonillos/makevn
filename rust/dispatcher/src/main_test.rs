@@ -4,11 +4,11 @@ use super::{
     format_resource_sample_cpu, format_resource_sample_ram, insert_backend_option, install_root,
     install_root_with_override, parse_invocation, parse_mcp_invocation, print_command_help,
     print_final_dashboard, read_backend_metadata, read_failure_hint, register_signal_flag,
-    spinner_hint, spinner_resource_suffix, split_command_segments, strip_frontend_tail_flag,
-    strip_jsonc_comments, summary_from_backend_metadata, tail_command_help, tail_status_lines,
-    validate_maven_passthrough_args, Action, BackendDetailFile, BackendInvocation, BackendMetadata,
-    CommandSummary, InputEvent, McpAction, ResourceHistory, ResourceSample, ResourceSampler,
-    SpinnerRenderer, TtyModeGuard,
+    run_options, spinner_hint, spinner_resource_suffix, split_command_segments,
+    strip_frontend_tail_flag, strip_jsonc_comments, summary_from_backend_metadata,
+    tail_command_help, tail_status_lines, validate_maven_passthrough_args, Action,
+    BackendDetailFile, BackendInvocation, BackendMetadata, CommandSummary, InputEvent, McpAction,
+    ResourceHistory, ResourceSample, ResourceSampler, SpinnerRenderer,
 };
 use std::env;
 use std::ffi::OsString;
@@ -26,6 +26,124 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn internal_runtime_selects_only_known_flags() {
+    use std::os::unix::ffi::OsStringExt;
+
+    for flag in [
+        "--makevn-runtime-config",
+        "--makevn-change-comparison",
+        "--makevn-scoped-format",
+        "--makevn-maven-run-options",
+    ] {
+        assert!(super::internal_runtime_handler(flag).is_some());
+    }
+    assert!(super::internal_runtime(&[]).is_none());
+    assert!(super::internal_runtime(&["build".into()]).is_none());
+    assert!(super::internal_runtime(&[OsString::from_vec(vec![0xff])]).is_none());
+}
+
+#[test]
+fn maven_plan_dispatches_and_serializes_arguments() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let cases = [
+        vec![
+            "--makevn-test-plan",
+            "/repo",
+            "",
+            "",
+            "Example",
+            "Example",
+            "unit",
+            "false",
+            "mvn",
+            "",
+            "",
+            "",
+        ],
+        vec![
+            "--makevn-verify-it-plan",
+            "/repo",
+            "mvn",
+            "",
+            "workflow",
+            "mvn install",
+        ],
+    ];
+    for case in cases {
+        let args: Vec<OsString> = case.into_iter().map(Into::into).collect();
+        let mut output = Vec::new();
+        super::maven_plan(&args, &mut output).unwrap().unwrap();
+        let expected = if args[0] == "--makevn-test-plan" {
+            super::test_plan::plan(&args[1..]).unwrap()
+        } else {
+            super::verify_it_plan::plan(&args[1..]).unwrap()
+        };
+        let expected: Vec<u8> = expected
+            .into_iter()
+            .flat_map(|arg| {
+                let mut bytes = arg.into_vec();
+                bytes.push(0);
+                bytes
+            })
+            .collect();
+        assert_eq!(output, expected);
+    }
+    let mut output = Vec::new();
+    assert!(super::maven_plan(&[], &mut output).is_none());
+    assert!(super::maven_plan(&["other".into()], &mut output).is_none());
+    assert!(super::maven_plan(&[OsString::from_vec(vec![0xff])], &mut output).is_none());
+    assert!(
+        super::maven_plan(&["--makevn-test-plan".into()], &mut output)
+            .unwrap()
+            .is_err()
+    );
+    assert!(output.is_empty());
+
+    super::write_maven_plan(&[OsString::from_vec(vec![0xff]), "".into()], &mut output).unwrap();
+    assert_eq!(output, [0xff, 0, 0]);
+}
+
+struct FailingPlanWriter {
+    fail_flush: bool,
+}
+
+impl Write for FailingPlanWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.fail_flush {
+            Ok(bytes.len())
+        } else {
+            Err(std::io::Error::other("write failed"))
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("flush failed"))
+    }
+}
+
+#[test]
+fn maven_plan_propagates_writer_failures() {
+    let args: Vec<OsString> = [
+        "--makevn-verify-it-plan",
+        "/repo",
+        "mvn",
+        "",
+        "workflow",
+        "mvn install",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    for (fail_flush, message) in [(false, "write failed"), (true, "flush failed")] {
+        let error = super::maven_plan(&args, &mut FailingPlanWriter { fail_flush })
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error, message);
+    }
+}
 
 #[test]
 fn repository_candidate_rejects_missing_paths_and_files() {
@@ -100,24 +218,8 @@ fn spinner_renderer_handles_tty_input_and_dashboard_lifecycle() {
     assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
     let mut master = unsafe { File::from_raw_fd(master_fd) };
     let tty = unsafe { File::from_raw_fd(slave_fd) };
-    let tty_guard = TtyModeGuard::new(&tty).unwrap();
-    let mut renderer = SpinnerRenderer {
-        tty,
-        tty_guard: Some(tty_guard),
-        paused: false,
-        frame: 0,
-        frame_interval: Duration::ZERO,
-        next_frame_at: Instant::now(),
-        second_escape_deadline: None,
-        input_sequence: super::SpinnerInputSequence::Ground,
-        resource_sampler: ResourceSampler::new(),
-        resource_history: ResourceHistory::new(),
-        resource_history_revision: 0,
-        cpu_visual_load: 0.0,
-        ram_visual_load: 0.0,
-        resource_visual_load: 0.0,
-        rendered_block_line_widths: Vec::new(),
-    };
+    let mut renderer = SpinnerRenderer::from_tty(tty).unwrap();
+    renderer.frame_interval = Duration::ZERO;
 
     renderer.configure_resource_source(
         "docker-up",
@@ -216,6 +318,17 @@ fn spinner_renderer_handles_tty_input_and_dashboard_lifecycle() {
 #[test]
 fn known_command_help_can_be_printed() {
     print_command_help("verify");
+}
+
+#[test]
+fn tail_frame_replaces_previous_rows_and_leaves_cursor_on_footer() {
+    let mut output = Vec::new();
+    super::write_tail_frame(&mut output, 0, &["first".into(), "footer".into()]).unwrap();
+    assert_eq!(output, b"\r\x1b[2Kfirst\n\r\x1b[2Kfooter");
+
+    output.clear();
+    super::write_tail_frame(&mut output, 1, &["updated".into()]).unwrap();
+    assert_eq!(output, b"\r\x1b[2K\r\x1b[2Kupdated");
 }
 
 #[test]
@@ -909,6 +1022,7 @@ fn normalizes_repo_for_doctor_dispatch() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("doctor"),
                 OsString::from("--repo"),
@@ -988,6 +1102,7 @@ fn parses_command_sequence_for_backend_dispatch() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -998,6 +1113,7 @@ fn parses_command_sequence_for_backend_dispatch() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1025,6 +1141,7 @@ fn parses_global_tail_prefix_for_command_sequence() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1035,6 +1152,7 @@ fn parses_global_tail_prefix_for_command_sequence() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1062,6 +1180,7 @@ fn parses_global_compact_prefix_for_command_sequence() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1073,6 +1192,7 @@ fn parses_global_compact_prefix_for_command_sequence() {
                 compact: true,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1090,6 +1210,7 @@ fn parses_global_compact_prefix_for_command_sequence() {
 #[test]
 fn compact_keeps_final_report_brief() {
     let invocations = vec![BackendInvocation {
+        run_options: run_options::RunOptions::default(),
         args: vec![OsString::from("compile")],
         frontend_loader: true,
         tail: false,
@@ -1116,6 +1237,7 @@ fn parses_command_sequence_with_options_per_command() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1126,6 +1248,7 @@ fn parses_command_sequence_with_options_per_command() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1164,6 +1287,7 @@ fn keeps_karate_tag_value_with_karate_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("karate-test"),
                 OsString::from("--repo"),
@@ -1192,6 +1316,7 @@ fn keeps_intermediate_tail_local_to_its_command() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("clean"),
                     OsString::from("--repo"),
@@ -1202,6 +1327,7 @@ fn keeps_intermediate_tail_local_to_its_command() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-it"),
                     OsString::from("--repo"),
@@ -1294,6 +1420,7 @@ fn parses_verify_coverage_then_crap_with_ordered_loader_steps() {
         action,
         Action::DispatchToBackend(vec![
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![
                     OsString::from("verify-ut-coverage"),
                     OsString::from("--repo"),
@@ -1304,6 +1431,7 @@ fn parses_verify_coverage_then_crap_with_ordered_loader_steps() {
                 compact: false,
             },
             BackendInvocation {
+                run_options: run_options::RunOptions::default(),
                 args: vec![OsString::from("crap"), OsString::from("--repo"), repo_root,],
                 frontend_loader: true,
                 tail: false,
@@ -1322,6 +1450,7 @@ fn parses_run_app_tail_as_frontend_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("run-app"),
                 OsString::from("--repo"),
@@ -1413,6 +1542,7 @@ fn parses_karate_all_as_frontend_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("karate-all"),
                 OsString::from("--repo"),
@@ -1433,6 +1563,7 @@ fn parses_test_compile_command_for_backend_dispatch() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("test-compile"),
                 OsString::from("--repo"),
@@ -1458,6 +1589,7 @@ fn parses_format_apply_as_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("format"),
                 OsString::from("--repo"),
@@ -1486,6 +1618,7 @@ fn parses_checkstyle_module_verbose_as_loader_command() {
     assert_eq!(
         action,
         Action::DispatchToBackend(vec![BackendInvocation {
+            run_options: run_options::RunOptions::default(),
             args: vec![
                 OsString::from("checkstyle"),
                 OsString::from("--repo"),

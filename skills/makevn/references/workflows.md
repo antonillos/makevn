@@ -78,6 +78,11 @@ than discarding all results or assuming all steps succeeded.
 `logPaths` contains unique paths in encounter order, including workflow-step
 paths. Paths are relative to the target repository when reported that way.
 An empty array means no log header was reported, not that no logs exist.
+On a classified failure, `errorCode` identifies the category and
+`diagnosticStream` points to the relevant retained stream. Use the result's
+`nextSuggestion` to choose the next check. In a composite, read these fields on
+the failed step. Read a bounded excerpt from that stream when the result
+leaves a specific question unresolved.
 Standalone log headers move into this field. Without `trace`, redundant success
 timings are omitted; `trace: true` retains command echoes and timings. Diagnostics
 and meaningful results remain available with either setting. CLI output and
@@ -140,6 +145,12 @@ prompts are not recovery paths for an MCP session.
 | Repeated identical failure | Stop the dependent action and report the blocker and evidence; do not loop doctor/init/configure without a state change or a diagnosed correction. |
 | Setup ready but prerequisites fail | Diagnose the requested operation's JDK/tooling/service requirements. Do not reset or reinitialize ready configuration to repair an unrelated failure. |
 
+For explicitly authorized preference reuse across worktrees, verify both belong
+to the same repository and obtain a fresh diagnosis and token in the destination.
+Revalidate each question, type, choices and relevant suggestion before reusing
+an answer. Ask about changed or new decisions. Never copy configuration files,
+secrets, ports or paths between worktrees; obtain destination-specific values.
+
 Keep setup calls sequential, outside composites. Carry previously authorized
 answers across calls only under the applicability checks above. A token refresh
 alone is not a reason to ask the same unchanged question again. Ask about
@@ -169,15 +180,9 @@ that the client provides a prefilled editor when it does not.
 Submit user-provided or previously user-authorized answers with `doctor_configure`
 in the same repository. Pass `setupToken` and an `answers` object keyed by question
 id: `boot_compose`, `e2e_compose`, `local_containers` (boolean), `app_health_url`,
-`karate_app_profiles`, `code_java_home`, and `use_mvnd` (boolean). The JDK answer must be an exact offered
+`karate_app_profiles` and `code_java_home`. The JDK answer must be an exact offered
 installation path. Compose answers use an offered path, an absolute path to an existing file, or `none`; Spring
-profiles use literal comma-separated names. Doctor offers `use_mvnd` when
-the daemon is on the server's PATH, the project has a Maven declaration or
-wrapper, and no answer is saved. An available daemon is otherwise preferred
-for MCP test calls with named classes unless disabled. Doctor displays the choice and
-provides installation instructions when the daemon is missing.
-The saved choice applies to MCP test calls with named classes and eligible workflow steps.
-See the makevn-test skill for parallel worktree isolation and per-call overrides.
+profiles use literal comma-separated names. Daemon selection is automatic for formatting and named tests.
 The tool validates the whole batch
 before atomically updating `.makevn/config`, preserves unrelated settings and
 returns a fresh diagnosis on success. Partial answers are accepted; omitted

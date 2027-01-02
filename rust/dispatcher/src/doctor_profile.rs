@@ -601,7 +601,17 @@ impl WorkflowDetections {
         if line.contains(" -nsu") || line.contains(" --no-snapshot-updates") {
             push_unique(&mut self.maven_cli_flags, "-nsu");
         }
-        let tokens: Vec<&str> = invocation.split_whitespace().collect();
+        // Keep CI expressions out of local profiles and prevent their words
+        // from being counted as Maven goals.
+        static CI_EXPRESSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\$\{\{(?:'[^']*'|[^'])*?\}\}")
+                .expect("valid GitHub Actions expression pattern")
+        });
+        let invocation = CI_EXPRESSION.replace_all(&invocation, regex::NoExpand("${{"));
+        let tokens: Vec<&str> = invocation
+            .split_whitespace()
+            .map(|token| if token.contains("${{") { "-" } else { token })
+            .collect();
         let evidence = parse_invocation(&tokens);
         let commands = ["compile", "build", "test", "verify"];
         let mut profiles = [
@@ -1289,16 +1299,14 @@ pub(crate) struct MvndStatus {
     pub(crate) pin: String,
 }
 
-/// Classify mvnd like `makevn_mvnd_status` in `maven_resolution.sh`: a
-/// repository pin or wrapper asks for confirmation, otherwise mvnd runs
-/// when installed.
+/// Named tests and formatting always prefer an installed daemon.
 pub(crate) fn mvnd_status(
     repo_root: &Path,
     base: &Path,
     config: &[crate::doctor_config::Assignment],
     supported: bool,
 ) -> MvndStatus {
-    let preference = value_from(config, "MAKEVN_USE_MVND", "automatic");
+    let preference = String::from("automatic");
     let executable = crate::doctor_detection::executable_on_path("mvnd");
     if !executable {
         return MvndStatus {
@@ -1314,18 +1322,9 @@ pub(crate) fn mvnd_status(
             executor: String::from("maven"),
         };
     }
-    if preference == "TRUE" {
-        return mvnd(true, "mvnd", preference, String::new());
-    }
-    if preference == "FALSE" {
-        return mvnd(true, "maven", preference, String::new());
-    }
     let configured = value_from(config, "MAKEVN_CODE_TOOL_VERSIONS", "");
     let pin = maven_pin(repo_root, base, &configured);
-    if pin.is_empty() {
-        return mvnd(true, "mvnd", preference, pin);
-    }
-    mvnd(true, "confirmation", preference, pin)
+    mvnd(true, "mvnd", preference, pin)
 }
 
 fn mvnd(available: bool, status: &str, preference: String, pin: String) -> MvndStatus {

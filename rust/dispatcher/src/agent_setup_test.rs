@@ -3,6 +3,34 @@ use crate::agent_test_fixture::Fixture;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
+fn setup_paths_uses_home_and_runtime_directories() {
+    let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
+        assert_eq!(setup_paths().err().as_deref(), Some("HOME is not set"));
+        return;
+    };
+    let paths = setup_paths().unwrap();
+    assert_eq!(paths.home, home);
+    assert_eq!(
+        paths.config_home,
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+    );
+    assert_eq!(
+        paths.codex_home,
+        env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".codex"))
+    );
+    assert!(env::current_dir()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .starts_with(paths.repo));
+    assert!(paths.source.ends_with("share/makevn/skills"));
+}
+
+#[test]
 fn parses_clients_scopes_and_rejects_ambiguous_status() {
     for client in ["opencode", "codex"] {
         for scope in ["global", "project"] {

@@ -133,14 +133,14 @@ makevn_parse_test_options() {
 # Uses the owning command's local option/argument state (Bash dynamic scope).
 makevn_collect_test_names() {
   local identifier='[[:alpha:]_][[:alnum:]_]*'
-  local method_selector="^${identifier}(\\\$${identifier})*#[[:alpha:]_\$][[:alnum:]_\$]*$"
+  local method_selector="^(${identifier}\.)*${identifier}(\\\$${identifier})*#[[:alpha:]_\$][[:alnum:]_\$]*$"
   for name_arg in "${name_args[@]-}"; do
     IFS=',' read -r -a split_names <<< "${name_arg}"
     for test_name in "${split_names[@]-}"; do
       test_name="$(makevn_trim "${test_name}")"
       [[ -n "${test_name}" ]] || continue
       if [[ "${test_name}" == *'#'* && ! "${test_name}" =~ ${method_selector} ]]; then
-        makevn_die 'Invalid test selector. Use Class, Class#method, or Class$Nested#method.'
+        makevn_die 'Invalid test selector. Use Class, package.Class#method, or package.Class$Nested#method.'
       fi
       test_names+=("${test_name}")
     done
@@ -172,12 +172,48 @@ makevn_run_all_tests() {
 }
 
 # Uses the owning command's local option/argument state (Bash dynamic scope).
+makevn_group_test_classes() {
+  local maven_base_path module_path module_base_path package_name test_mode test_name
+  local key previous="" last=-1 rc
+  maven_base_path="$(makevn_detect_maven_base_path "$1" || true)"
+  for test_name in "${test_names[@]}"; do
+    key=""
+    if [[ -n "${maven_base_path}" && "${test_name}" =~ ^[[:alpha:]_][[:alnum:]_]*$ ]]; then
+      # Missing selectors remain individual phases; ambiguity stops the sequence.
+      if makevn_resolve_test_class 2>/dev/null; then
+        key="${module_path}:${test_mode}"
+      else
+        rc=$?
+        if (( rc == 2 )); then
+          makevn_resolve_test_class || return $?
+        fi
+      fi
+    fi
+    if [[ -n "${key}" && "${key}" == "${previous}" ]]; then
+      groups[last]+=",${test_name}"
+      filters[last]+=",${package_name}.${test_name}"
+    else
+      last=$((last + 1))
+      groups[last]="${test_name}"
+      filters[last]="${package_name:-}.${test_name}"
+    fi
+    previous="${key}"
+  done
+}
+
 makevn_run_test_sequence() {
   local repo_root="$1"
   local passed=0 failed=0
-  total=${#test_names[@]}
-  printf '%s\n' "$(makevn_accent "Running ${total} tests sequentially.")"
-  for test_name in "${test_names[@]-}"; do
+  local -a groups=() filters=()
+  local batch_filter=""
+  makevn_group_test_classes "${repo_root}" || return $?
+  total=${#groups[@]}
+  printf '%s\n' "$(makevn_accent "Running ${#test_names[@]} tests in ${total} Maven groups.")"
+  for test_name in "${groups[@]}"; do
+    batch_filter=""
+    if [[ "${test_name}" == *,* ]]; then
+      batch_filter="${filters[index]}"
+    fi
     index=$((index + 1))
     printf '%s\n' "$(makevn_dim "[${index}/${total}] ${test_name}")"
     if makevn_run_selected_test_phase "${repo_root}" "${test_name}" "${fast_mode}" ${extra_args[@]+"${extra_args[@]}"}; then
@@ -197,10 +233,36 @@ makevn_run_test_sequence() {
   printf '%s\n' "$(makevn_accent "ok selected tests completed")"
 }
 
+# MCP owns daemon process groups. Direct CLI calls follow availability.
+makevn_select_daemon() {
+  if [[ -n "${MAKEVN_MCP_PHASE_OUT:-}" ]]; then
+    printf '%s\n' "$1"
+  elif type -P mvnd >/dev/null; then
+    printf 'true\n'
+  else
+    printf 'false\n'
+  fi
+}
+
+makevn_selected_tests_include_it() {
+  local maven_base_path module_path module_base_path package_name test_name test_mode selector
+  maven_base_path="$(makevn_detect_maven_base_path "$1")" || return 1
+  shift
+  for selector in "$@"; do
+    test_name="${selector%%#*}"
+    test_name="${test_name%%\$*}"
+    if makevn_resolve_test_class 2>/dev/null && [[ "${test_mode}" == integration ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 cmd_test() {
   local repo_root="$1"
   local fast_mode=false
-  local use_mvnd=false
+  local use_mvnd=false batch_filter="" compose_file=""
+  local -a original_args=("${@:2}")
   local name_arg=""
   local test_name=""
   local failed_names=""
@@ -232,6 +294,16 @@ cmd_test() {
     return $?
   fi
 
+  if makevn_managed_it_requested && makevn_selected_tests_include_it "${repo_root}" "${test_names[@]}"; then
+    makevn_load_config "${repo_root}"
+    compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+    if [[ -f "${compose_file}" ]]; then
+      makevn_run_managed_it "${repo_root}" test "${compose_file}" "${original_args[@]}"
+      return $?
+    fi
+  fi
+
+  use_mvnd="$(makevn_select_daemon "$use_mvnd")"
   if [[ ${#test_names[@]} -eq 1 ]]; then
     if [[ ${#extra_args[@]} -gt 0 ]]; then
       makevn_run_selected_test "${repo_root}" "${test_names[0]}" "${fast_mode}" "${extra_args[@]}"
@@ -326,7 +398,17 @@ cmd_verify_it() {
   shift
   [[ "${1:-}" == "--" ]] && shift
   makevn_reject_verify_skip_flags verify-it "$@"
-  if makevn_verify_requires_boot_docker "${repo_root}"; then
+  local compose_file=""
+  if makevn_managed_it_requested; then
+    makevn_load_config "${repo_root}"
+    compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+    if [[ -f "${compose_file}" ]]; then
+      makevn_run_managed_it "${repo_root}" verify-it "${compose_file}" -- "$@"
+      return $?
+    fi
+  fi
+  makevn_export_local_containers "${repo_root}" || return $?
+  if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true ]] && makevn_verify_requires_boot_docker "${repo_root}"; then
     cmd_docker_ps_required "${repo_root}" || return $?
   fi
   makevn_run_verify_it_goal "${repo_root}" verify-it "$@"
@@ -359,11 +441,24 @@ cmd_verify() {
   shift
   [[ "${1:-}" == "--" ]] && shift
   makevn_reject_verify_skip_flags verify "$@"
-  if makevn_verify_requires_boot_docker "${repo_root}"; then
+  local compose_file=""
+  if makevn_managed_it_requested; then
+    makevn_load_config "${repo_root}"
+    compose_file="$(makevn_boot_compose_file_path "${repo_root}" || true)"
+    if [[ -f "${compose_file}" ]]; then
+      makevn_run_managed_it "${repo_root}" verify "${compose_file}" -- "$@"
+      return $?
+    fi
+  fi
+  makevn_export_local_containers "${repo_root}" || return $?
+  if [[ "${MAKEVN_MANAGED_IT_ACTIVE:-}" != true ]] && makevn_verify_requires_boot_docker "${repo_root}"; then
     cmd_docker_ps_required "${repo_root}" || return $?
   fi
   makevn_load_profile "${repo_root}"
-  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")"
+  local_containers="$(makevn_effective_local_containers "${repo_root}" "${MAKEVN_PROFILE_VERIFY_IT_LOCAL_CONTAINERS:-}")" || return $?
+  # Propagate isolated worktree ports into the IT JVM environment so Spring
+  # contexts resolve ${<SERVICE>_HOST_PORT}-style settings against this stack.
+  makevn_load_isolated_ports "${repo_root}" "$(makevn_boot_compose_file_path "${repo_root}" || true)" || return $?
   if [[ -n "${local_containers}" ]]; then
     LOCAL_CONTAINERS="${local_containers}" makevn_run_maven_goal "${repo_root}" verify verify verify -Dmaven.build.cache.enabled=false "$@"
   else
@@ -424,10 +519,11 @@ cmd_pr_verify() {
 cmd_format() {
   local repo_root="$1"
   local apply=false
-  local use_daemon=false
+  local use_daemon=false module=""
   local maven_base_path=""
   local goal=""
-  local -a extra_args
+  local scope=""
+  local -a files=() extra_args
 
   shift
   extra_args=()
@@ -436,6 +532,22 @@ cmd_format() {
       --apply)
         apply=true
         shift
+        ;;
+      --module)
+        module="${2:-}"
+        [[ "${module}" =~ ^[[:alnum:]_.:/][[:alnum:]_.:/-]*(,[[:alnum:]_.:/][[:alnum:]_.:/-]*)*$ ]] ||
+          makevn_die "format --module requires comma-separated Maven modules"
+        shift 2
+        ;;
+      --files)
+        [[ $# -ge 2 && -n "$2" ]] || makevn_die "--files requires a checkout-relative path"
+        files+=("$2")
+        shift 2
+        ;;
+      --scope)
+        [[ "${2:-}" == changed ]] || makevn_die "format --scope requires changed"
+        scope=changed
+        shift 2
         ;;
       --mvnd)
         use_daemon=true
@@ -452,10 +564,21 @@ cmd_format() {
     esac
   done
 
+  if [[ -n "${scope}" || ${#files[@]} -gt 0 ]]; then
+    [[ -n "${MAKEVN_RUST_RUNTIME:-}" ]] || makevn_die "Scoped formatting requires the MakeVN Rust runtime"
+    "${MAKEVN_RUST_RUNTIME}" --makevn-scoped-format "${repo_root}" "${apply}" "${scope}" "${module}" "${use_daemon}" \
+      ${files[@]+"${files[@]}"} -- ${extra_args[@]+"${extra_args[@]}"}
+    return $?
+  fi
+
   maven_base_path="$(makevn_detect_maven_base_path "${repo_root}" || true)"
   [[ -n "${maven_base_path}" ]] || makevn_die "No Maven project detected in ${repo_root}"
   goal="$(makevn_format_goal_for_project "${repo_root}" "${maven_base_path}" "${apply}")"
 
+  use_daemon="$(makevn_select_daemon "$use_daemon")"
+  if [[ -n "${module}" ]]; then
+    extra_args+=(-pl "${module}")
+  fi
   makevn_run_maven_goal_with_daemon "${use_daemon}" "${repo_root}" "${goal}" format format \
     ${extra_args[@]+"${extra_args[@]}"}
 }
@@ -750,6 +873,9 @@ makevn_archive_selected_test() {
 makevn_test_sequence_summary() {
   local repo_root="$1" total="$2" passed="$3" failed="$4"
   local summary="Test selections: ${total} attempted, ${passed} succeeded, ${failed} failed"
+  if [[ ${#test_names[@]} -gt ${total} ]]; then
+    summary="Test groups: ${total} attempted, ${passed} succeeded, ${failed} failed"
+  fi
   printf '%s\n' "${summary}"
   [[ -n "${MAKEVN_BACKEND_PHASE_DIR:-}" ]] || return 0
   local rc=0

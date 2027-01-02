@@ -263,7 +263,7 @@ fn maven_pin_prefers_tool_versions_then_the_wrapper() {
 }
 
 #[test]
-fn mvnd_status_runs_only_with_a_pin_or_explicit_preference() {
+fn mvnd_status_prefers_installed_daemon_even_with_wrapper() {
     let dir = std::env::temp_dir().join("makevn-profile-mvnd-test");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -278,7 +278,7 @@ fn mvnd_status_runs_only_with_a_pin_or_explicit_preference() {
     assert_eq!(status.status, "mvnd");
     fs::write(dir.join("mvnw"), "wrapper").unwrap();
     let status = mvnd_status(&dir, &dir, &[], true);
-    assert_eq!(status.status, "confirmation");
+    assert_eq!(status.status, "mvnd");
     assert_eq!(status.pin, "Maven Wrapper (mvnw)");
     fs::remove_dir_all(&dir).ok();
 }
@@ -317,6 +317,26 @@ fn inferred_prop_flags_are_dropped_from_the_profile() {
     assert!(!summary.contains("-DskipTests"), "{summary}");
     assert!(!summary.contains("token"), "{summary}");
     assert!(!summary.contains("releaseType"), "{summary}");
+}
+
+#[test]
+fn workflow_profiles_omit_ci_only_property_values() {
+    let mut detections = WorkflowDetections::new();
+    detections.scan(
+        ".github/workflows/verify.yml",
+        concat!(
+            "  run: mvn -B ",
+            "-Damiga-javaformat.baseBranch=${{ github.base_ref }} ",
+            r#"-Djacoco.skip="${{ inputs.skip || 'no }} value' }}" "#,
+            "-Dcheckstyle.skip=true -pl ${{ inputs.modules }} verify",
+        ),
+    );
+    assert_eq!(
+        detections.verify.summary(),
+        ".github/workflows/verify.yml | cli: -B | props: -Dcheckstyle.skip=true",
+    );
+    assert_eq!(detections.verify.score, 50);
+    assert_eq!(detections.coverage.summary, "none");
 }
 
 #[test]

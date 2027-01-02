@@ -256,6 +256,9 @@ makevn_init_detected_command_profiles() {
 makevn_extract_maven_invocation() {
   local line="$1"
 
+  # CI expressions need GitHub's evaluation context before shell tokenization.
+  [[ "${line}" != *'${{'* ]] || return 1
+
   case "${line}" in
     *"./mvnw "*)
       printf './mvnw %s\n' "${line#*./mvnw }"

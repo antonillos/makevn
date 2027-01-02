@@ -3,6 +3,23 @@
 `makevn-mcp` is the dedicated Rust MCP server for makevn. It has no Node.js or
 JavaScript runtime dependency.
 
+## Runtime identity and skill provenance
+
+The `doctor` and `capabilities` results expose
+`structuredContent.runtimeIdentity`. It includes the running MakeVN
+`version`, its build-time Git HEAD as `revision`, a SHA-256
+`skillsFingerprint` of the installed bundle's relative paths and file
+contents, and the `capabilitiesVersion` for the capabilities contract.
+`revision` is null when build Git metadata is unavailable.
+`skillsFingerprint` is null when the distributed bundle cannot be read and
+validated. The revision identifies HEAD and does not attest to a clean build.
+
+Doctor's `projectSkillCopies` lists discovered project copies with their
+paths, provenance, SHA-256 fingerprints, and any advisory warning. A missing
+comparison fingerprint is null. A fingerprint includes bundled references.
+The fields describe files on disk and cannot establish which skill a client
+loaded. See the [recovery steps](../docs/agent-install.md#project-skill-shadowing).
+
 ## JaCoCo inspection
 
 `jacoco_inspect` explicitly runs Maven's effective-POM goal with the configured
@@ -203,20 +220,15 @@ completes; use its documented lifecycle controls.
 
 ### Maven Daemon for formatting and named tests
 
-For a configured Maven worktree with `mvnd` on the server's `PATH`, opt in on
-the `test` tool or a `test` step with one or more comma-separated class names:
+Named tests and formatting automatically use mvnd on the server's PATH,
+including repositories with wrappers or pins. Legacy flags and saved
+preferences do not disable it. When absent, MakeVN uses the configured
+project Maven. Pass reactor selectors in the format tool's module field.
 
 ```json
-{"repo": "/path/to/worktree", "name": "ExampleTest,OtherTest", "mvnd": true}
+{"repo": "/path/to/worktree", "name": "ExampleTest,OtherTest"}
 ```
 
-The `format` tool and format steps also accept `mvnd` for both check and apply.
-MCP format and named tests default to `mvnd` when it is on the server's `PATH`.
-If the project declares Maven or uses a wrapper, Doctor asks for confirmation
-before applying that default. Doctor saves the `use_mvnd` answer per worktree
-and reports the saved preference and effective selection. Send `mvnd: false`
-to use project Maven for one call. If the daemon is missing, Doctor shows
-installation instructions and automatic selection uses project Maven.
 Daemon steps use the Maven bundled with `mvnd` and honor project Enforcer rules.
 
 `composite_run` can reuse a daemon across sequential format and named test steps.
@@ -432,7 +444,16 @@ files and modules. Use the MakeVN CLI for scoped recovery with
 {"name": "makevn_format", "arguments": {"repo": "/absolute/repo", "apply": true}}
 ```
 
-Formatting runs at project scope; there is no `file` parameter.
+For a formatting preview, call `format` with `apply` omitted or false and
+`module` set to the affected Maven reactor selector when known. The check runs
+the configured formatter's validation goal without asking it to rewrite
+source files. On failure, `untrustedData.reportedFormatPaths` may contain up
+to ten distinct paths from recognized formatter messages in the diagnostic
+excerpt. In workflows the field is on the affected step. Paths retain the
+formatter's spelling and can be relative to a module. Consult `logPaths` for
+the full diagnostic and confirm the owning modules before applying.
+The MCP apply scope is the selected reactor modules or the whole project when
+`module` is omitted.
 Inspect the diff, then rerun the same test without `fast: true`.
 Do not add skip flags, change configuration, or manually imitate formatting
 to bypass validation. Recovery hints remain diagnostic data in `untrustedData.output`;
@@ -478,7 +499,8 @@ before retrying. For example, omit `compact` from `docker_ps_required`; MCP
 already configures compact output for the command.
 
 For `test`, pass a class or `Class#method` as `name`; comma-separated
-selectors run sequentially. An unqualified method matches the outer class and
+classes sharing a module and engine are batched when adjacent. Each class
+in a batch needs fresh non-skipped XML evidence. Methods run separately. An unqualified method matches the outer class and
 its nested classes. Use `Class$Nested#method` to target one nested class. If
 multiple declaring classes executed the method, the call fails with their
 selectors. The output reports fresh Surefire/Failsafe testcase
@@ -584,7 +606,7 @@ that the client provides a prefilled editor when it does not.
 Submit user-provided or previously user-authorized answers with `doctor_configure`
 in the same repository. Pass `setupToken` and an `answers` object keyed by question
 id: `boot_compose`, `e2e_compose`, `local_containers` (boolean), `app_health_url`,
-`karate_app_profiles`, `code_java_home`, and `use_mvnd` (boolean). JDK answers select an exact offered
+`karate_app_profiles` and `code_java_home`. JDK answers select an exact offered
 installation path and persist `MAKEVN_CODE_JAVA_HOME`; multiple compatible
 automatic candidates remain pending until the user chooses. A required but missing
 compatible JDK is reported as a diagnostic error while doctor itself succeeds;

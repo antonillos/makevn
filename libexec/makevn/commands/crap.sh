@@ -120,6 +120,8 @@ makevn_crap_run() {
   local rc=0
   local base_ref=""
   local MAKEVN_CHANGES_BASE=""
+  local -x MAKEVN_CHANGES_COMPARISON=merge_base MAKEVN_EXACT_COMPARISON_BASE="" MAKEVN_EXACT_COMPARISON_PATHS=""
+  local MAKEVN_CHANGES_HEAD=""
   local -a xml_reports=()
   local -a html_reports=()
   local -a csv_reports=()
@@ -144,6 +146,11 @@ makevn_crap_run() {
   fi
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --comparison|--head)
+        [[ "${command_name}" == crap-changes ]] || makevn_die "$1 is only supported by crap-changes"
+        makevn_read_comparison_option "$@" || return $?
+        shift 2
+        ;;
       --base)
         [[ "${command_name}" == "crap-changes" && $# -ge 2 ]] || { printf 'Error: --base requires crap-changes and a value.\n' >&2; return 2; }
         [[ -n "$2" ]] || { printf 'Error: --base requires a commit reference.\n' >&2; return 2; }
@@ -185,8 +192,16 @@ makevn_crap_run() {
   [[ -n "${maven_base_path}" ]] || { printf 'Error: No Maven project detected in %s.\n' "${repo_root}" >&2; return 2; }
 
   if [[ "${command_name}" == crap-changes ]]; then
-    base_ref="$(makevn_detect_parent_branch_spec "${repo_root}")" || return $?
-    base_ref="${base_ref%...HEAD}"
+    if makevn_use_exact_comparison; then
+      makevn_resolve_exact_comparison "${repo_root}" metrics || return $?
+      base_ref="${MAKEVN_EXACT_COMPARISON_BASE}"
+      [[ -f "$(makevn_scoped_coverage_state "${repo_root}")/run.json" ]] ||
+        makevn_die "Exact CRAP comparison requires matching focused verification evidence"
+    else
+      makevn_validate_requested_head "${repo_root}" || return $?
+      base_ref="$(makevn_detect_parent_branch_spec "${repo_root}")" || return $?
+      base_ref="${base_ref%...HEAD}"
+    fi
     makevn_print_changes_base "${repo_root}" "${base_ref}"
   fi
 
@@ -266,7 +281,11 @@ makevn_crap_run() {
   fi
   if [[ "${command_name}" == "crap-changes" ]]; then
     command -v git >/dev/null 2>&1 || { printf 'Error: git is required by crap-changes.\n' >&2; return 2; }
-    python3 "${MAKEVN_LIBEXEC_DIR}/crap/changes.py" --repo-root "${repo_root}" --base "${base_ref}" --output "${report_dir}/changes.json" || return 2
+    if makevn_use_exact_comparison; then
+      "${MAKEVN_RUST_RUNTIME}" --makevn-change-comparison crap "${repo_root}" "${MAKEVN_CHANGES_COMPARISON}" "${base_ref}" "${report_dir}/changes.json" || return 2
+    else
+      python3 "${MAKEVN_LIBEXEC_DIR}/crap/changes.py" --repo-root "${repo_root}" --base "${base_ref}" --output "${report_dir}/changes.json" || return 2
+    fi
   fi
   rm -f "${report_dir}/report.json" "${report_dir}/report.md" "${report_dir}/report.sarif" "${report_dir}/summary.txt" "${report_dir}/coverage-gaps.txt"
   rm -f "${raw_dir}"/*.json "${raw_dir}"/*.log 2>/dev/null || true
