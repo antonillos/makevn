@@ -289,6 +289,13 @@ Local edits to managed skills are backed up before replacement. Foreign skills,
 extra resources and linked paths still block replacement. Agent selection remains
 model-dependent.
 
+If doctor reports a project skill shadowing warning, continue to use its
+setup and readiness result. Use `makevn agent upgrade --scope project` for a
+stale managed copy when the user requests reconciliation. Compare modified,
+unmanaged or linked copies and preserve customizations before moving them.
+Reload the client after repair and verify which skill it loads. The warning
+describes copies on disk and by itself does not require another doctor call.
+
 ### Sharing a Compose environment file
 
 After initialization, use `makevn doctor --compose-env-file PATH` in a terminal.

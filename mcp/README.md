@@ -3,6 +3,23 @@
 `makevn-mcp` is the dedicated Rust MCP server for makevn. It has no Node.js or
 JavaScript runtime dependency.
 
+## Runtime identity and skill provenance
+
+The `doctor` and `capabilities` results expose
+`structuredContent.runtimeIdentity`. It includes the running MakeVN
+`version`, its build-time Git HEAD as `revision`, a SHA-256
+`skillsFingerprint` of the installed bundle's relative paths and file
+contents, and the `capabilitiesVersion` for the capabilities contract.
+`revision` is null when build Git metadata is unavailable.
+`skillsFingerprint` is null when the distributed bundle cannot be read and
+validated. The revision identifies HEAD and does not attest to a clean build.
+
+Doctor's `projectSkillCopies` lists discovered project copies with their
+paths, provenance, SHA-256 fingerprints, and any advisory warning. A missing
+comparison fingerprint is null. A fingerprint includes bundled references.
+The fields describe files on disk and cannot establish which skill a client
+loaded. See the [recovery steps](../docs/agent-install.md#project-skill-shadowing).
+
 ## JaCoCo inspection
 
 `jacoco_inspect` explicitly runs Maven's effective-POM goal with the configured

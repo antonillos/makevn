@@ -909,6 +909,7 @@ impl DoctorDiagnosis {
     /// Serialize the consumed snapshot fields with the legacy JSON shape.
     pub(crate) fn to_snapshot_json(&mut self) -> Value {
         let (setup, _) = self.interactive_setup();
+        let (runtime_identity, skill_copies) = crate::agent_skills::doctor_fields(&self.repo_root);
         let compose_worktree_ports = if self.compose_project_scope == "worktree" {
             json!({
                 "boot": crate::compose_docker::worktree_port_state(&self.repo_root, &self.compose_file),
@@ -932,6 +933,8 @@ impl DoctorDiagnosis {
                 "warning": self.mvnd.warning,
             }),
             "version": 1,
+            "runtimeIdentity": runtime_identity,
+            "projectSkillCopies": skill_copies,
             "docker_bind_mounts": boot_diagnostics,
             "docker_e2e_compose": karate_diagnostics,
             "compose_project_scope": self.compose_project_scope,
